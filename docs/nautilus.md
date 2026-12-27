@@ -75,6 +75,13 @@ seabed rather than into the next rise of it.
   down a little as it goes, and bows away from the wall it turns to see. Between the end windows
   it turns the long way, past the organ and the library. In a swipe's passage it crosses at its own
   pace, a little over cruising, and catches up.
+- **The shutters.** As the eye turns from the glass, the window's iron shutters slide shut: two
+  ribbed leaves outside the glass, meeting in its middle. The next window's open as the eye turns
+  to it, and the third's stay shut throughout. For the ten seconds or so with all three shut, the
+  sea is neither placed nor drawn: no scenery, no seabed, no tunnel. In that time what the sea keeps
+  off the glass changes from the first window's way to the second's (`Look::keeping`). It does not
+  turn with the eye, so nothing near the track comes or goes in view; the forest's avenue narrows
+  for the end windows behind the shutters too.
 - **The salon** (`world/salon.rs`), after Captain Nemo's: dark panelling under crimson damask, a
   coffered ceiling, a parquet floor and carpet, and riveted brass portholes in carved surrounds,
   with a frosted lamp either side of each. On the starboard wall, the organ between two cases of
@@ -121,6 +128,9 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
   straddles a hollow; what would is left out (a wreck tries a few berths near its cell first).
 - The **sand line** on a grounded model follows the slope under it, and **silt drifts** up the side
   that faces the bottom current (`CURRENT` in `scene.wesl`), more against a big thing than a small one.
+- The sand's colour is taken up a grounded model's foot over a band of a few centimetres. For a thin
+  thing (a plank, a crust, a mat) the band is no more than a third of its own height, or the sand
+  would colour all of it.
 - How **stony** each sea's bottom is and how many of its boulders are **bedrock outcrops** (long,
   tilted with their strata, scree below them down the slope) are per-sea tables (`world::STONES`,
   `world::OUTCROPS`): stony in the abyss, the trench and the vents, few stones on the Sargasso's
@@ -301,8 +311,7 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
 - **Salt spires** built up by seeping brine, crusted lumps and broad, shallow **salt terraces**.
 - Dark, still **brine pools** lying in hollows of the crust, a surface of their own catching the
   light, a pale shore of bacterial mat round each and seep mussels ringing that; the odd **brine
-  shrimp** glinting over them. They are not bedded in the sand as grounded things are: the bedding
-  takes the sand's colour over the last few centimetres, which is all of a sheet on the floor.
+  shrimp** glinting over them.
 - Pale, milky water over a pale, almost neutral crust.
 
 ### Lava cave

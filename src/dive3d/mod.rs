@@ -65,6 +65,36 @@ const ICE_BAKE_HALF: f32 = ICE_BAKE_SIZE * 0.5;
 /// low-spec references all expose this (URP's Render Scale, Godot's
 /// `scaling_3d/scale`); one draws it whole by default and a benchmark can ask
 /// for less with `SPOTIFY_ROUND_RENDER_SCALE`.
+/// The benchmark's moments of the salon, on the visit's own circuit: the
+/// first leg seen from the bow and from the stern, and the first crossing
+/// between windows, as the shutters close (the salon drawn and the sea
+/// round it at the eye's wide view, the dearest frame of a crossing) and
+/// with them all shut.
+fn salon_steps(seed: f32, order: &[usize]) -> Vec<(String, f64)> {
+    use crate::voyage::{LEG, leg_seconds};
+    use helm::windows::{TRANSIT, Window, window};
+    let legs = order.len() as i64;
+    let title = |leg: i64| sea_title(order[leg.rem_euclid(legs) as usize]);
+    let mut steps = Vec::new();
+    for (name, w) in [("bow", Window::Bow), ("stern", Window::Stern)] {
+        if let Some(leg) = (0..legs).find(|&l| window(seed, l) == w) {
+            steps.push((
+                format!("{name} window · {}", title(leg)),
+                leg_seconds(leg as usize, 0.5),
+            ));
+        }
+    }
+    if let Some(b) = (1..legs).find(|&b| window(seed, b - 1) != window(seed, b)) {
+        // As `windows::look` has it: border `b` is centred 0.05 of a leg
+        // before the leg begins, the crossing `TRANSIT` long about it.
+        let at = |s: f64| leg_seconds(0, b as f64 - 0.05 + (s - 0.5) * TRANSIT / LEG);
+        let way = format!("{:?} to {:?}", window(seed, b - 1), window(seed, b)).to_lowercase();
+        steps.push((format!("salon, shutters closing · {way}"), at(0.30)));
+        steps.push((format!("salon, shuttered · {way}"), at(0.50)));
+    }
+    steps
+}
+
 fn render_size() -> u32 {
     let scale = std::env::var("SPOTIFY_ROUND_RENDER_SCALE")
         .or_else(|_| std::env::var("DIVE3D_RENDER_SCALE"))
@@ -2819,7 +2849,8 @@ impl Nautilus {
         phase.next(tracing::trace_span!("dive3d upload"));
         // The tunnel is in world space already: one instance that moves nothing.
         let tunnel_count = self.frame.tunnel_indices.len().min(MAX_TUNNEL_INDICES) as u32;
-        let tunnel_fits = tunnel_count > 0 && self.frame.tunnel.len() <= MAX_TUNNEL_VERTICES;
+        let tunnel_fits =
+            !pose.blind && tunnel_count > 0 && self.frame.tunnel.len() <= MAX_TUNNEL_VERTICES;
         let tunnel_drawn = tunnel_fits && all.len() < MAX_INSTANCES;
         let tunnel_instance = all.len() as u32;
         if tunnel_drawn {
@@ -3076,11 +3107,13 @@ impl Nautilus {
                 // What is fully there goes first, so the seabed behind it, and
                 // every other model, can be skipped before it is shaded.
                 pass.set_vertex_buffer(1, this.instances.slice(..));
+                // Behind the salon's shutters the seabed is not drawn.
+                let tiles: &[_] = if pose.blind { &[] } else { &tiles };
                 let draw_terrain = |pass: &mut wgpu::RenderPass| {
                     pass.set_pipeline(&this.terrain_pipeline);
                     pass.set_vertex_buffer(0, this.ground.slice(..));
                     pass.set_index_buffer(this.ground_indices.slice(..), wgpu::IndexFormat::Uint32);
-                    for &slot in &tiles {
+                    for &slot in tiles {
                         let base = slot as i32 * terrain::VERTICES as i32;
                         pass.draw_indexed(0..this.ground_count, base, 0..1);
                     }
@@ -3443,15 +3476,22 @@ impl Visual for Nautilus {
     }
 
     /// Every sea of the visit's circuit in turn, halfway through its leg,
-    /// clear of the blends into the seas either side.
+    /// clear of the blends into the seas either side; then the salon's
+    /// moments ([`salon_steps`]).
     fn diagnose(&mut self, step: usize) -> Option<(String, Option<f64>)> {
         self.visit?;
-        let id = *self.seabed.order.get(step)?;
-        let clock = crate::voyage::leg_seconds(step, 0.5);
-        Some((
-            format!("sea {:02} · {}", step + 1, sea_title(id)),
-            Some(clock),
-        ))
+        let order = &self.seabed.order;
+        if let Some(&id) = order.get(step) {
+            let clock = crate::voyage::leg_seconds(step, 0.5);
+            return Some((
+                format!("sea {:02} · {}", step + 1, sea_title(id)),
+                Some(clock),
+            ));
+        }
+        let (label, clock) = salon_steps(self.seabed.seed, order)
+            .into_iter()
+            .nth(step - order.len())?;
+        Some((label, Some(clock)))
     }
 
     fn seas(&self) -> Option<(Vec<&'static str>, usize)> {
@@ -3888,6 +3928,25 @@ pub fn render_once(seconds: f64, seed: u64) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The benchmark's salon steps land on what they are named for.
+    #[test]
+    fn salon_steps_are_what_they_say() {
+        use helm::windows::{Window, look};
+        let seabed = Seabed::new(0, seed_of(0));
+        let steps = salon_steps(seabed.seed, &seabed.order);
+        assert_eq!(steps.len(), 4, "{steps:?}");
+        let at = |clock: f64| look(seabed.seed, crate::voyage::base(clock));
+        let bow = at(steps[0].1);
+        assert!(bow.settled() && bow.to == Window::Bow, "{bow:?}");
+        let stern = at(steps[1].1);
+        assert!(stern.settled() && stern.to == Window::Stern, "{stern:?}");
+        let closing = at(steps[2].1);
+        assert!(!closing.settled() && !closing.blind(), "{closing:?}");
+        assert!((0.25..0.35).contains(&closing.s), "{closing:?}");
+        let shut = at(steps[3].1);
+        assert!(shut.blind(), "{shut:?}");
+    }
 
     fn leg(n: f64) -> f64 {
         crate::voyage::LEG / crate::voyage::SPEED * (n + 0.35)

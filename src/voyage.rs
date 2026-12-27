@@ -299,7 +299,7 @@ pub fn leg_seconds(leg: usize, share: f64) -> f64 {
 }
 
 /// Where time alone would have taken the Nautilus.
-fn base(seconds: f64) -> f64 {
+pub(crate) fn base(seconds: f64) -> f64 {
     seconds * SPEED + START
 }
 

@@ -1056,6 +1056,13 @@ fn vs_model(v: Model, i: Instance) -> Lit {
         let tall = length(vec3<f32>(i.m0.y, i.m1.y, i.m2.y));
         let facing = max(dot(normalize(n).xz, CURRENT), 0.0);
         out.floor_y += min(0.25 * tall, 0.06) * facing * facing;
+        // A thin thing lying on the seabed, a plank, a crust or a mat, is
+        // bedded only to a little of its own height: the sand's colour over
+        // the band a stone takes it to would be all of it. Its height is
+        // its matrix's reach up (the models span -1 to 1), and the band's
+        // top (`fs_model`, 0.05 over the line) is brought down to match.
+        let rise = abs(i.m1.x) + abs(i.m1.y) + abs(i.m1.z);
+        out.floor_y -= max(0.05 - 0.6 * rise, 0.0);
     }
     // The foot of a grounded thing, where it is bedded in the sand, is lit
     // as the sand round it is, from above, and the sand's colour it takes

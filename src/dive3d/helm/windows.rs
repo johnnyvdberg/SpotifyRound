@@ -10,6 +10,12 @@
 //! of its fountain, and goes up to another window, from which the next sea
 //! is seen. Which, and when, is the visit's own: a pure function of the
 //! seed and the way travelled, so the same voyage is always seen the same.
+//!
+//! As the eye leaves a window its iron shutters close, as the Nautilus's did
+//! when its salon went dark, and the next window's open as the eye comes up
+//! to it. In between, with all three shut, the sea is not drawn at all, and
+//! what the sea keeps off the glass changes from the one window's way to the
+//! other's while no one can see it.
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -24,6 +30,8 @@ pub enum Window {
 }
 
 impl Window {
+    pub const ALL: [Window; 3] = [Window::Port, Window::Bow, Window::Stern];
+
     /// How far round from port the window looks, toward the bow. The end
     /// windows look along the boat's way, but a little to port of it, where
     /// the sea's great sights are set beside the track.
@@ -83,6 +91,11 @@ const END_VIEW: f32 = 0.50;
 /// How much higher over the ground the boat rides, as a share of its cruise
 /// height, while the eye looks out of an end window.
 pub const LIFT: f32 = 0.5;
+
+/// When in the crossing the first window's shutters close, and the
+/// second's open: after the eye has turned from the glass and before it
+/// turns to the next.
+const SHUT: [f32; 4] = [0.22, 0.38, 0.62, 0.78];
 
 /// How long the crossing takes, in units of the voyage: about forty seconds
 /// at cruising speed, centred on the middle of the border between two seas.
@@ -192,6 +205,36 @@ impl Look {
 
     pub fn settled(&self) -> bool {
         self.from == self.to || self.s >= 1.0
+    }
+
+    /// The window whose way the sea is kept clear for: the first until
+    /// the shutters are all shut, the second from then on.
+    pub fn keeping(&self) -> Window {
+        if self.settled() || self.s >= 0.5 {
+            self.to
+        } else {
+            self.from
+        }
+    }
+
+    /// How far shut `w`'s shutters are: none at the glass; the first
+    /// window's closing as the eye walks away from it, the second's opening
+    /// as it comes up to it, and the third's shut throughout.
+    pub fn shut(&self, w: Window) -> f32 {
+        if self.settled() {
+            0.0
+        } else if w == self.from {
+            super::smooth(SHUT[0], SHUT[1], self.s)
+        } else if w == self.to {
+            1.0 - super::smooth(SHUT[2], SHUT[3], self.s)
+        } else {
+            1.0
+        }
+    }
+
+    /// Whether all three are shut, and nothing of the sea shows.
+    pub fn blind(&self) -> bool {
+        !self.settled() && (SHUT[1]..=SHUT[2]).contains(&self.s)
     }
 }
 
@@ -328,6 +371,39 @@ pub fn eye(look: &Look) -> Eye {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sea is hidden only with every shutter shut, at the glass none
+    /// is, and what the sea keeps clear for changes only while it is hidden.
+    #[test]
+    fn the_shutters_hide_the_change() {
+        for from in Window::ALL {
+            for to in Window::ALL {
+                if from == to {
+                    continue;
+                }
+                let mut kept = from;
+                for k in 0..=1000 {
+                    let look = Look {
+                        from,
+                        to,
+                        s: k as f32 / 1000.0,
+                    };
+                    if look.blind() {
+                        assert!(Window::ALL.iter().all(|&w| look.shut(w) >= 1.0 - 1e-6));
+                    }
+                    if look.keeping() != kept {
+                        assert!(look.blind(), "{from:?} to {to:?} changes at {}", look.s);
+                        kept = look.keeping();
+                    }
+                    let glass = eye(&look).at == from.glass() || eye(&look).at == to.glass();
+                    if glass {
+                        assert!(look.shut(from) == 0.0 || look.shut(to) == 0.0);
+                    }
+                }
+                assert_eq!(kept, to);
+            }
+        }
+    }
 
     /// Between the end windows the eye turns past the starboard wall, and
     /// ends square on the other window.

@@ -78,6 +78,10 @@ pub struct Pose {
     pub hull: [[f32; 3]; 4],
     /// Whether the eye is off the glass and in the salon, which is drawn.
     pub indoors: bool,
+    /// How far shut each window's iron shutters are, port, bow and stern.
+    pub shutters: [f32; 3],
+    /// Whether all three are shut: then no sea is placed or drawn.
+    pub blind: bool,
 }
 
 impl Pose {
@@ -99,6 +103,8 @@ impl Pose {
                 [0.0, 0.0, 1.0],
             ],
             indoors: false,
+            shutters: [0.0; 3],
+            blind: false,
         }
     }
 }
@@ -679,6 +685,11 @@ impl Helm {
         self.last = Some(seconds);
         self.last_pos = pos;
         let (sa, ca) = (self.course.value + self.crab.value).sin_cos();
+        // What the sea keeps off the glass is kept for the window looked out
+        // of, not the eye's turn: across the salon it changes once, behind
+        // the shutters, rather than turning with the eye and the scenery
+        // near the track coming and going as it does.
+        let (st, ct) = look.keeping().turn().sin_cos();
         Pose {
             pos,
             basis,
@@ -689,6 +700,8 @@ impl Helm {
             view: eye.view,
             hull: [middle, nose, up, port],
             indoors: eye.indoors,
+            shutters: windows::Window::ALL.map(|w| look.shut(w)),
+            blind: look.blind(),
         }
     }
 

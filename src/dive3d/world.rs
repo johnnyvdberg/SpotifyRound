@@ -2854,6 +2854,12 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
     #[cfg(test)]
     let begun = std::time::Instant::now();
     frame.clear();
+    // With the salon's shutters all shut nothing of the sea shows: the
+    // salon alone, and the cache kept for when they open.
+    if world.pose.blind {
+        salon(world, frame);
+        return;
+    }
     let wood = carried(Surface::Wood, 1.5);
     let marble = fixed(Surface::Marble, 3.0);
     let rock = fixed(Surface::Rock, 3.0);

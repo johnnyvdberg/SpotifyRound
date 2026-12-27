@@ -143,7 +143,7 @@ pub fn salon(w: &World, f: &mut Frame) {
     }
     let r = &Room::of(&w.pose);
     shell(r, f);
-    windows(r, f);
+    windows(r, f, w.pose.shutters);
     starboard_wall(r, f);
     port_wall(r, f);
     middle_of_the_room(r, f);
@@ -340,11 +340,61 @@ fn wall_bay(r: &Room, f: &mut Frame, a: f32, c: f32, half: f32) {
 }
 
 /// The three windows' surrounds and brass rings.
-fn windows(r: &Room, f: &mut Frame) {
+fn windows(r: &Room, f: &mut Frame, [port, bow, stern]: [f32; 3]) {
     // The great window, in the port wall, facing in.
-    porthole(r, f, [0.0, PORT, 0.0], ALONG, ACROSS, GREAT, -1.0);
-    porthole(r, f, [FORE, WINDOW_ACROSS, 0.0], ACROSS, ALONG, ROUND, -1.0);
-    porthole(r, f, [AFT, WINDOW_ACROSS, 0.0], ACROSS, ALONG, ROUND, 1.0);
+    let great = ([0.0, PORT, 0.0], ALONG, ACROSS, GREAT, -1.0);
+    let fore = ([FORE, WINDOW_ACROSS, 0.0], ACROSS, ALONG, ROUND, -1.0);
+    let aft = ([AFT, WINDOW_ACROSS, 0.0], ACROSS, ALONG, ROUND, 1.0);
+    for ((centre, x, normal, radius, inward), shut) in [(great, port), (fore, bow), (aft, stern)] {
+        porthole(r, f, centre, x, normal, radius, inward);
+        shutters(r, f, centre, [x, normal], radius, inward, shut);
+    }
+}
+
+/// A window's iron shutters, `shut` of the way closed: two leaves outside
+/// the glass, meeting in its middle, that slide apart behind the wall.
+fn shutters(
+    r: &Room,
+    f: &mut Frame,
+    centre: [f32; 3],
+    [x, normal]: [[f32; 3]; 2],
+    radius: f32,
+    inward: f32,
+    shut: f32,
+) {
+    if shut <= 0.0 {
+        return;
+    }
+    let (wide, high) = (0.5 * (radius + 0.03), radius + 0.03);
+    for side in [-1.0, 1.0] {
+        let slide = side * wide * (1.0 + 2.0 * (1.0 - shut));
+        let p = [0, 1, 2].map(|i| centre[i] + x[i] * slide - normal[i] * 0.012 * inward);
+        panel(
+            r,
+            f,
+            p,
+            [x, normal],
+            [wide, high],
+            0.003,
+            [0.16, 0.15, 0.14],
+        )
+        .material(material::COPPER)
+        .skin(Surface::Copper, 2.0);
+        // Its ribs, riveted across.
+        for y in [-0.6, 0.0, 0.6] {
+            let q = [0, 1, 2].map(|i| p[i] + UP[i] * y * high + normal[i] * 0.004 * inward);
+            panel(
+                r,
+                f,
+                q,
+                [x, normal],
+                [wide * 0.96, 0.006],
+                0.002,
+                [0.22, 0.20, 0.18],
+            )
+            .material(material::COPPER);
+        }
+    }
 }
 
 /// A round window of `radius` at `centre` in a wall whose plane holds `x`
