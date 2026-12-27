@@ -70,7 +70,7 @@ pub const SUN: [f32; 3] = [0.30, 1.0, 0.25];
 /// as far.
 pub const SIGHT: [f32; BIOMES] = [
     // shallows, forest, wrecks, atlantis, cave, abyss, arctic,
-    10.0, 8.0, 7.5, 13.0, 8.0, 7.0, 13.0, //
+    10.0, 8.0, 9.0, 13.0, 8.0, 7.0, 13.0, //
     // trench, coral, sargasso, vents, brine, bloom, city
     13.0, 12.0, 13.0, 6.0, 6.5, 5.5, 11.0, //
     // meadow, glass sponges, blue hole
@@ -3577,6 +3577,14 @@ fn reef_species(x: f32, z: f32, stray: f32) -> usize {
 /// The colour of a colony at (x, z): one hue to the patch, so a stand of one
 /// species reads as one colony grown wide, jittered a little colony by
 /// colony, with the odd colony of another hue.
+/// A table coral's colour from its colony's: the plates of Acropora are
+/// browns, olives and creams, the colony's hue only a cast over them, never
+/// the bright blue or silver a reef's palette can give a smaller head.
+fn table_hue(hue: [f32; 3]) -> [f32; 3] {
+    let plate = [0.56, 0.50, 0.34];
+    [0, 1, 2].map(|i| plate[i] + (hue[i] - plate[i]) * 0.3)
+}
+
 fn colony_hue(x: f32, z: f32, ix: i32, iz: i32, salt: u32) -> [f32; 3] {
     let (pi, pj, _) = reef_patch(x, z);
     let base = if hash(ix, iz, salt + 7) < 0.15 {
@@ -3646,7 +3654,7 @@ fn reef(w: &World, f: &mut Frame) {
         // scale, and its height and half width in units of that scale.
         let (model, kind, s, tall, half) = match species {
             STAGHORN => (Model::Coral, Some(0.0), s * 1.1, 0.45, 0.30),
-            TABLE => (Model::CoralTable, Some(1.0), s * 0.85, 0.72, 1.05),
+            TABLE => (Model::CoralTable, Some(1.0), s * 0.6, 0.72, 1.05),
             BRAIN => (Model::CoralBrain, Some(3.0), s * 0.6, 0.76, 0.95),
             BUSH => (Model::CoralBush, Some(4.0), s * 1.15, 0.31, 0.20),
             FINGER => (Model::CoralFinger, Some(2.0), s, 0.54, 0.18),
@@ -3669,6 +3677,11 @@ fn reef(w: &World, f: &mut Frame) {
                 _ => (hash(ix, iz, 67) - 0.5) * 0.2,
             };
             let rows = place([x, y - 0.01, z], yaw, tilt, tilt * 0.5, [s, s * tall_by, s]);
+            let hue = if model == Model::CoralTable {
+                table_hue(hue)
+            } else {
+                hue
+            };
             let instance = f.put(model, rows, hue);
             match model {
                 Model::CoralTable | Model::CoralBrain => {}
@@ -3692,9 +3705,15 @@ fn reef(w: &World, f: &mut Frame) {
             if height < 0.01 || !w.visible([x, y + height * 0.5, z], height) {
                 continue;
             }
+            // In the model's own colour, so the card dissolves into it.
+            let card = if model == Model::CoralTable {
+                table_hue(hue)
+            } else {
+                hue
+            };
             f.impostors.push(Sprite {
                 place: [x, y, z, height],
-                tint: [hue[0], hue[1], hue[2], hash(ix, iz, 66) * 10.0],
+                tint: [card[0], card[1], card[2], hash(ix, iz, 66) * 10.0],
                 stretch: [half * s * grown, kind, MODELS - BAND, 0.0],
             });
         }
@@ -3807,7 +3826,7 @@ fn coral_garden(f: &mut Frame, w: &World, site: GardenSite) {
                 2 + (hash(ix, iz, 120) < 0.5) as i32
             };
             for k in 0..plates {
-                let s = (0.15 + 0.10 * hash(ix, iz + k, 121)) * grow * (1.0 - 0.22 * k as f32);
+                let s = (0.10 + 0.07 * hash(ix, iz + k, 121)) * grow * (1.0 - 0.22 * k as f32);
                 let a = yaw + k as f32 * 2.3;
                 let reach = 0.16 * grow * k as f32;
                 let (px, pz) = (x + a.cos() * reach, z + a.sin() * reach);
@@ -3822,7 +3841,7 @@ fn coral_garden(f: &mut Frame, w: &World, site: GardenSite) {
                 f.put(
                     Model::CoralTable,
                     place(p, a, tilt, tilt * 0.5, [s, s * (0.8 + 0.6 * k as f32), s]),
-                    shade(k),
+                    table_hue(shade(k)),
                 )
                 .glowing(0.24)
                 .grounded();
@@ -9772,7 +9791,7 @@ struct Species {
 
 const SPECIES: [Species; 9] = [
     // Big fish high in open water, silversides mid-water, yellow grunts low
-    // among the reefs and ruins, fry right down by the seabed, and golden
+    // among the reefs, ruins and wrecks, fry right down by the seabed, and golden
     // jacks under the sargasso's rafts.
     Species {
         z: 5.0,
@@ -9810,7 +9829,7 @@ const SPECIES: [Species; 9] = [
         band: (0.10, 0.35),
         back: [0.48, 0.40, 0.20],
         gate: [
-            1.0, 0.7, 0.3, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.4, 0.0, 0.1, 0.0, 0.7, 0.8, 0.0, 0.5,
+            1.0, 0.7, 0.9, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.4, 0.0, 0.1, 0.0, 0.7, 0.8, 0.0, 0.5,
             0.0,
         ],
         salt: 220,
@@ -9824,7 +9843,7 @@ const SPECIES: [Species; 9] = [
         band: (0.06, 0.25),
         back: [0.32, 0.42, 0.46],
         gate: [
-            1.0, 1.0, 0.0, 0.5, 0.0, 0.0, 0.6, 0.4, 1.0, 0.6, 0.2, 0.5, 0.3, 0.4, 1.0, 0.0, 0.6,
+            1.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.6, 0.4, 1.0, 0.6, 0.2, 0.5, 0.3, 0.4, 1.0, 0.0, 0.6,
             0.0,
         ],
         salt: 230,
@@ -11031,7 +11050,7 @@ fn drifters(w: &World, f: &mut Frame) {
 fn drifter_here(w: &World, x: f32, z: f32) -> f32 {
     let b = w.biome(x, z);
     (b.weight(ABYSS)
-        + 0.60 * b.weight(WRECKS)
+        + 0.25 * b.weight(WRECKS)
         + 0.50 * b.weight(ARCTIC)
         + 1.20 * b.weight(BLOOM)
         + 0.10 * b.weight(CORAL)
