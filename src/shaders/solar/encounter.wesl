@@ -3041,6 +3041,10 @@ fn base_light(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
             let emit = max(dot(l, trough_dir(k)), 0.0);
             sun += receive * emit * 220.0 / (dist + 220.0);
         }
+        // The end walls, and what faces along the habitat, take the
+        // troughs' light from all along them.
+        let into = select(-1.0, 1.0, p.z < 0.5 * f32(BASE_HAB_START + BASE_HAB_END));
+        sun += max(n.z * into, 0.0) * 0.55;
         let bounce = vec3<f32>(0.03, 0.032, 0.04) * (0.6 + 0.4 * dot(n, axis));
         light = SUN_COLOUR * SUN_POWER * sun + bounce;
     } else {
@@ -3070,13 +3074,29 @@ fn stripe(f: f32, w: f32, fw: f32) -> f32 {
 // stone, banded panels), its bays and floors, how many windows are lit and
 // how warm. `light` falls on it, `v` toward the camera.
 fn facade(u: f32, h: f32, id: f32, n: vec3<f32>, v: vec3<f32>, light: vec3<f32>, px: f32) -> vec3<f32> {
-    let build = i32(id) % 4;
+    let build = i32(id) % 6;
     var albedo = vec3<f32>(0.1, 0.11, 0.13);
     var bay = 3.0;
     var floor_h = 3.8;
     var size = vec2<f32>(0.86, 0.72);
     var lit_share = 0.28;
-    if (build == 1) {
+    var glassy = 1.0;
+    if (build == 4) {
+        // Dark mirror glass between fins.
+        albedo = vec3<f32>(0.05, 0.06, 0.07);
+        bay = 1.6;
+        floor_h = 4.2;
+        size = vec2<f32>(0.78, 0.94);
+        lit_share = 0.16;
+        glassy = 2.2;
+    } else if (build == 5) {
+        // Coloured tile: terracotta, teal, ochre or white.
+        let pick = i32(id * 0.37) % 4;
+        albedo = select(select(vec3<f32>(0.5, 0.25, 0.16), vec3<f32>(0.14, 0.3, 0.31), pick == 1), select(vec3<f32>(0.5, 0.4, 0.2), vec3<f32>(0.58, 0.58, 0.55), pick == 3), pick > 1);
+        bay = 3.3;
+        size = vec2<f32>(0.4, 0.46);
+        lit_share = 0.45;
+    } else if (build == 1) {
         albedo = vec3<f32>(0.36, 0.36, 0.35);
         bay = 4.2;
         size = vec2<f32>(0.42, 0.5);
@@ -3094,6 +3114,17 @@ fn facade(u: f32, h: f32, id: f32, n: vec3<f32>, v: vec3<f32>, light: vec3<f32>,
         size = vec2<f32>(1.0, 0.38);
         lit_share = 0.34;
     }
+    // Every building its own: wider or narrower bays, taller floors, its
+    // own shade of its build, busier or emptier.
+    let r1 = fract(id * 0.6180);
+    let r2 = fract(id * 0.7549 + 0.3);
+    let r3 = fract(id * 0.5698 + 0.7);
+    bay *= 0.8 + 0.45 * r1;
+    floor_h *= 0.9 + 0.25 * r2;
+    size.y = min(size.y * (0.85 + 0.3 * r3), 0.95);
+    let tint = vec3<f32>(0.92 + 0.16 * r1, 0.92 + 0.16 * r2, 0.92 + 0.16 * r3);
+    albedo *= tint * (0.75 + 0.5 * r3);
+    lit_share *= 0.35 + 1.3 * fract(id * 0.4142 + 0.1);
     let g = vec2<f32>(u / bay, h / floor_h);
     let cell = floor(g);
     let f = g - cell;
@@ -3111,7 +3142,7 @@ fn facade(u: f32, h: f32, id: f32, n: vec3<f32>, v: vec3<f32>, light: vec3<f32>,
     let warm = mix(vec3<f32>(1.0, 0.7, 0.4), vec3<f32>(0.78, 0.88, 1.0), step(0.6, fract(id * 0.137)));
     // Unlit glass shows the haze and the troughs' glow, more at a glance.
     let glance = pow(1.0 - abs(dot(v, n)), 4.0);
-    let glass = vec3<f32>(0.03, 0.035, 0.05) * light + (BASE_HAZE * 1.4 + SUN_COLOUR * 0.06) * (0.15 + 0.85 * glance);
+    let glass = vec3<f32>(0.03, 0.035, 0.05) * light + (BASE_HAZE * 1.4 + SUN_COLOUR * 0.06) * (0.15 + 0.85 * glance) * glassy;
     let window = mix(glass, warm * 1.3, lit);
     var colour = mix(albedo * light, window, pane);
     // Shopfronts along the street, and a sign over some.
@@ -3217,19 +3248,36 @@ fn base_surface(local: vec3<f32>, n: vec3<f32>, part: i32, p: vec3<f32>, size: f
     var albedo = vec3<f32>(0.3, 0.31, 0.33) * skin(q, n, 0.05, 3.0);
     var glow = vec3<f32>(0.0);
     if (part == 13) {
-        let up = -vec3<f32>(p.xy, 0.0) / max(r, 1.0);
+        var up = -vec3<f32>(p.xy, 0.0) / max(r, 1.0);
+        var h = f32(BASE_HAB_RADIUS) - r;
+        var build = id;
+        if (id > 204.5 && id < 249.5) {
+            // Standing out of an end wall: up is away from it.
+            let near = p.z < 0.5 * f32(BASE_HAB_START + BASE_HAB_END);
+            up = vec3<f32>(0.0, 0.0, select(-1.0, 1.0, near));
+            h = select(f32(BASE_HAB_END) - p.z, p.z - f32(BASE_HAB_START), near);
+            build = (id - 205.0) * 4.0 + 1.0;
+        }
         let along = normalize(cross(up, n) + vec3<f32>(1e-5, 0.0, 0.0));
-        let h = f32(BASE_HAB_RADIUS) - r;
         let ground = 0.55 + 0.45 * smoothstep01(0.0, 30.0, h);
-        return facade(dot(p, along), h, id, n, v, light * ground, px);
+        return facade(dot(p, along), h, build, n, v, light * ground, px);
     } else if (part == 14) {
+        // Roofs: gravel, pale membrane, or gardens.
+        let roll = fract(id * 0.731);
         albedo = vec3<f32>(0.17, 0.17, 0.18) * (0.8 + 0.4 * hash_cell(vec3<f32>(id, 1.0, 2.0)));
+        if (roll < 0.15) {
+            albedo = vec3<f32>(0.06, 0.1, 0.045) * (0.7 + 0.6 * hash_cell(floor(p / 3.0)));
+        } else if (roll < 0.35) {
+            albedo = vec3<f32>(0.42, 0.42, 0.4);
+        }
     } else if (part == 15) {
         return city_ground(p, id, light, px);
     } else if (part == 16) {
         // A trough: panels of light between dark mullions.
-        let a = atan2(p.y, p.x) * f32(BASE_HAB_RADIUS);
-        let grid = stripe(fract(p.z / 30.0), 0.9, px / 30.0) * stripe(fract(a / 22.0), 0.85, px / 22.0);
+        // Along it: z in the habitat, out from the axis on the end walls.
+        let a = atan2(p.y, p.x) * select(f32(BASE_HAB_RADIUS), r, abs(n.z) > 0.7);
+        let run = select(p.z, r, abs(n.z) > 0.7);
+        let grid = stripe(fract(run / 30.0), 0.9, px / 30.0) * stripe(fract(a / 22.0), 0.85, px / 22.0);
         return SUN_COLOUR * (0.25 + 2.6 * grid);
     } else if (part == 17) {
         // Chase lights down the spokes to the doors.
@@ -3256,8 +3304,13 @@ fn base_surface(local: vec3<f32>, n: vec3<f32>, part: i32, p: vec3<f32>, size: f
                 h = r;
             }
         }
-        let place = hash_cell(floor(p / 300.0));
-        let wall_id = 4.0 * floor(place * 50.0) + select(1.0, 3.0, place > 0.5);
+        var place = hash_cell(floor(p / 300.0));
+        if (base_inside() && abs(n.z) > 0.7) {
+            // An end wall's terraces: one build a terrace, concrete or
+            // dark glass in turn, so the wall reads as one.
+            place = fract(floor(r / 280.0) * 0.5 + 0.25);
+        }
+        let wall_id = 6.0 * floor(place * 30.0) + select(1.0, 4.0, place > 0.5);
         return facade(u, h, wall_id, n, v, light, px);
     } else if (part == 11) {
         albedo = vec3<f32>(0.0);

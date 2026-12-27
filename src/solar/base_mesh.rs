@@ -126,6 +126,17 @@ impl Builder {
         self.indices.extend(order.map(|k| v[k]));
     }
 
+    /// A flat triangle seen from the side `toward` points to.
+    fn tri(&mut self, t: [Vec3; 3], toward: Vec3, part: u8) {
+        let mut n = (t[1] - t[0]).cross(t[2] - t[0]);
+        let flip = n.dot(toward) < 0.0;
+        if flip {
+            n = -n;
+        }
+        let v = t.map(|p| self.vertex(p, n, part));
+        self.indices.extend(if flip { [v[0], v[2], v[1]] } else { v });
+    }
+
     /// A flat quad seen from the side `toward` points to.
     fn flat(&mut self, q: [Vec3; 4], toward: Vec3, part: u8) {
         let mut n = (q[1] - q[0]).cross(q[2] - q[0]) + (q[2] - q[0]).cross(q[3] - q[0]);
@@ -644,8 +655,8 @@ fn end_wall(b: &mut Builder, far: bool) {
         let (rn, hn) = rings[k + 1];
         // The step's face, out toward the city, and the terrace beyond it.
         band(b, sides, &circle(r), z + sense * h, &circle(r), z + sense * hn, &outward, part::WINDOWS);
-        let floor = if k % 2 == 0 { part::HULL } else { part::ACCENT };
-        band(b, sides, &circle(r), z + sense * hn, &circle(rn), z + sense * hn, &|_| toward, floor);
+        // The terrace: a city's worth of windows in the wall itself.
+        band(b, sides, &circle(r), z + sense * hn, &circle(rn), z + sense * hn, &|_| toward, part::WINDOWS);
         band(
             b,
             sides,
@@ -657,14 +668,78 @@ fn end_wall(b: &mut Builder, far: bool) {
             parts::LIGHT,
         );
     }
-    // Ribs from the terraces out to the city, one a band of city.
-    for k in 0..12 {
-        let a = TAU * k as f32 / 12.0 + PI / 12.0;
+    // The light troughs go on up the wall to the hole: strips of light
+    // down every terrace and step.
+    let troughs = [-PI / 6.0, PI / 2.0, 7.0 * PI / 6.0];
+    let half = TROUGH * 0.5;
+    for &t in &troughs {
+        for k in 0..rings.len() - 1 {
+            let (r, h) = rings[k];
+            let (rn, hn) = rings[k + 1];
+            let zt = z + sense * (hn + 0.7);
+            let at = |rr: f32, side: f32, zz: f32| round(rr, t + side * half / rr, zz);
+            b.flat([at(r, -1.0, zt), at(rn, -1.0, zt), at(rn, 1.0, zt), at(r, 1.0, zt)], toward, parts::SUN);
+            if h > hn {
+                let out = Vec3::new(t.cos(), t.sin(), 0.0);
+                let zr = |hh: f32| z + sense * hh;
+                b.flat(
+                    [at(r + 0.7, -1.0, zr(h)), at(r + 0.7, 1.0, zr(h)), at(r + 0.7, 1.0, zr(hn)), at(r + 0.7, -1.0, zr(hn))],
+                    out,
+                    parts::SUN,
+                );
+            }
+        }
+    }
+    // Ribs from the terraces out to the city, either side of each trough.
+    let ribs = troughs.iter().flat_map(|&t| [t - 0.16, t + 0.16]).collect::<Vec<_>>();
+    for &a in &ribs {
         let r = Vec3::new(a.cos(), a.sin(), 0.0);
         let from = r * rings[1].0 + Vec3::Z * (z + sense * rings[1].1);
         let to = r * (HAB_RADIUS as f32 - 5.0) + Vec3::Z * z;
-        b.beam(from, to, 30.0, 40.0, toward, part::ACCENT, part::HULL);
+        b.beam(from, to, 24.0, 40.0, toward, part::ACCENT, part::HULL);
     }
+    // Buildings standing out of the terraces into the habitat, between
+    // the troughs, each of its own height and build (styles 205 on: the
+    // shader measures their height out from the wall).
+    let mut seed = if far { 7000 } else { 3000 };
+    for k in 1..rings.len() - 1 {
+        let (r, _) = rings[k];
+        let (rn, hn) = rings[k + 1];
+        let ring_r = (r + rn) * 0.5;
+        let depth = (rn - r - 50.0).min(90.0);
+        let count = (TAU * ring_r / 95.0) as usize;
+        for j in 0..count {
+            seed += 1;
+            let a = TAU * (j as f32 + 0.5) / count as f32;
+            let clear = troughs.iter().chain(ribs.iter()).all(|&t| {
+                let d = (a - t).rem_euclid(TAU);
+                d.min(TAU - d) * ring_r > half + 35.0
+            });
+            if !clear || hash(seed, 1, 9) < 0.15 {
+                continue;
+            }
+            let tall = 18.0 + 120.0 * hash(seed, 2, 9).powi(2) * (1.0 - 0.5 * (k as f32 - 1.0) / 2.0);
+            let wide = 45.0 + 30.0 * hash(seed, 3, 9);
+            let deep = depth * (0.6 + 0.4 * hash(seed, 4, 9));
+            let rc = ring_r + (hash(seed, 5, 9) - 0.5) * (rn - r - deep - 20.0).max(0.0);
+            let (z0, z1) = (z + sense * (hn - 2.0), z + sense * (hn + tall));
+            let at = |dr: f32, dt: f32, zz: f32| round(rc + dr, a + dt / (rc + dr), zz);
+            let foot = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map(|(x, y)| (x * deep, y * wide));
+            let c = [
+                at(foot[0].0, foot[0].1, z0),
+                at(foot[1].0, foot[1].1, z0),
+                at(foot[2].0, foot[2].1, z0),
+                at(foot[3].0, foot[3].1, z0),
+                at(foot[0].0, foot[0].1, z1),
+                at(foot[1].0, foot[1].1, z1),
+                at(foot[2].0, foot[2].1, z1),
+                at(foot[3].0, foot[3].1, z1),
+            ];
+            b.style = 205 + (hash(seed, 6, 9) * 44.0) as u8;
+            b.block(c, parts::FACADE, parts::ROOF, false);
+        }
+    }
+    b.style = 255;
 }
 
 /// The bay in the far wall: a hall round the axis, ribs across it, light
@@ -849,18 +924,45 @@ fn city_at(s: f32, z: f32, h: f32) -> Vec3 {
 /// at (`s`, `z`), `w` round and `d` along: a box with its walls standing
 /// straight up from the curved ground.
 fn storey(b: &mut Builder, s: f32, z: f32, w: f32, d: f32, h0: f32, h1: f32, wall: u8, roof: u8) {
-    let corners = [(-w, -d), (w, -d), (w, d), (-w, d)].map(|(x, y)| (s + x * 0.5, z + y * 0.5));
-    let c = [
-        city_at(corners[0].0, corners[0].1, h0),
-        city_at(corners[1].0, corners[1].1, h0),
-        city_at(corners[2].0, corners[2].1, h0),
-        city_at(corners[3].0, corners[3].1, h0),
-        city_at(corners[0].0, corners[0].1, h1),
-        city_at(corners[1].0, corners[1].1, h1),
-        city_at(corners[2].0, corners[2].1, h1),
-        city_at(corners[3].0, corners[3].1, h1),
-    ];
-    b.block(c, wall, roof, false);
+    frustum(b, s, z, (w, d), (w, d), h0, h1, wall, roof);
+}
+
+/// A storey narrowing from `bottom` (round, along) to `top`: a tapering
+/// shaft, or a crown.
+#[allow(clippy::too_many_arguments)]
+fn frustum(b: &mut Builder, s: f32, z: f32, bottom: (f32, f32), top: (f32, f32), h0: f32, h1: f32, wall: u8, roof: u8) {
+    let at = |(w, d): (f32, f32), h: f32| {
+        [(-w, -d), (w, -d), (w, d), (-w, d)].map(|(x, y)| city_at(s + x * 0.5, z + y * 0.5, h))
+    };
+    let (lo, hi) = (at(bottom, h0), at(top, h1));
+    b.block([lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3]], wall, roof, false);
+}
+
+/// A round tower's storey: `sides` flat faces round (`s`, `z`), its
+/// radius `r0` at the bottom, `r1` at the top.
+#[allow(clippy::too_many_arguments)]
+fn prism(b: &mut Builder, s: f32, z: f32, (r0, r1): (f32, f32), sides: usize, h0: f32, h1: f32, wall: u8, roof: u8) {
+    let ring = |r: f32, h: f32| {
+        (0..sides)
+            .map(|k| {
+                let a = TAU * (k as f32 + 0.5) / sides as f32;
+                city_at(s + r * a.cos(), z + r * a.sin(), h)
+            })
+            .collect::<Vec<_>>()
+    };
+    let (lo, hi) = (ring(r0, h0), ring(r1, h1));
+    let middle = city_at(s, z, (h0 + h1) * 0.5);
+    for k in 0..sides {
+        let j = (k + 1) % sides;
+        let q = [lo[k], lo[j], hi[j], hi[k]];
+        let out = (q[0] + q[1] + q[2] + q[3]) / 4.0 - middle;
+        b.flat(q, out, wall);
+    }
+    let centre = city_at(s, z, h1);
+    let up = centre - middle;
+    for k in 0..sides {
+        b.tri([centre, hi[k], hi[(k + 1) % sides]], up, roof);
+    }
 }
 
 /// A band of city, variant `variant` (each lays its blocks out its own
@@ -960,20 +1062,30 @@ fn city(b: &mut Builder, variant: u32, lod: u32) {
                     storey(b, s, z, w, d, -3.0, 10.0 + 22.0 * hash(seed, 13, 2).powi(2), parts::FACADE, parts::ROOF);
                     continue;
                 }
+                // Round a court, buildings of their own height and build
+                // (two along each long side); some blocks one hall instead.
                 let h = 12.0 + 30.0 * hash(seed, 13, 2).powi(2);
-                let t = 22.0;
+                if hash(seed, 83, 18) < 0.15 {
+                    b.style = (hash(seed, 17, 3) * 200.0) as u8;
+                    storey(b, s, z, w - 6.0, d - 6.0, -3.0, h * 0.6, parts::FACADE, parts::ROOF);
+                    continue;
+                }
+                let t = 16.0 + 10.0 * hash(seed, 89, 19);
+                let (hw, hd) = (w * 0.5, (d - 2.0 * t) * 0.5);
                 for (k, (cs, cz, cw, cd)) in [
-                    (s, z - (d - t) * 0.5, w, t),
-                    (s, z + (d - t) * 0.5, w, t),
-                    (s - (w - t) * 0.5, z, t, d - 2.0 * t),
-                    (s + (w - t) * 0.5, z, t, d - 2.0 * t),
+                    (s - hw * 0.5, z - (d - t) * 0.5, hw, t),
+                    (s + hw * 0.5, z - (d - t) * 0.5, hw, t),
+                    (s - hw * 0.5, z + (d - t) * 0.5, hw, t),
+                    (s + hw * 0.5, z + (d - t) * 0.5, hw, t),
+                    (s - (w - t) * 0.5, z, t, 2.0 * hd),
+                    (s + (w - t) * 0.5, z, t, 2.0 * hd),
                 ]
                 .into_iter()
                 .enumerate()
                 {
                     b.style = (hash(seed, 17 + k as u32, 3) * 200.0) as u8;
-                    let hk = h * (0.75 + 0.5 * hash(seed, 23 + k as u32, 4));
-                    storey(b, cs, cz, cw, cd, -3.0, hk, parts::FACADE, parts::ROOF);
+                    let hk = h * (0.5 + 0.9 * hash(seed, 23 + k as u32, 4));
+                    storey(b, cs, cz, cw - 1.0, cd - 1.0, -3.0, hk, parts::FACADE, parts::ROOF);
                 }
                 continue;
             }
@@ -1002,27 +1114,81 @@ fn city(b: &mut Builder, variant: u32, lod: u32) {
                     storey(b, ls, lz, fw, fd, -3.0, h, parts::FACADE, parts::ROOF);
                     continue;
                 }
-                // A podium, then the tower in up to three stages, each
-                // stepped in.
+                // A podium, then the tower in one of its forms.
                 let podium = 8.0 + 8.0 * hash(lot, 41, 8);
-                let stages = if h > 120.0 { 3 } else if h > 60.0 { 2 } else { 1 };
                 storey(b, ls, lz, lw - 4.0, ld - 4.0, -3.0, podium, parts::FACADE, parts::ROOF);
+                let form = hash(lot, 61, 13);
+                let mut top_at = (ls, lz);
                 let mut bottom = podium;
                 let (mut sw, mut sd) = (fw * 0.85, fd * 0.85);
-                for stage in 0..stages {
-                    let top = if stage + 1 == stages {
-                        h
-                    } else {
-                        bottom + (h - bottom) * (0.5 + 0.2 * hash(lot, 43 + stage, 9))
-                    };
-                    storey(b, ls, lz, sw, sd, bottom, top, parts::FACADE, parts::ROOF);
-                    bottom = top;
-                    let step = 0.72 + 0.12 * hash(lot, 47 + stage, 10);
-                    sw *= step;
-                    sd *= step;
+                if form < 0.36 {
+                    // Up to three stages, each stepped in.
+                    let stages = if h > 120.0 { 3 } else if h > 60.0 { 2 } else { 1 };
+                    for stage in 0..stages {
+                        let top = if stage + 1 == stages {
+                            h
+                        } else {
+                            bottom + (h - bottom) * (0.5 + 0.2 * hash(lot, 43 + stage, 9))
+                        };
+                        storey(b, ls, lz, sw, sd, bottom, top, parts::FACADE, parts::ROOF);
+                        bottom = top;
+                        let step = 0.72 + 0.12 * hash(lot, 47 + stage, 10);
+                        sw *= step;
+                        sd *= step;
+                    }
+                } else if form < 0.56 {
+                    // Round: eight or twelve faces, tapering a little, a
+                    // narrower drum on top.
+                    let sides = if hash(lot, 67, 14) < 0.6 { 8 } else { 10 };
+                    let r = sw.min(sd) * 0.5;
+                    let taper = 0.8 + 0.2 * hash(lot, 71, 15);
+                    let drum = bottom + (h - bottom) * 0.88;
+                    prism(b, ls, lz, (r, r * taper), sides, bottom, drum, parts::FACADE, parts::ROOF);
+                    prism(b, ls, lz, (r * taper * 0.7, r * taper * 0.6), sides, drum, h, parts::FACADE, parts::ROOF);
+                    bottom = h;
+                    sw = r * taper;
+                    sd = r * taper;
+                } else if form < 0.72 {
+                    // A slab: thin one way, its top sloping in.
+                    let (tw, td) = if hash(lot, 73, 16) < 0.5 { (sw, sd * 0.42) } else { (sw * 0.42, sd) };
+                    let shoulder = bottom + (h - bottom) * 0.9;
+                    storey(b, ls, lz, tw, td, bottom, shoulder, parts::FACADE, parts::ROOF);
+                    frustum(b, ls, lz, (tw, td), (tw * 0.6, td * 0.8), shoulder, h, parts::FACADE, parts::ROOF);
+                    bottom = h;
+                    sw = tw * 0.6;
+                    sd = td * 0.8;
+                } else if form < 0.88 {
+                    // A shaft and a crown narrowing to a spire.
+                    let crown = bottom + (h - bottom) * 0.82;
+                    storey(b, ls, lz, sw, sd, bottom, crown, parts::FACADE, parts::ROOF);
+                    frustum(b, ls, lz, (sw, sd), (sw * 0.45, sd * 0.45), crown, h, parts::FACADE, parts::ROOF);
+                    frustum(b, ls, lz, (sw * 0.2, sd * 0.2), (0.6, 0.6), h, h + (h - crown) * 0.8, part::ACCENT, part::ACCENT);
+                    bottom = h;
+                    sw *= 0.45;
+                    sd *= 0.45;
+                } else {
+                    // Twins, a bridge between them two thirds up.
+                    let along_s = sw >= sd;
+                    let (tw, td) = if along_s { (sw * 0.38, sd) } else { (sw, sd * 0.38) };
+                    let off = if along_s { (sw * 0.31, 0.0) } else { (0.0, sd * 0.31) };
+                    let h2 = h * (0.8 + 0.15 * hash(lot, 79, 17));
+                    storey(b, ls - off.0, lz - off.1, tw, td, bottom, h, parts::FACADE, parts::ROOF);
+                    storey(b, ls + off.0, lz + off.1, tw, td, bottom, h2, parts::FACADE, parts::ROOF);
+                    let bridge = bottom + (h2 - bottom) * 0.66;
+                    let (bw, bd) = if along_s { (sw * 0.3, td * 0.35) } else { (tw * 0.35, sd * 0.3) };
+                    storey(b, ls, lz, bw, bd, bridge, bridge + 8.0, parts::FACADE, parts::ROOF);
+                    bottom = h;
+                    sw = tw;
+                    sd = td;
+                    // The roof plant and mast on the taller of the two.
+                    top_at = (ls - off.0, lz - off.1);
                 }
                 // On the roof: plant, and on the tall ones a mast with its
                 // light.
+                if (0.72..0.88).contains(&form) || h < 60.0 {
+                    continue;
+                }
+                let (ls, lz) = top_at;
                 let plant = 4.0 + 4.0 * hash(lot, 53, 11);
                 b.style = 255;
                 storey(b, ls, lz, sw * 0.6, sd * 0.5, bottom, bottom + plant, part::DARK, part::DARK);
