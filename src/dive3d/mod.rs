@@ -388,6 +388,9 @@ pub(crate) struct Globals {
     /// The biome mix at the window: a, b, w, and how much of the sea there
     /// has daylight above it at all (the surface's brightness from below).
     sky: [f32; 4],
+    /// The salon (`world::salon::globals`): its middle, and whether it is
+    /// drawn; its along, up and across directions, with its half extents.
+    salon: [[f32; 4]; 4],
 }
 
 /// A sea's name, as the places, shots and the readout call it.
@@ -3835,7 +3838,7 @@ fn globals(w: &World, frame: &Frame) -> Globals {
         camera: [cam[0], cam[1], cam[2], w.t],
         // The boat's way through the water, x and z, for the streaks of
         // what it passes (`vs_sprite`).
-        view: [world::VIEW, NEAR, pose.vel[0], pose.vel[2]],
+        view: [pose.view, NEAR, pose.vel[0], pose.vel[2]],
         right: v4(right),
         up: v4(up),
         out: v4(out),
@@ -3859,6 +3862,7 @@ fn globals(w: &World, frame: &Frame) -> Globals {
         light_colours: [[0.0; 4]; 8],
         order,
         sky: [here.a as f32, here.b as f32, here.w as f32, sky],
+        salon: world::salon::globals(&pose),
     };
     for (i, l) in lights.iter().take(8).enumerate() {
         g.lights[i] = [l.pos[0], l.pos[1], l.pos[2], l.range];

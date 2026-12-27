@@ -80,13 +80,8 @@ pub struct Summary {
 fn hull(pose: &Pose) -> Vec<[f32; 3]> {
     const LONG: f32 = 1.8;
     const ROUND: f32 = 0.27;
-    let [nose, up, out] = pose.basis;
+    let [centre, nose, up, out] = pose.hull;
     let r0 = ROUND * 0.5;
-    let centre = [
-        pose.pos[0] - out[0] * r0,
-        pose.pos[1] - out[1] * r0,
-        pose.pos[2] - out[2] * r0,
-    ];
     let mut points = Vec::new();
     for i in 0..=12 {
         let a = (i as f32 / 12.0 - 0.5) * LONG;
@@ -120,7 +115,7 @@ fn inside_tunnel(seabed: &Seabed, p: [f32; 3]) -> Option<f32> {
 }
 
 fn angles(pose: &Pose) -> [f32; 3] {
-    let [nose, _, out] = pose.basis;
+    let [_, nose, _, out] = pose.hull;
     let yaw = (-nose[2]).atan2(nose[0]);
     let pitch = nose[1].clamp(-1.0, 1.0).asin();
     let roll = (-out[1]).clamp(-1.0, 1.0).asin();
@@ -243,8 +238,8 @@ pub fn sail(trip: &Voyaging, mut log: Option<&mut String>) -> Summary {
             top = top.min(ice - p[1]);
         }
         let eye = pose.pos[1] - seabed.ground(pose.pos[0], pose.pos[2]);
-        // The way, in the window's own axes: along the hull and out of it.
-        let [nose, _, out] = pose.basis;
+        // The way, in the hull's own axes: along it and out of its side.
+        let [_, nose, _, out] = pose.hull;
         let ahead = v[0] * nose[0] + v[2] * nose[2];
         let toward = v[0] * out[0] + v[1] * out[1] + v[2] * out[2];
         let crab = toward.atan2(ahead);

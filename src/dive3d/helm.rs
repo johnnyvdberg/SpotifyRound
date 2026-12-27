@@ -65,6 +65,19 @@ pub struct Pose {
     pub abeam: [f32; 2],
     /// Depth below the surface, for the manometer, in the voyage's units.
     pub depth: f64,
+    /// Whether the window looks along the boat's way, from the bow or the
+    /// stern end of the salon, rather than out to port: then what is kept
+    /// off the glass is kept off a circle round it, open on both sides,
+    /// rather than off the whole side behind the window.
+    pub lane: bool,
+    /// The half-width of the view, as [`super::world::VIEW`]: wider while
+    /// the eye is in the salon.
+    pub view: f32,
+    /// The hull's middle and its nose, up and port directions, which the
+    /// salon is laid out by.
+    pub hull: [[f32; 3]; 4],
+    /// Whether the eye is off the glass and in the salon, which is drawn.
+    pub indoors: bool,
 }
 
 impl Pose {
@@ -77,6 +90,15 @@ impl Pose {
             vel: [0.0; 3],
             abeam: [0.0, 1.0],
             depth: depth_reading(y),
+            lane: false,
+            view: super::world::VIEW,
+            hull: [
+                [x, y, corridor(x)],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            indoors: false,
         }
     }
 }
@@ -91,7 +113,7 @@ pub fn depth_reading(y: f32) -> f64 {
 /// about eleven metres.
 pub const LENGTH: f32 = 1.8;
 pub const HEIGHT: f32 = 0.27;
-const RADIUS: f32 = HEIGHT * 0.5;
+pub(super) const RADIUS: f32 = HEIGHT * 0.5;
 /// The least water the helmsman leaves under the keel and between the hull
 /// and the tunnel's walls: about a metre.
 const KEEL: f32 = 0.09;
@@ -359,6 +381,8 @@ pub struct Helm {
     swing: Spring,
     pitch: Spring,
     roll: Spring,
+    /// Which window the eye is at, or its way across the salon to another.
+    look: Option<windows::Look>,
 }
 
 impl Helm {
@@ -422,13 +446,34 @@ impl Helm {
         // round the loop the helm does not unwind it again.
         let heading = heading + TAU * ((self.course.value - heading) / TAU).round();
 
+        // Which window the voyage is seen from, or the eye's way across the
+        // salon between two. The helmsman's swing and his set across the
+        // cave's tunnel are for the port window: looking along the boat's
+        // way, he holds it straight.
+        let wanted = windows::look(seabed.seed, voyage.x);
+        let look = match self.look {
+            Some(was) if !fresh => {
+                // A little over the cruising pace, so it keeps step with the
+                // voyage when cruising and catches up after a swipe.
+                let most = 1.5 * dt * SPEED as f32 / windows::TRANSIT as f32;
+                windows::follow(was, wanted, most)
+            }
+            _ => wanted,
+        };
+        self.look = Some(look);
+        let eye = windows::eye(&look);
+        let abeam_share = eye.turn.cos().max(0.0);
         let (swung, most) = swing(seabed, x, phase);
+        let swung = swung * abeam_share;
         if fresh {
             self.swing = Spring::at(swung);
         }
         // Dipping as it swings to look ahead, lifting as it looks astern.
         let dip = 1.0 - DIP * self.swing.value / SWING;
-        let alt = (voyage.altitude as f32 * 0.8 * dip).max(RADIUS + KEEL + 0.05);
+        // Out of an end window the boat rides higher, so the eye looks down
+        // its way over the ground rather than into the next rise of it.
+        let lift = 1.0 + windows::LIFT * eye.turn.sin().abs();
+        let alt = (voyage.altitude as f32 * 0.8 * dip * lift).max(RADIUS + KEEL + 0.05);
         let pitch = self.pitch.value;
         let (sy, cy) = (self.course.value + self.crab.value + self.swing.value).sin_cos();
         // The hull's floor: the ground under every station from stern to
@@ -565,7 +610,7 @@ impl Helm {
             // window looks up it, from a little before the mouth until the far
             // one, no farther than the hull fits.
             let cave = |at: f32| seabed.share(at, corridor(at), CAVE);
-            let wanted = LOOK * smooth(0.3, 0.9, cave(x).max(cave(x + CRAB_AHEAD)));
+            let wanted = LOOK * smooth(0.3, 0.9, cave(x).max(cave(x + CRAB_AHEAD))) * abeam_share;
             let fits = if wanted > 0.0 || self.crab.value > 0.0 {
                 self.fits(seabed, x, z)
             } else {
@@ -603,18 +648,25 @@ impl Helm {
         let heave = 0.045 * swell * (0.6 * wave(9.3, 1.0) + 0.4 * wave(13.7, 2.3));
         let roll = self.roll.value + 0.008 * swell * wave(11.1, 0.7);
         let pitch = self.pitch.value + 0.004 * swell * wave(9.3, 1.9);
-        let basis = basis(
+        // The hull's nose, up and port directions; the port window's look
+        // is the last.
+        let [nose, up, port] = basis(
             self.course.value + self.crab.value + self.swing.value,
             pitch,
-            roll + shot_tilt(),
+            roll,
         );
-        // The window is on the hull's side, a girth out from its middle.
-        let out = basis[2];
-        let pos = [
-            x + out[0] * RADIUS,
-            self.height.value + heave + out[1] * RADIUS,
-            z + out[2] * RADIUS,
-        ];
+        // The eye's look turned round from port toward the bow, and up or
+        // down.
+        let (st, ct) = eye.turn.sin_cos();
+        let (se, ce) = (eye.tilt + shot_tilt()).sin_cos();
+        let level = [0, 1, 2].map(|i| ct * port[i] + st * nose[i]);
+        let right = [0, 1, 2].map(|i| ct * nose[i] - st * port[i]);
+        let out = [0, 1, 2].map(|i| ce * level[i] + se * up[i]);
+        let looking_up = [0, 1, 2].map(|i| ce * up[i] - se * level[i]);
+        let basis = [right, looking_up, out];
+        let middle = [x, self.height.value + heave, z];
+        let [along, across, rise] = eye.at;
+        let pos = [0, 1, 2].map(|i| middle[i] + along * nose[i] + across * port[i] + rise * up[i]);
         let vel = if dt > 0.0 {
             [
                 (pos[0] - self.last_pos[0]) / dt,
@@ -631,8 +683,12 @@ impl Helm {
             pos,
             basis,
             vel,
-            abeam: [sa, ca],
+            abeam: [ct * sa + st * ca, ct * ca - st * sa],
             depth: depth_reading(pos[1]),
+            lane: ct < 0.7,
+            view: eye.view,
+            hull: [middle, nose, up, port],
+            indoors: eye.indoors,
         }
     }
 
@@ -728,6 +784,7 @@ fn basis(yaw: f32, pitch: f32, roll: f32) -> [[f32; 3]; 3] {
 
 #[cfg(test)]
 mod survey;
+pub mod windows;
 
 #[cfg(test)]
 mod tests {

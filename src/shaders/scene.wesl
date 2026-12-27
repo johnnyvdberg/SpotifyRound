@@ -54,6 +54,10 @@ struct Globals {
     // The biome mix at the window and how much of this sea has daylight over
     // it: xy is the pair, z the blend, w the daylight's strength there.
     sky: vec4<f32>,
+    // The Nautilus's salon (`world::salon::globals`): its middle, w 1 while
+    // it is drawn; its along, up and across directions, w their half
+    // extents.
+    salon: array<vec4<f32>, 4>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -437,6 +441,41 @@ fn fog_of(distance: f32) -> f32 {
 fn fog_toward(v: vec3<f32>) -> f32 {
     let d = length(v);
     return fog_of(d * (1.0 - UP_CLEAR * smooth01(0.0, 0.4, v.y / d)));
+}
+
+// Whether `p` is in the salon, `margin` past its walls, while it is drawn.
+fn salon_inside(p: vec3<f32>, margin: f32) -> bool {
+    let d = p - g.salon[0].xyz;
+    return g.salon[0].w > 0.5
+        && abs(dot(d, g.salon[1].xyz)) < g.salon[1].w + margin
+        && abs(dot(d, g.salon[2].xyz)) < g.salon[2].w + margin
+        && abs(dot(d, g.salon[3].xyz)) < g.salon[3].w + margin;
+}
+
+// The salon's own light, in place of the sea's: the warm light of the
+// three globes down the ceiling's middle and of the frosted lamps by the
+// windows, a little of it everywhere off the panelling; and the water's
+// blue through the great window, on what faces it.
+fn salon_light(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let along = g.salon[1].xyz;
+    let up = g.salon[2].xyz;
+    let port = g.salon[3].xyz;
+    let warm = vec3<f32>(1.0, 0.78, 0.52);
+    var light = warm * (0.62 + 0.18 * n.y);
+    for (var k = -1; k <= 1; k = k + 1) {
+        let lamp = g.salon[0].xyz + along * (0.25 * f32(k)) + up * (g.salon[2].w - 0.032);
+        let lv = lamp - p;
+        let d2 = dot(lv, lv);
+        let facing = max(dot(n, lv * inverseSqrt(max(d2, 1e-6))), 0.0) * 0.8 + 0.2;
+        light += warm * facing * (0.015 / (0.015 + d2)) * 1.1;
+    }
+    // The great window, in the port wall at the hull's middle height.
+    let window = g.salon[0].xyz + port * g.salon[3].w - up * 0.01;
+    let wv = window - p;
+    let w2 = dot(wv, wv);
+    let through = max(dot(n, wv * inverseSqrt(max(w2, 1e-6))), 0.0);
+    light += (g.water.rgb * 2.2 + vec3<f32>(0.02, 0.06, 0.08)) * through * (0.03 / (0.03 + w2));
+    return light;
 }
 
 // Sun, sky, searchlight and point lights on a surface at `p` facing `n`.
@@ -1046,6 +1085,12 @@ fn vs_model(v: Model, i: Instance) -> Lit {
             );
         } else {
             light = light_at(world, light_n);
+        }
+        // In the salon, the salon's own light, and no water between the eye
+        // and what it sees.
+        if (salon_inside(world, 0.03)) {
+            light = salon_light(world, light_n);
+            out.fog = vec4<f32>(out.fog.rgb, 0.0);
         }
         out.albedo *= light;
         out.floor *= light;
@@ -1975,6 +2020,10 @@ fn vs_sprite(
     clip.x += spread.x / g.view.x;
     clip.y += spread.y / g.view.x;
     out.position = clip;
+    // Nothing of the water's hangs in the salon.
+    if (salon_inside(p, 0.02)) {
+        out.position = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+    }
     out.corner = corner;
     let d = length(p - g.camera.xyz);
     // Snow, bubbles and the like show where the searchlight catches them.

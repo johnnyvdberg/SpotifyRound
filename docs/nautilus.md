@@ -58,6 +58,39 @@ with the salon window halfway along its port side. `helm.rs` steers it.
   at most three times its cruising rate.
 - The **depth gauge** reads the boat's real depth.
 
+### The salon and its three windows
+
+Each leg is seen from one of three windows (`helm/windows.rs`): the great window in the salon's
+port wall, or the round window in either end wall, looking ahead up the boat's way from the bow end
+or back down it from the stern end. The end windows look about 17° to port of the way, where each
+sea's great sights stand. They look a few degrees down and see a little wider, and the boat rides
+half as high again over the ground while the eye is at one, so it sees down the way over the
+seabed rather than into the next rise of it.
+
+- **Which window** is the visit's own, a pure function of the seed and the leg. At about half the
+  borders a window is drawn (port 40%, bow 30%, stern 30%), and when it is not the one already
+  looked out of, the eye crosses the salon: about one border in three.
+- **The crossing** takes about forty seconds, centred on the border. The eye draws back from the
+  glass as its view widens, crosses the room and turns, and goes up to the other window. It looks
+  down a little as it goes, and bows away from the wall it turns to see. Between the end windows
+  it turns the long way, past the organ and the library. In a swipe's passage it crosses at its own
+  pace, a little over cruising, and catches up.
+- **The salon** (`world/salon.rs`), after Captain Nemo's: dark panelling under crimson damask, a
+  coffered ceiling, a parquet floor and carpet, and riveted brass portholes in carved surrounds,
+  with a frosted lamp either side of each. On the starboard wall, the organ between two cases of
+  books. On the port wall, the instruments (manometer, compass, log, clock), a cabinet of shells,
+  coral and a crystal, and a velvet divan under two paintings. A table with a globe and a chart, the
+  fountain's giant clam, and three globes hanging from the ceiling.
+- It rides with the hull, so it is placed each frame, only while the eye is in it, and its textures
+  are carried in each part's own space. Inside it the vertex shader gives everything the salon's own
+  light: the globes' warmth, and the water's blue from the great window. There is no water haze, and
+  no snow or bubbles indoors.
+- **Every sea must read from every window.** Looking along the way, what is kept off the glass is
+  kept off a circle round it, not off the whole side behind it: the small life on the seabed
+  shows ahead, and the forest's trunks stand either side of the way rather than an avenue's width
+  off it. `DIVE3D_WINDOWS=bow` (or `stern`, or `port>bow` to cross at every border) sets the windows
+  for the previews.
+
 ### What the window must never show
 
 - **Nothing pops in.** Things that come and go fade: encounters fade over the rim of the glass as

@@ -20,8 +20,10 @@ use super::textures::Surface;
 use crate::voyage::{BIOMES, Biome};
 
 mod museum;
+pub mod salon;
 pub use museum::{Tour, museum_ahead, museum_reach, tour};
 use museum::{museum, museum_lights};
+use salon::salon;
 
 pub const SHALLOWS: usize = 0;
 pub const FOREST: usize = 1;
@@ -1505,7 +1507,7 @@ impl World<'_> {
         if z + wide < 0.08 {
             return false;
         }
-        let reach = (VIEW * 1.08 + self.slack) * z.max(0.0) + wide;
+        let reach = (self.pose.view * 1.08 + self.slack) * z.max(0.0) + wide;
         dot(right).hypot(dot(up)) < reach
     }
 
@@ -1550,7 +1552,7 @@ impl World<'_> {
         let a = out[0] * dx + out[2] * dz;
         // How the line's points move across and out per unit up.
         let (bx, by, b) = (right[1], up[1], out[1]);
-        let k = f64::from(VIEW) * 1.08;
+        let k = f64::from(self.pose.view) * 1.08;
         let across = (bx * bx + by * by).sqrt();
         // Looking so steeply up or down that the cone holds the upright:
         // some height of every line is in view.
@@ -1606,7 +1608,7 @@ impl World<'_> {
         }
         // A sphere touches the cone of view up to a little past its radius,
         // as the cone's side slants.
-        let reach = VIEW * z.max(0.0) * 1.08 + radius * 1.1;
+        let reach = self.pose.view * z.max(0.0) * 1.08 + radius * 1.1;
         let lateral = dot(right).hypot(dot(up));
         let band = 0.10 + 0.45 * radius;
         smooth(reach, (reach - band).max(0.0), lateral) * smooth(0.08, 0.16, z + radius)
@@ -2561,7 +2563,7 @@ fn footprint(w: &World, near: f32, far: f32) -> ([f32; 4], [f32; 2], [f32; 2]) {
     };
     let (o, r) = (flat(out), flat(right));
     let c = w.pose.pos;
-    let spread = VIEW * 1.3;
+    let spread = w.pose.view * 1.3;
     let mut bounds = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
     for d in [near, far] {
         for side in [-1.0, 1.0] {
@@ -2730,10 +2732,23 @@ fn cells_within(w: &World, size: f32, near: f32, far: f32, salt: u32) -> Cells {
             let (x, z) = cell_point(ix, iz, size, salt);
             let (dx, dz) = (x - c[0], z - c[2]);
             let depth = dx * o[0] + dz * o[1];
-            if depth < 0.0 || dx * abeam[0] + dz * abeam[1] < near || depth > far {
+            if depth < 0.0 || depth > far {
                 continue;
             }
-            if (dx * r[0] + dz * r[1]).abs() > depth * VIEW * 1.3 + size + 0.6 {
+            // Out of the port window, nothing between the glass and `near`
+            // out. Looking along the boat's way, nothing within half that of
+            // the glass, but both sides open, and the ground ahead too: what
+            // stands tall the placers keep off the track themselves, and
+            // what lies low on the seabed the boat rides over.
+            let kept = if w.pose.lane {
+                dx * dx + dz * dz >= 0.25 * near * near
+            } else {
+                dx * abeam[0] + dz * abeam[1] >= near
+            };
+            if !kept {
+                continue;
+            }
+            if (dx * r[0] + dz * r[1]).abs() > depth * w.pose.view * 1.3 + size + 0.6 {
                 continue;
             }
             out.push((ix, iz, x, z));
@@ -2763,6 +2778,10 @@ pub struct StaticCache {
     /// for what should be in view.
     #[cfg(test)]
     exact: bool,
+    /// The view's half-width and lane it was placed for ([`Pose::view`],
+    /// [`Pose::lane`]).
+    view: f32,
+    lane: bool,
 }
 
 impl Default for StaticCache {
@@ -2775,6 +2794,8 @@ impl Default for StaticCache {
             skipped: 0,
             #[cfg(test)]
             exact: false,
+            view: VIEW,
+            lane: false,
         }
     }
 }
@@ -2784,6 +2805,16 @@ impl Default for StaticCache {
 /// cone), before the static cache is built again.
 const CACHE_CELL: f32 = 0.2;
 const CACHE_TURN: f32 = 0.04;
+
+/// The view the static cache is placed for: the salon's widest while the
+/// eye is off the glass.
+fn cached_view(world: &World) -> f32 {
+    if world.pose.indoors {
+        crate::dive3d::helm::windows::WIDE.max(world.pose.view)
+    } else {
+        world.pose.view
+    }
+}
 
 /// Build the frame.
 /// One kind of thing to place in the frame.
@@ -2859,7 +2890,9 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
         (placer!(near_detail), None),
         (placer!(abyss_glow), None),
     ];
-    let steps: [(Placer, Option<[f32; 4]>); 19] = [
+    let steps: [(Placer, Option<[f32; 4]>); 20] = [
+        // The salon rides with the hull, so it is placed afresh each frame.
+        (placer!(salon), None),
         (placer!(planes), None),
         (placer!(volcano), None),
         (placer!(city_beams), None),
@@ -2892,7 +2925,9 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
             let moved = (at[0] - was[0]).hypot(at[2] - was[2]);
             let turned = out[0] * looked[0] + out[1] * looked[1] + out[2] * looked[2];
             moved > CACHE_CELL || turned < CACHE_TURN.cos()
-        });
+        })
+        || cache.view != cached_view(world)
+        || cache.lane != world.pose.lane;
     if stale {
         cache.frame.clear();
         // The cache stands until the window has moved a cell or turned
@@ -2902,7 +2937,17 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
         let slack = if cache.exact { 0.0 } else { CACHE_TURN };
         #[cfg(not(test))]
         let slack = CACHE_TURN;
-        let wide = World { slack, ..*world };
+        // While the eye crosses the salon its view widens and narrows: the
+        // cache is placed for the widest once, rather than again each frame.
+        let pose = Pose {
+            view: cached_view(world),
+            ..world.pose
+        };
+        let wide = World {
+            slack,
+            pose,
+            ..*world
+        };
         let world = &wide;
         let _span = tracing::trace_span!("static scenery").entered();
         for (step, skin) in static_steps {
@@ -2922,6 +2967,8 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
             }
         }
         cache.built = Some((at, out));
+        cache.view = cached_view(world);
+        cache.lane = world.pose.lane;
         cache.seed = seed;
         cache.cull = cull;
         cache.skipped = skipped;
@@ -3313,7 +3360,11 @@ fn forest(w: &World, f: &mut Frame) {
         let depth = (x - c[0]) * out[0] + (z - c[2]) * out[2];
         f.fade = fade(w.share(x, z, FOREST), hash(ix, iz, 31) * 0.7 + 0.2)
             * (1.0 - smooth(12.0, 14.0, depth));
-        if (z - corridor(x)).abs() < 1.4 {
+        // Off the track: wide of it for the port window, which looks across
+        // an avenue through the forest; looking along the boat's way, only
+        // clear of its hull, so the trunks stand either side of the way.
+        let avenue = if w.pose.lane { 0.8 } else { 1.4 };
+        if (z - corridor(x)).abs() < avenue {
             continue;
         }
         let h = 0.9 + 0.8 * hash(ix, iz, 32);
@@ -12274,7 +12325,7 @@ fn particles(w: &World, f: &mut Frame) {
                     (iy as f32 + hash(ix + iz, iy, 403)) * cell - sink,
                     (iz as f32 + hash(ix, iz + iy, 404)) * cell,
                 ];
-                if !w.visible(p, 0.01) {
+                if !w.visible(p, 0.01) || salon::inside(&w.pose, p) {
                     continue;
                 }
                 let warm = lava * 0.7;
@@ -14092,6 +14143,7 @@ mod tests {
         // them; the meadow, added before the forest, moved the walking party
         // a leg on.
         let scenes = [("diver helmets", 1040.0), ("shallows encounter", 850.0)];
+        super::super::helm::windows::PORT_ONLY.set(true);
         for (name, start) in scenes {
             let seed = 0.0f32;
             let seabed = Seabed::new(0, seed);
