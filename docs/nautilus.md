@@ -118,12 +118,12 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
 
   | sea | sight | | sea | sight |
   |---|---:|---|---|---:|
-  | blue hole | 16 | | glass sponges | 8.5 |
-  | polar ice, trench | 13 | | forest, cave | 8 |
-  | Atlantis | 13 | | wrecks | 7.5 |
+  | blue hole | 16 | | wrecks | 9 |
+  | polar ice, trench, sargasso | 13 | | glass sponges | 8.5 |
+  | Atlantis | 13 | | forest, cave | 8 |
   | coral reef | 12 | | abyss | 7 |
   | drowned city, meadow | 11 | | brine flats | 6.5 |
-  | shallows, sargasso | 10 | | vents | 6 |
+  | shallows | 10 | | vents | 6 |
   | | | | bloom | 5.5 |
 
   The haze is `1 - exp(-2.4 d / sight)` scaled to reach one at the sight, so half of a thing is
@@ -178,6 +178,7 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
   gutters between, and coral covering about two thirds of the ground.
 - Colonies laid out in **stands of one species** (staghorn thickets, table terraces, brain boulders,
   bush, finger and soft corals), with the odd stray of another kind; bigger on the bommies' tops.
+- **Table corals** in Acropora's browns, olives and creams whatever the colony's cast.
 - **Muted, living colours** (ochre, brown, mauve, olive, cream), as under a few metres of water, not
   the saturated colours of a lit photograph, and the same hazy blue water as the other seas.
 - **Reef fish** hovering in swarms over the colonies, as one-quad impostors in the static cache;
@@ -208,8 +209,10 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
 
 ### Sargasso
 
-- **Golden weed rafts** floating overhead as the sea's ceiling, with fish under them.
-- Gold light coming down through the weed, over **olive silt**; thick golden water.
+- **Golden-brown weed rafts** floating overhead as the sea's ceiling, with jacks under them, a pod
+  of **mahi-mahi** hunting there and turtles keeping to the weed.
+- The open ocean's **deep, clear blue**, among the clearest water there is; gold light coming down
+  through the weed over olive silt.
 
 ### Trench
 
@@ -218,7 +221,7 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
   in terraces above the rim.
 - All of it is the **seabed's own height** (`world::trench_profile`, mirrored in the shader), so no
   pixel pays for the walls.
-- Slabs of rock jutting over each drop, **sediment** spilling from their lips; sponges, sea fans and
+- Slabs of rock jutting over the near drops, **sediment** spilling from every lip; sponges, sea fans and
   tube worms on the far wall; faintly glowing **sea pens** and crinoids on the terraces; **lights
   blinking** in the dark at the bottom.
 - Clear water, so sunlight slants down into it. The boat **heels to port** to look over the edge.
@@ -226,7 +229,8 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
 ### Wrecks (Vigo Bay)
 
 - The **galleons of Vigo Bay**, half buried, their **treasure spilling out**.
-- **Sharks**, mantas and drifting jellyfish; sun shafts over the wrecks.
+- **Sharks**, mantas, grunts and fry gathered round the hulls, a few drifting jellyfish; sun shafts
+  over the wrecks.
 
 ### Hydrothermal vents
 
@@ -307,6 +311,7 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
 ### Blue hole
 
 - A **vertical sinkhole** in a shallow white bank: the bank bright and turquoise under a clear sky,
+  grown with the reef's coral more thinly up to the lip of the drop,
   then an elliptic shaft the boat sinks into and climbs out of, its wall (`Model::HoleWall`)
   **banded with limestone strata**, darker down the shaft, broken by two overhanging **ledges with
   stalactites** under them from when it was a dry cave.
