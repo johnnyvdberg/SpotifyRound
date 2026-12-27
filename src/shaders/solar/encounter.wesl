@@ -3142,7 +3142,7 @@ fn facade(u: f32, h: f32, id: f32, n: vec3<f32>, v: vec3<f32>, light: vec3<f32>,
     let warm = mix(vec3<f32>(1.0, 0.7, 0.4), vec3<f32>(0.78, 0.88, 1.0), step(0.6, fract(id * 0.137)));
     // Unlit glass shows the haze and the troughs' glow, more at a glance.
     let glance = pow(1.0 - abs(dot(v, n)), 4.0);
-    let glass = vec3<f32>(0.03, 0.035, 0.05) * light + (BASE_HAZE * 1.4 + SUN_COLOUR * 0.06) * (0.15 + 0.85 * glance) * glassy;
+    let glass = vec3<f32>(0.03, 0.035, 0.05) * light + (BASE_HAZE * 1.4 + SUN_COLOUR * 0.06) * (0.15 + 0.85 * glance) * glassy * select(0.12, 1.0, base_inside());
     let window = mix(glass, warm * 1.3, lit);
     var colour = mix(albedo * light, window, pane);
     // Shopfronts along the street, and a sign over some.
@@ -3287,6 +3287,10 @@ fn base_surface(local: vec3<f32>, n: vec3<f32>, part: i32, p: vec3<f32>, size: f
     } else if (part == 18) {
         let on = step(fract(t * 0.9 + fract(dot(p, vec3<f32>(0.013, 0.017, 0.011)))), 0.2);
         return vec3<f32>(2.0, 0.1, 0.05) * (0.08 + on);
+    } else if (part == 19) {
+        // Solar cells: deep blue in a grid, bright along their glance.
+        let cells = stripe(fract(q.x / 6.0), 0.9, px / 6.0) * stripe(fract(q.z / 6.0), 0.9, px / 6.0);
+        albedo = mix(vec3<f32>(0.08, 0.09, 0.1), vec3<f32>(0.02, 0.04, 0.12), cells);
     } else if (part == 1) {
         albedo = vec3<f32>(0.17, 0.175, 0.19) * skin(q, n, 0.08, 5.0);
     } else if (part == 2) {
@@ -3304,7 +3308,9 @@ fn base_surface(local: vec3<f32>, n: vec3<f32>, part: i32, p: vec3<f32>, size: f
                 h = r;
             }
         }
-        var place = hash_cell(floor(p / 300.0));
+        // Outside: the dock's and the orbiters' windows dark glass, one
+        // build to a structure.
+        var place = select(0.75 + 0.2 * hash_cell(floor(p / 20000.0)), hash_cell(floor(p / 300.0)), base_inside());
         if (base_inside() && abs(n.z) > 0.7) {
             // An end wall's terraces: one build a terrace, concrete or
             // dark glass in turn, so the wall reads as one.

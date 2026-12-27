@@ -619,6 +619,100 @@ fn starbase() {
                 thumbs.push(image::imageops::thumbnail(&image, cell, cell));
             }
         }
+        // The base's globe by day, whole and three-quarters lit, then low
+        // over it: its seas, cloud and cities, at the approach's moment.
+        let stop = solar.tour.base.as_ref().expect("a starbase").stop;
+        let t = moments(&solar.tour)
+            .into_iter()
+            .find(|(l, _)| l.starts_with("base-approach"))
+            .map(|(_, t)| t)
+            .expect("an approach");
+        settle(&mut solar, &gpu, t);
+        let centre = solar.tour.system.centre(stop, t);
+        let radius = solar.tour.world(stop).radius;
+        let sun = normalize(scale(centre, -1.0));
+        let up = [0.0, 1.0, 0.0];
+        let side = normalize(cross(sun, up));
+        let from = normalize(add(scale(sun, 0.8), scale(side, 0.6)));
+        let ground = normalize(add(scale(sun, 0.75), add(scale(side, 0.45), scale(up, 0.45))));
+        let along = normalize(sub(scale(side, -1.0), scale(ground, dot(scale(side, -1.0), ground))));
+        for (label, position, forward, up) in [
+            ("globe", add(centre, scale(from, radius * 2.9)), scale(from, -1.0), up),
+            (
+                "low",
+                add(centre, scale(ground, radius * 1.18)),
+                normalize(add(along, scale(ground, -0.42))),
+                ground,
+            ),
+        ] {
+            let mut view = tour::View {
+                position,
+                forward,
+                up,
+                ..solar.tour.view(t)
+            };
+            view.up = normalize(cross(normalize(cross(view.forward, view.up)), view.forward));
+            (view.warp, view.reveal, view.target_shown, view.spool_light) = (0.0, 1.0, 0.0, 0.0);
+            solar.view_override = Some(view);
+            settle(&mut solar, &gpu, t);
+            solar.draw(&gpu, t, 0);
+            let pixels = read_texture(&gpu, &solar.frames[0].texture);
+            let path = std::path::Path::new(&dir).join(format!("starbase-seed{seed}-{label}.png"));
+            image::save_buffer(&path, &pixels, SIZE, SIZE, image::ExtendedColorType::Rgba8)
+                .expect("a screenshot");
+            if let Some(image) = image::RgbaImage::from_raw(SIZE, SIZE, pixels) {
+                thumbs.push(image::imageops::thumbnail(&image, cell, cell));
+            }
+        }
+        // Close by each kind of orbiter, from outside it, the globe
+        // behind.
+        let view = solar.tour.view(t);
+        if let Some(scene) = view.base {
+            let orbs = super::interior::orbiters(&scene);
+            let centre = glam::Vec3::new(0.0, 0.0, scene.radius as f32);
+            let metre = 1.0 / (system::KM * 1000.0);
+            let world = |d: glam::Vec3| {
+                let b = scene.basis;
+                [0, 1, 2].map(|i| (b[0][i] * d.x as f64 + b[1][i] * d.y as f64 + b[2][i] * d.z as f64))
+            };
+            use super::base_mesh::piece;
+            for (label, kind, away) in [
+                ("station", piece::STATION, 11_000.0f32),
+                ("spire", piece::SPIRE, 9_000.0),
+                ("platform", piece::PLATFORM, 5_500.0),
+                ("array", piece::ARRAY, 1_600.0),
+            ] {
+                let Some(o) = orbs.iter().find(|o| o.piece == kind) else {
+                    continue;
+                };
+                let out = (o.at - centre).normalize();
+                let side = out.cross(glam::Vec3::Y).normalize_or(glam::Vec3::X);
+                let cam = o.at + (out * 0.55 + side * 0.85).normalize() * away * o.size;
+                let ship = glam::Vec3::from(scene.ship.map(|v| v as f32));
+                let mut moved = scene;
+                moved.ship = cam.to_array().map(f64::from);
+                let mut v = tour::View {
+                    position: add(view.position, scale(world(cam - ship), metre)),
+                    forward: normalize(world((o.at - cam).normalize())),
+                    up: normalize(world(out)),
+                    base: Some(moved),
+                    ..view
+                };
+                v.up = normalize(cross(normalize(cross(v.forward, v.up)), v.forward));
+                (v.warp, v.reveal, v.target_shown, v.spool_light) = (0.0, 1.0, 0.0, 0.0);
+                solar.view_override = Some(v);
+                settle(&mut solar, &gpu, t);
+                solar.draw(&gpu, t, 0);
+                let pixels = read_texture(&gpu, &solar.frames[0].texture);
+                let path = std::path::Path::new(&dir).join(format!("starbase-seed{seed}-orbit-{label}.png"));
+                image::save_buffer(&path, &pixels, SIZE, SIZE, image::ExtendedColorType::Rgba8)
+                    .expect("a screenshot");
+                if let Some(image) = image::RgbaImage::from_raw(SIZE, SIZE, pixels) {
+                    thumbs.push(image::imageops::thumbnail(&image, cell, cell));
+                }
+            }
+        }
+        solar.view_override = None;
         rows.push(thumbs);
     }
     let across = rows.iter().map(|r| r.len()).max().unwrap_or(0) as u32;

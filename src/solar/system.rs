@@ -161,6 +161,8 @@ impl Kind {
             Kind::Eyeball => [0.040, 0.085, 0.200],
             Kind::HotJupiter => [0.060, 0.040, 0.040],
             Kind::Jungle => [0.050, 0.105, 0.220],
+            // A station's held air, thin over its seas and cities.
+            Kind::Starbase => [0.030, 0.065, 0.150],
             _ => [0.0, 0.0, 0.0],
         }
     }
@@ -175,7 +177,7 @@ impl Kind {
     pub fn has_sea(self) -> bool {
         matches!(
             self,
-            Kind::Terran | Kind::Ocean | Kind::Jungle | Kind::Eyeball
+            Kind::Terran | Kind::Ocean | Kind::Jungle | Kind::Eyeball | Kind::Starbase
         )
     }
 
@@ -183,7 +185,13 @@ impl Kind {
     pub fn has_clouds(self) -> bool {
         matches!(
             self,
-            Kind::Terran | Kind::Ocean | Kind::Jungle | Kind::Eyeball | Kind::Desert | Kind::Ice
+            Kind::Terran
+                | Kind::Ocean
+                | Kind::Jungle
+                | Kind::Eyeball
+                | Kind::Desert
+                | Kind::Ice
+                | Kind::Starbase
         )
     }
 

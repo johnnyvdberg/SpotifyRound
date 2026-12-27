@@ -187,9 +187,76 @@ fn ship(b: &BaseScene) -> Vec3 {
 }
 
 /// Every mesh of the base placed for this moment, into `out`.
+/// What orbits the base: a piece (`piece::STATION` and on), where it is
+/// now in the base's frame, which way it is turned, how large.
+pub(super) struct Orbiter {
+    pub(super) piece: u32,
+    pub(super) at: Vec3,
+    pub(super) turn: Quat,
+    pub(super) size: f32,
+}
+
+/// The base's orbiters at `b`'s moment, those hidden behind its globe left
+/// out: two ring stations, two spire stations, four railgun platforms and
+/// a swarm of sensor satellites, each in its own orbit; most over the
+/// near side round the corridor in, a few close by it.
+pub(super) fn orbiters(b: &BaseScene) -> Vec<Orbiter> {
+    let seed = b.seed as u32;
+    let r = b.radius as f32;
+    let centre = Vec3::new(0.0, 0.0, r);
+    let eye = ship(b);
+    let t = b.clock as f32;
+    let mut out = Vec::new();
+    let kinds = [
+        (piece::STATION, 2, (250e3f32, 600e3f32), (0.12f32, 0.8f32)),
+        (piece::SPIRE, 2, (150e3, 400e3), (0.1, 0.8)),
+        (piece::PLATFORM, 4, (60e3, 300e3), (0.03, 0.7)),
+        (piece::ARRAY, 18, (15e3, 200e3), (0.012, 0.7)),
+    ];
+    for (kind, count, (low, high), (near, far)) in kinds {
+        for n in 0..count {
+            let h = |k: u32| base_mesh::hash(seed, kind * 100 + n, k);
+            let height = low + (high - low) * h(1);
+            let tilt = near + (far - near) * h(2) * h(2);
+            let round = TAU * h(3);
+            let from = Vec3::new(tilt.sin() * round.cos(), tilt.sin() * round.sin(), -tilt.cos());
+            // Its orbit: about an axis square to where it starts, slowly.
+            let axis = from.cross(Vec3::new(h(4) - 0.5, h(5) - 0.5, h(6) - 0.5)).normalize_or(Vec3::X);
+            let rate = (0.0008 + 0.0025 * h(7)) * (r / (r + height)).powf(1.5);
+            let dir = Quat::from_axis_angle(axis, rate * t) * from;
+            let at = centre + dir * (r + height);
+            // Hidden if the globe is between.
+            let to = at - eye;
+            let s = ((centre - eye).dot(to) / to.length_squared()).clamp(0.0, 1.0);
+            if (eye + to * s - centre).length() < r * 0.999 {
+                continue;
+            }
+            let (turn, size) = match kind {
+                piece::STATION => (
+                    Quat::from_rotation_arc(Vec3::Y, dir) * Quat::from_rotation_y(t * 0.01 * (1.0 + h(8))),
+                    1.0 + 0.6 * h(9),
+                ),
+                piece::SPIRE => (Quat::from_rotation_arc(Vec3::Y, dir), 0.9 + 0.4 * h(9)),
+                piece::PLATFORM => {
+                    let aim = (dir + axis.cross(dir) * (h(8) - 0.5)).normalize();
+                    (Quat::from_rotation_arc(Vec3::Z, aim), 1.0)
+                }
+                _ => (Quat::from_rotation_arc(Vec3::NEG_Y, -dir) * Quat::from_rotation_y(TAU * h(8)), 1.0),
+            };
+            out.push(Orbiter { piece: kind, at, turn, size });
+        }
+    }
+    out
+}
+
 pub(super) fn instances(b: &BaseScene, out: &mut Vec<(Key, Instance)>) {
     let at = ship(b);
     let z = at.z as f64;
+    if !b.inside {
+        for o in orbiters(b) {
+            out.push((Key::Base { piece: o.piece }, instance(o.at, o.size, o.turn, [0.0; 4])));
+        }
+    }
     if !b.inside && at.length() as f64 > DOCK_RANGE {
         return;
     }
@@ -384,6 +451,37 @@ pub(super) fn effects(b: &BaseScene) -> [Vec<Fx>; 6] {
         }
     }
     if !b.inside {
+        // The orbiters' running lights: round the stations' rings, the
+        // spires' masts, the platforms' muzzles charging.
+        for (n, o) in orbiters(b).iter().enumerate() {
+            let phase = n as f32 * 0.37;
+            match o.piece {
+                piece::STATION => {
+                    for k in 0..4 {
+                        let a = TAU * k as f32 / 4.0;
+                        let p = Vec3::new(a.cos(), 0.0, a.sin()) * base_mesh::STATION_RING;
+                        if blink(0.7, phase + k as f32 * 0.25) {
+                            glint(&mut out, o.at + o.turn * (p * o.size), 1.4, [1.6, 1.5, 1.2]);
+                        }
+                    }
+                }
+                piece::SPIRE => {
+                    if blink(0.9, phase) {
+                        glint(&mut out, o.at + o.turn * (Vec3::Y * base_mesh::SPIRE_TOP * o.size), 1.5, [1.8, 0.15, 0.05]);
+                    }
+                }
+                piece::PLATFORM => {
+                    let charge = 0.5 + 0.5 * (t * 0.6 + phase).sin();
+                    glint(
+                        &mut out,
+                        o.at + o.turn * (Vec3::Z * (base_mesh::MUZZLE + 60.0)),
+                        2.2,
+                        [0.3 * charge, 0.8 * charge, 1.6 * charge],
+                    );
+                }
+                _ => {}
+            }
+        }
         // The corridor's beacons, two lines of them, a pulse running in.
         if at.z > -90_000.0 && at.z < 0.0 {
             for k in 1..=20 {
@@ -511,6 +609,7 @@ mod tests {
 
     fn scene(stage: BaseStage, local: f64, z: f64) -> BaseScene {
         BaseScene {
+            radius: 1.1e6,
             ship: [0.0, 0.0, z],
             heading: [0.0, 0.0, 1.0],
             basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -573,14 +672,14 @@ mod tests {
         // Out on the corridor: the dock and the doors, no city.
         let out = pieces(&scene(BaseStage::Approach, 5.0, -20_000.0));
         assert!(out.contains(&piece::DOCK) && out.contains(&piece::OUTER_LEAF));
-        assert!(!out.iter().any(|&p| p >= piece::CITY));
+        assert!(!out.iter().any(|&p| (piece::CITY..piece::STATION).contains(&p)));
         // Over the city: all of it, near bands in detail and far ones not,
         // and no dock.
         let mid = pieces(&scene(BaseStage::Tunnel, 20.0, HAB_START + 3000.0));
-        let city = mid.iter().filter(|&&p| p >= piece::CITY).count();
+        let city = mid.iter().filter(|&&p| (piece::CITY..piece::STATION).contains(&p)).count();
         assert_eq!(city, 3 * base_mesh::CITY_RINGS as usize);
-        assert!(mid.iter().any(|&p| p >= piece::CITY && (p - piece::CITY) % 2 == 0));
-        assert!(mid.iter().any(|&p| p >= piece::CITY && (p - piece::CITY) % 2 == 1));
+        assert!(mid.iter().any(|&p| (piece::CITY..piece::STATION).contains(&p) && (p - piece::CITY) % 2 == 0));
+        assert!(mid.iter().any(|&p| (piece::CITY..piece::STATION).contains(&p) && (p - piece::CITY) % 2 == 1));
         assert!(!mid.contains(&piece::DOCK));
         // Docked: the bay and three arms.
         let docked = pieces(&scene(BaseStage::Service, 10.0, cradle_z()));

@@ -354,6 +354,9 @@ struct Hull {
     // pole's spokes (0 off the caps).
     off: f32,
     cap: f32,
+    // Open water (1), and how near the coast (1 on it).
+    sea: f32,
+    coast: f32,
 };
 
 // Where the great dishes are, from the seed: three, none on the mouth.
@@ -391,7 +394,7 @@ fn hull_at(p: vec3<f32>) -> Hull {
     h.rib = (1.0 - smoothstep(RIB * 0.6, RIB, to_rib)) * (1.0 - h.trench) * ribbed;
     // Plates: courses along the deck, each offset half a plate from the
     // last, about square on the sphere.
-    let courses = 3.0;
+    let courses = 6.0;
     let course_h = DECK / courses;
     let course = floor(lat / course_h);
     let along = lon * cos(lat) / (course_h * 1.6) + 0.5 * (course - 2.0 * floor(course * 0.5));
@@ -427,6 +430,14 @@ fn hull_at(p: vec3<f32>) -> Hull {
     h.belt = 1.0 - smoothstep(0.009, 0.012, abs(lat - belt_lat));
     h.off = acos(clamp(dot(p, MOUTH), -1.0, 1.0));
     h.bare *= smoothstep(APRON_ANGLE, APRON_ANGLE * 3.0, h.off);
+    // Seas: broad, ragged, near half the surface, none round the mouth or
+    // in the dishes; the bare frame and the great trench stop at them.
+    let water = fbm(p * 1.4 + o[0].zxy * 1.7, 4) + 0.12 * fine;
+    let level = -0.07 + 0.4 * (1.0 - smoothstep(APRON_ANGLE * 1.5, APRON_ANGLE * 5.0, h.off));
+    h.sea = smoothstep(level, level + 0.015, water) * (1.0 - step(0.001, h.dish));
+    h.coast = 1.0 - smoothstep(0.0, 0.03, abs(water - level - 0.0075));
+    h.bare *= 1.0 - h.sea;
+    h.district *= 1.0 - h.sea;
     // The poles: the north capped in rings, the south a hub of spokes.
     let pole = acos(abs(p.y));
     if (p.y > 0.0) {
@@ -452,6 +463,7 @@ fn station_height(p: vec3<f32>) -> f32 {
         height = -0.012 * floor(h.dish * 7.0) / 7.0 + 0.002 * h.dish_ring;
     }
     height = mix(height, -0.014, h.belt);
+    height = mix(height, -0.005, h.sea);
     let apron = 1.0 - smoothstep(APRON_ANGLE * 0.85, APRON_ANGLE, h.off);
     height = mix(height, 0.001 + 0.001 * step(0.5, fract(h.off / APRON_ANGLE * 6.0)), apron);
     height -= 0.004 * (1.0 - smoothstep(MOUTH_ANGLE * 0.8, MOUTH_ANGLE, h.off));
@@ -499,8 +511,15 @@ fn station_lights(p: vec3<f32>) -> vec2<f32> {
     }
     if (h.belt > 0.0) {
         let bead = step(0.4, fract(atan2(p.x, p.z) * 720.0 / TAU));
-        light = max(light, h.belt * (0.5 + 0.5 * bead));
+        light = max(light, h.belt * (0.5 + 0.5 * bead) * (1.0 - h.sea));
     }
+    // Over the seas: dark, but for a platform here and there; the coasts
+    // lit, dense with the city's edge.
+    light *= 1.0 - h.sea;
+    if (h.sea > 0.5 && grain > 0.9985) {
+        light = 0.9;
+    }
+    light = max(light, h.coast * (1.0 - h.sea) * 0.6 * step(0.5, grain));
     // The apron: rings of light, spokes running in, the dock's glow.
     if (h.off < APRON_ANGLE) {
         let side = normalize(cross(MOUTH, vec3<f32>(0.0, 1.0, 0.0)));
@@ -527,7 +546,7 @@ fn station_lights(p: vec3<f32>) -> vec2<f32> {
 // round the dock.
 fn station_day(p: vec3<f32>) -> vec3<f32> {
     let h = hull_at(p);
-    var hull = mix(pal(1), pal(0), 0.3 + 0.7 * h.value);
+    var hull = mix(pal(1), pal(0), 0.5 + 0.5 * h.value);
     hull *= (0.92 + 0.16 * fbm(p * 60.0 + gen.offsets[2].xyz, 3)) * (0.75 + 0.5 * h.tone);
     let stripe = 0.75 + 0.25 * step(0.5, fract(h.stripes));
     if (h.kind > 1.5) {
@@ -551,6 +570,10 @@ fn station_day(p: vec3<f32>) -> vec3<f32> {
         hull = mix(pal(0) * 1.1, pal(2), h.dish_ring * 0.8) * (0.8 + 0.2 * h.dish);
     }
     hull = mix(hull, pal(2) * 0.6, h.belt);
+    // Water: deep blue, paler over the shelf by the coast.
+    let deep = srgb(8.0, 22.0, 44.0);
+    let shelf = srgb(24.0, 70.0, 88.0);
+    hull = mix(hull, mix(deep, shelf, h.coast), h.sea);
     if (h.off < APRON_ANGLE) {
         let rings = step(0.86, fract(h.off / APRON_ANGLE * 6.0));
         var apron = mix(pal(1) * 0.7, srgb(220.0, 170.0, 40.0), rings * 0.7);
@@ -1031,6 +1054,10 @@ fn fs_relief(in: Varying) -> @location(0) vec4<f32> {
         bump *= 0.4;
     } else if (k == ICY_MOON) {
         bump *= 0.6;
+    } else if (k == STARBASE) {
+        let sea = hull_at(sphere_at(in.position.xy / gen.size.xy)).sea;
+        bump *= 1.0 - sea;
+        water = sea;
     }
     return vec4<f32>(vec2<f32>(0.5) + bump, water, 1.0);
 }
@@ -1286,9 +1313,10 @@ fn fs_lights(in: Varying) -> @location(0) vec4<f32> {
     } else if (GROUP == 2) {
         light = giant(p, k).night;
     } else if (GROUP == 5) {
-        // A starbase's lights and their colour (`station_lights`), into
-        // both channels.
-        return vec4<f32>(station_lights(p), 0.0, 0.0);
+        // A starbase's lights (`station_lights`): warm ones up to 0.9,
+        // cyan ones above (the green channel is its clouds).
+        let l = station_lights(p);
+        return vec4<f32>(select(l.x * 0.9, 0.93 + 0.07 * l.x, l.y > 0.25 && l.x > 0.5), 0.0, 0.0, 0.0);
     }
     return vec4<f32>(clamp(light, 0.0, 1.0), 0.0, 0.0, 0.0);
 }
@@ -1348,6 +1376,18 @@ fn fs_clouds(in: Varying) -> @location(0) vec4<f32> {
         cloud = smoothstep(0.35, 0.6, fbm(vec3<f32>(p.x, p.y * 2.0, p.z) * 4.0 + o[3].xyz, 5)) * 0.25;
     } else if (k == ICE) {
         cloud = smoothstep(0.25, 0.6, fbm(vec3<f32>(p.x, p.y * 1.6, p.z) * 3.5 + o[3].xyz, 6)) * 0.5;
+    } else if (k == STARBASE) {
+        // Weather under its held air: fronts drawn out round the axis, and
+        // fair-weather cloud broken up over the city; more over the seas.
+        let stretched = vec3<f32>(p.x, p.y * 1.7, p.z);
+        let warp = vec3<f32>(fbm(stretched * 2.0 + o[1].xyz, 3), fbm(stretched * 2.0 + o[2].xyz, 3), 0.0);
+        let sheet = fbm(stretched * 3.2 + warp * 0.9 + o[0].xyz, 7);
+        let sea = hull_at(p).sea;
+        let cover = sheet - 0.12 + 0.12 * sea;
+        cloud = smoothstep(0.0, 0.4, cover);
+        cloud *= smoothstep(-0.45, 0.25, fbm(p * 24.0 + o[3].yzx, 4) + cloud * 0.6);
+        let billow = 1.0 - 2.0 * abs(fbm(p * 28.0 + o[0].zxy, 4));
+        cloud *= mix(1.0, 0.78 + 0.22 * billow, smoothstep(0.3, 0.9, cloud));
     }
     return vec4<f32>(0.0, clamp(cloud, 0.0, 1.0), 0.0, 0.0);
 }

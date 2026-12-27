@@ -445,6 +445,8 @@ pub struct BaseScene {
     pub traffic: Option<[f64; 4]>,
     /// The hull's shudder as the clamps close and let go, 0..1.
     pub shake: f64,
+    /// The base's radius, metres: its centre is that far along +z.
+    pub radius: f64,
 }
 
 impl Tour {
@@ -677,6 +679,7 @@ impl Tour {
                 seed: self.system.seed,
                 traffic: self.traffic_at(base, &frame, stage, local, t),
                 shake,
+                radius: frame.radius / METRE,
             },
         }
     }

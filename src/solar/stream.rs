@@ -365,21 +365,13 @@ fn plan(kind: Kind, moons: &[Moon]) -> Vec<Pass> {
     if kind.has_cities() {
         plan.push(pass("towns", Target::Extra, false));
     }
-    if kind == Kind::Starbase {
-        // A station's lights write both the extra map's channels (their
-        // brightness and their colour): no cloud sheet after them.
-        if let Some(last) = plan.last_mut() {
-            last.mips_after = vec![Target::Day, Target::Relief, Target::Extra];
-        }
-    } else {
-        let clouds = match kind {
-            Kind::Terran | Kind::Ocean | Kind::Jungle | Kind::Eyeball => "clouds0",
-            _ => "clouds1",
-        };
-        let mut clouds = pass(clouds, Target::Extra, false);
-        clouds.mips_after = vec![Target::Day, Target::Relief, Target::Extra];
-        plan.push(clouds);
-    }
+    let clouds = match kind {
+        Kind::Terran | Kind::Ocean | Kind::Jungle | Kind::Eyeball => "clouds0",
+        _ => "clouds1",
+    };
+    let mut clouds = pass(clouds, Target::Extra, false);
+    clouds.mips_after = vec![Target::Day, Target::Relief, Target::Extra];
+    plan.push(clouds);
 
     for (i, moon) in moons.iter().enumerate() {
         let i = i as u32;
@@ -704,7 +696,7 @@ impl Streamer {
             ("lights2", sl, "fs_lights", EXTRA, None, red, 2),
             ("lights3", sl, "fs_lights", EXTRA, None, red, 3),
             ("lights4", sl, "fs_lights", EXTRA, Some(max), red, 4),
-            ("lights5", sl, "fs_lights", EXTRA, None, red_green, 5),
+            ("lights5", sl, "fs_lights", EXTRA, None, red, 5),
             ("towns", sl, "fs_towns", EXTRA, Some(add), red, 0),
             ("clouds0", sl, "fs_clouds", EXTRA, None, green, 0),
             ("clouds1", sl, "fs_clouds", EXTRA, None, green, 1),
