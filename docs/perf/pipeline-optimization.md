@@ -2734,10 +2734,14 @@ every second or so too, and every crossing is at a border. `rocks` is about a
 third of a rebuild; the rest is spread over the other twenty placers.
 
 The cache is now placed on a thread of its own (`StaticCache::background`).
-When half of any margin (cell, turn or sight) is used, a worker places the
-next frame for the window as it is. Where the window is about to change in a
-way no margin covers, it places for the window as it will be: into the salon,
-the shutters opening, or what is kept off the glass switching. The helm gives
+When three quarters of any margin (cell, turn or sight) is used, a worker
+places the next frame for the window as it is. When the window is about to
+change by more than the margins take, it places for the window as it will be
+instead: into the salon, the shutters opening, or what is kept off the glass
+switching (`CACHE_EARLY`). Placing for 1.5 s ahead in every case was tried:
+outdoors the turn margin is only 0.04 rad, so on a turn a build for ahead
+often never covers the window and the frame placed in step again (15-171
+times in five minutes). The helm gives
 that ahead (`Pose::ahead`, 1.5 s on or as the shutters open). The frame takes
 the new set up as soon as it covers the window, and only places it itself if
 nothing does: the first frame, a new visit, a swipe's jump. Tests and

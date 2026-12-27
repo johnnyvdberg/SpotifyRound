@@ -269,29 +269,23 @@ pub fn look(seed: f32, x: f64) -> Look {
     Look::at(window(seed, u.floor() as i64))
 }
 
-/// The look `lead` seconds on at cruising pace, and how many seconds on
-/// that is: with the shutters all shut, as they open instead, which is when
-/// the sea is next seen.
-pub fn ahead(look: &Look, lead: f64) -> (Look, f64) {
+/// The look `lead` seconds on at cruising pace from `look` at `x` along
+/// the voyage, and how many seconds on that is. Settled at a window, the
+/// voyage says whether a crossing will have begun; under way, the crossing
+/// goes on at its own pace, and with the shutters all shut it is as they
+/// open, which is when the sea is next seen.
+pub fn ahead(look: &Look, seed: f32, x: f64, lead: f64) -> (Look, f64) {
     if look.settled() {
-        return (*look, lead);
+        return (self::look(seed, x + crate::voyage::SPEED * lead), lead);
     }
     // How far across a second takes the eye.
     let pace = crate::voyage::SPEED / TRANSIT;
-    let s = if look.blind() {
-        f64::from(SHUT[2]) + 0.01
+    let step = if look.blind() {
+        f64::from(SHUT[2]) + 0.01 - f64::from(look.s)
     } else {
-        f64::from(look.s) + lead * pace
+        lead * pace
     };
-    let later = if s >= 1.0 {
-        Look::at(look.to)
-    } else {
-        Look {
-            s: s as f32,
-            ..*look
-        }
-    };
-    (later, (s - f64::from(look.s)) / pace)
+    (follow(*look, Look::at(look.to), step as f32), step / pace)
 }
 
 /// The look a frame on from `was`, making for `wanted` (where the voyage

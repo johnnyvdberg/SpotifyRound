@@ -2782,6 +2782,9 @@ pub struct StaticCache {
     /// A finished build not yet in use: placed for the window ahead, it
     /// takes over once it covers the window as it is.
     next: Option<(Placed, Frame)>,
+    /// The last frame put out of use, its lists' room kept for the next
+    /// build rather than freed and grown again.
+    spare: Option<Frame>,
     /// How many times it was placed in the frame that needed it.
     #[cfg(test)]
     in_step: usize,
@@ -2811,8 +2814,9 @@ struct Placed {
 }
 
 impl Placed {
-    /// What `pose` needs the static frame placed for.
-    fn wanted(world: &World, pose: &Pose) -> Self {
+    /// What `world`'s window needs the static frame placed for.
+    fn wanted(world: &World) -> Self {
+        let pose = &world.pose;
         Self {
             at: pose.pos,
             out: pose.basis[2],
@@ -2863,77 +2867,80 @@ impl StaticCache {
 
     /// Keep it placed for the window `world` looks out of: take up a build
     /// finished on its own thread once it covers the window, and start the
-    /// next for the window ahead before this one runs out. Only if neither
-    /// covers the window is it placed here and now (the first frame, a new
-    /// visit, a swipe's jump), or, while the sea is hidden, not at all.
+    /// next before what it has runs out. Only if nothing covers the window is it
+    /// placed here and now (the first frame, a new visit, a swipe's jump),
+    /// or, while the sea is hidden, not at all.
     fn keep(&mut self, world: &World) {
-        let now = Placed::wanted(world, &world.pose);
-        if self.pending.as_ref().is_some_and(|p| p.is_finished()) {
+        let now = Placed::wanted(world);
+        let short =
+            |c: &Self| !world.pose.blind() && !c.placed.is_some_and(|p| p.covers(&now, 1.0));
+        let finished = self.pending.as_ref().is_some_and(|p| p.is_finished());
+        if finished || (self.pending.is_some() && short(self)) {
+            let _span = (!finished).then(|| tracing::trace_span!("static scenery wait").entered());
             self.collect();
         }
-        self.take_next(&now);
-        let covered = |p: &Option<Placed>| p.is_some_and(|p| p.covers(&now, 1.0));
-        if !world.pose.blind() && !covered(&self.placed) {
-            if self.pending.is_some() {
-                let _span = tracing::trace_span!("static scenery wait").entered();
-                self.collect();
-                self.take_next(&now);
-            }
-            if !covered(&self.placed) {
-                #[cfg(test)]
-                let exact = {
-                    self.in_step += 1;
-                    self.exact
-                };
-                #[cfg(not(test))]
-                let exact = false;
-                let frame = std::mem::take(&mut self.frame);
-                let (placed, frame) = place_static(world, &world.pose, exact, frame);
-                (self.placed, self.frame) = (Some(placed), frame);
-            }
+        if self.next.as_ref().is_some_and(|(p, _)| p.covers(&now, 1.0)) {
+            let next = self.next.take().expect("just seen");
+            self.adopt(next);
         }
-        // The next, on the worker, once this one is half used: placed for
-        // the window as it is, or, where it is about to change in a way no
-        // margin covers (into the salon, as the shutters open), as it will
-        // be then.
+        if short(self) {
+            #[cfg(test)]
+            let exact = {
+                self.in_step += 1;
+                self.exact
+            };
+            #[cfg(not(test))]
+            let exact = false;
+            let placed = place_static(world, exact, self.spare.take().unwrap_or_default());
+            self.adopt(placed);
+        }
         let Some(seabed) = &self.worker else {
             return;
         };
         if self.pending.is_some() || !std::ptr::eq(&**seabed, world.seabed) {
             return;
         }
-        let pose = &world.pose;
-        let ahead = ahead_pose(pose);
-        let changing = pose.blind() || ahead.indoors != pose.indoors || ahead.lane != pose.lane;
-        let target = if changing { ahead } else { *pose };
-        let want = Placed::wanted(world, &target);
-        let ready = |p: Option<&Placed>| p.is_some_and(|p| p.covers(&want, 0.5));
+        // Placed for the window as it is, once what it has is mostly used; or
+        // where the window will change in a moment by more than the margins
+        // take (into the salon, the shutters opening, what is kept off the
+        // glass), as it will be then.
+        let later = world.pose.later();
+        let soon = Placed::wanted(&World {
+            pose: later,
+            ..*world
+        });
+        let (pose, want) = if now.covers(&soon, CACHE_EARLY) {
+            (world.pose, now)
+        } else {
+            (later, soon)
+        };
+        let t = world.t;
+        let ready = |p: Option<&Placed>| p.is_some_and(|p| p.covers(&want, CACHE_EARLY));
         if ready(self.placed.as_ref()) || ready(self.next.as_ref().map(|(p, _)| p)) {
             return;
         }
         let seabed = seabed.clone();
-        let t = world.t;
-        let spare = self.next.take().map(|(_, f)| f).unwrap_or_default();
+        let spare = (self.next.take().map(|(_, f)| f))
+            .or_else(|| self.spare.take())
+            .unwrap_or_default();
         self.pending = std::thread::Builder::new()
             .name("dive3d scenery".into())
             .spawn(move || {
                 let world = World {
                     seabed: &seabed,
-                    pose: target,
+                    pose,
                     t,
                     slack: 0.0,
                 };
-                place_static(&world, &target, false, spare)
+                place_static(&world, false, spare)
             })
             .ok();
     }
 
-    /// Put the next build in use if it covers the window as it is.
-    fn take_next(&mut self, now: &Placed) {
-        if self.next.as_ref().is_some_and(|(p, _)| p.covers(now, 1.0)) {
-            let (placed, frame) = self.next.take().expect("just seen");
-            (self.placed, self.frame) = (Some(placed), frame);
-        }
+    /// Put a build in use, the one it replaces kept as the spare.
+    fn adopt(&mut self, (placed, frame): (Placed, Frame)) {
+        self.placed = Some(placed);
+        self.spare = Some(std::mem::replace(&mut self.frame, frame));
     }
 
     /// Wait for the build under way, and keep it as the next.
@@ -2950,20 +2957,6 @@ impl Default for Frame {
     }
 }
 
-/// The pose a moment ahead ([`Pose::ahead`]), whole.
-fn ahead_pose(pose: &Pose) -> Pose {
-    let a = pose.ahead;
-    Pose {
-        pos: a.pos,
-        basis: a.basis,
-        view: a.view,
-        indoors: a.indoors,
-        abeam: a.abeam,
-        lane: a.lane,
-        ..*pose
-    }
-}
-
 /// How far the window moves, and how far round it turns in radians (its
 /// heading and pitch together; roll does not move the round window's
 /// cone), before the static cache is built again.
@@ -2976,26 +2969,9 @@ const CACHE_SIGHT: f32 = 0.25;
 /// again every few frames; placed for a cone this much wider it is built a
 /// dozen times instead.
 const CACHE_TURN_INDOORS: f32 = 0.25;
-
-/// The view the static cache is placed for: the salon's widest while the
-/// eye is off the glass.
-fn cached_view(pose: &Pose) -> f32 {
-    if pose.indoors {
-        crate::dive3d::helm::windows::WIDE.max(pose.view)
-    } else {
-        pose.view
-    }
-}
-
-/// Build the frame.
-/// One kind of thing to place in the frame.
-type Placer = fn(&World, &mut Frame);
-
-/// The seabed under a grounded instance, for the vertex shader to bed it in
-/// the sand: its height at the instance's foot, the slope there packed into
-/// `floor.w` (`unpack_slope` in `scene.wesl`) so the sand line follows the
-/// ground across a wide model instead of lying level through it, and the
-/// sand's colour.
+/// How much of its margins the static cache uses before the next is placed
+/// on its own thread: the rest, a second or so, is the build's time.
+const CACHE_EARLY: f32 = 0.75;
 /// How deep a grounded model's foot is bedded in the sand, as its colour
 /// and its light show it: a few centimetres, or for a thin thing lying on
 /// the seabed (a plank, a crust, a mat) a third of its own height, or the
@@ -3020,6 +2996,24 @@ fn ground_all(world: &World, model: usize, list: &mut [Instance]) {
     }
 }
 
+/// The view the static cache is placed for: the salon's widest while the
+/// eye is off the glass.
+fn cached_view(pose: &Pose) -> f32 {
+    if pose.indoors {
+        crate::dive3d::helm::windows::WIDE.max(pose.view)
+    } else {
+        pose.view
+    }
+}
+
+/// One kind of thing to place in the frame.
+type Placer = fn(&World, &mut Frame);
+
+/// The seabed under a grounded instance, for the vertex shader to bed it in
+/// the sand: its height at the instance's foot, the slope there packed into
+/// `floor.w` (`unpack_slope` in `scene.wesl`) so the sand line follows the
+/// ground across a wide model instead of lying level through it, and the
+/// sand's colour.
 fn ground_under(world: &World, instance: &mut Instance) {
     let r = instance.rows;
     let (x, z) = (r[0][3], r[2][3]);
@@ -3048,12 +3042,12 @@ macro_rules! placer {
     };
 }
 
-/// The still scenery, placed into `frame` (cleared first) for `pose` with
-/// the cache's margin (none if `exact`) and bedded on the seabed: what it
-/// was placed for, and it.
-fn place_static(world: &World, pose: &Pose, exact: bool, mut frame: Frame) -> (Placed, Frame) {
+/// The still scenery, placed into `frame` (cleared first) for `world`'s
+/// window with the cache's margin (none if `exact`) and bedded on the
+/// seabed: what it was placed for, and it.
+fn place_static(world: &World, exact: bool, mut frame: Frame) -> (Placed, Frame) {
     let _span = tracing::trace_span!("static scenery").entered();
-    let placed = Placed::wanted(world, pose);
+    let placed = Placed::wanted(world);
     let wood = carried(Surface::Wood, 1.5);
     let marble = fixed(Surface::Marble, 3.0);
     let rock = fixed(Surface::Rock, 3.0);
@@ -3093,7 +3087,7 @@ fn place_static(world: &World, pose: &Pose, exact: bool, mut frame: Frame) -> (P
         slack: if exact { 0.0 } else { placed.turn },
         pose: Pose {
             view: placed.view,
-            ..*pose
+            ..world.pose
         },
         ..*world
     };

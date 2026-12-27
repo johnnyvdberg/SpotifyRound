@@ -131,13 +131,45 @@ impl Pose {
             indoors: false,
             shutters: [0.0; 3],
             ahead: Ahead {
-                pos: [x, y, corridor(x)],
-                basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-                view: super::world::VIEW,
+                pos: [0.0; 3],
+                basis: [[0.0; 3]; 3],
+                view: 0.0,
                 indoors: false,
-                abeam: [0.0, 1.0],
+                abeam: [0.0; 2],
                 lane: false,
             },
+        }
+        .still()
+    }
+
+    /// The same pose, a moment ahead staying where it is.
+    #[cfg(test)]
+    fn still(self) -> Self {
+        Self {
+            ahead: Ahead {
+                pos: self.pos,
+                basis: self.basis,
+                view: self.view,
+                indoors: self.indoors,
+                abeam: self.abeam,
+                lane: self.lane,
+            },
+            ..self
+        }
+    }
+
+    /// The pose a moment ahead ([`Pose::ahead`]) whole: the rest, the hull,
+    /// its speed and the shutters, as they are now.
+    pub fn later(&self) -> Self {
+        let a = self.ahead;
+        Self {
+            pos: a.pos,
+            basis: a.basis,
+            view: a.view,
+            indoors: a.indoors,
+            abeam: a.abeam,
+            lane: a.lane,
+            ..*self
         }
     }
 }
@@ -732,14 +764,7 @@ impl Helm {
         };
         let (abeam, lane) = keep(&look);
         // A moment on, the hull further along its way at cruising pace.
-        // Settled at a window, the voyage says whether a crossing is about
-        // to begin; under way, the crossing goes on at its own pace.
-        let (later, lead) = if look.settled() {
-            let x = voyage.x + SPEED * LEAD;
-            (windows::look(seabed.seed, x), LEAD)
-        } else {
-            windows::ahead(&look, LEAD)
-        };
+        let (later, lead) = windows::ahead(&look, seabed.seed, voyage.x, LEAD);
         let eye_later = windows::eye(&later);
         let way = nose[0].hypot(nose[2]).max(1e-6);
         let gone = (SPEED * lead) as f32 / way;
