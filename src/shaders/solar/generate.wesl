@@ -307,148 +307,170 @@ fn living(k: i32) -> bool {
     return k == TERRAN || k == OCEAN || k == JUNGLE || k == EYEBALL;
 }
 
-// A starbase's plating. Panels on a cube laid over the sphere, in two
-// sizes, each its own height and tone; ribs round a few great circles; and
-// the mouth the ship flies into, at +z in the body's frame (`MOUTH`), on a
-// broad apron. Shared by its height, day and night maps.
+// A starbase's hull, in its own frame (the mouth at +z, `MOUTH`; its
+// "latitude" round +y). Decks: bands of latitude with trenches between
+// them, crossed by ribs along the meridians; each deck plated in courses
+// like brickwork, plates of their own tone and height, some of them dark
+// arrays or pale radiators; districts where the plating is built up and
+// lit; the poles capped in rings; round the mouth an apron, ringed and
+// spoked like the dock that sits in it. Shared by its height, day and night
+// maps.
 const MOUTH: vec3<f32> = vec3<f32>(0.0, 0.0, 1.0);
-// The mouth's radius and its apron's, radians round the centre.
-const MOUTH_ANGLE: f32 = 0.016;
-const APRON_ANGLE: f32 = 0.07;
+// The dock's radius (under its mesh, so plain) and the apron's, radians.
+const MOUTH_ANGLE: f32 = 0.0028;
+const APRON_ANGLE: f32 = 0.024;
+// Decks (radians of latitude each), ribs round, and the trenches' and
+// ribs' half widths.
+const DECK: f32 = 0.1309;
+const RIBS: f32 = 24.0;
+const TRENCH: f32 = 0.0045;
+const RIB: f32 = 0.0026;
 
-struct Plate {
-    // The cell's id, a value of its own, and how far into it from its
-    // nearest edge (0 on the seam, 0.5 at its middle).
-    id: vec3<i32>,
+struct Hull {
+    // How far into the trench (1 in it, 0 clear), and onto a rib.
+    trench: f32,
+    rib: f32,
+    // The plate's own value, its kind (0 plain, 1 array, 2 radiator), how
+    // far in from its edge (radians), and its stripes' phase.
     value: f32,
+    kind: f32,
     edge: f32,
+    stripes: f32,
+    // How built up the district is, 0..1.
+    district: f32,
+    // Off the mouth (radians), and the pole's rings (0 off the caps).
+    off: f32,
+    cap: f32,
 };
 
-// The panel at `p`, `n` to a cube face's edge.
-fn plate(p: vec3<f32>, n: f32, seed: i32) -> Plate {
-    let a = abs(p);
-    var face = vec2<f32>(p.x, p.y) / a.z;
-    var axis = select(2, 5, p.z < 0.0);
-    if (a.x >= a.y && a.x >= a.z) {
-        face = vec2<f32>(p.z, p.y) / a.x;
-        axis = select(0, 3, p.x < 0.0);
-    } else if (a.y >= a.z) {
-        face = vec2<f32>(p.x, p.z) / a.y;
-        axis = select(1, 4, p.y < 0.0);
-    }
-    // Squared off toward the cube's corners, so panels stay near square.
-    let warped = atan(face * 0.9) / atan(0.9);
-    let g = (warped * 0.5 + 0.5) * n;
-    let cell = floor(g);
-    let f = g - cell;
-    var out: Plate;
-    out.id = vec3<i32>(i32(cell.x), i32(cell.y), axis + seed * 8);
-    out.value = hash3(out.id);
-    out.edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
-    return out;
-}
-
-// How near `p` is to one of the ribs (great circles round the first four
-// plates' points): 1 on its crest, 0 off it.
-fn ribs(p: vec3<f32>) -> f32 {
-    var rib = 0.0;
-    for (var i = 0; i < 4; i++) {
-        let d = abs(dot(p, normalize(gen.plates[i].xyz)));
-        rib = max(rib, 1.0 - smoothstep(0.006, 0.011, d));
-    }
-    return rib;
-}
-
-// The starbase's height at `p`: panels stepped up and down, seams sunk
-// between them, ribs standing up along their circles, the apron flat round
-// the mouth and the mouth itself a pit.
-fn station_height(p: vec3<f32>) -> f32 {
-    let big = plate(p, 18.0, 1);
-    let small = plate(p, 72.0, 2);
-    var h = floor(big.value * 3.0) * 0.006 + floor(small.value * 2.0) * 0.0015;
-    h -= 0.005 * (1.0 - smoothstep(0.0, 0.05, big.edge));
-    h -= 0.0015 * (1.0 - smoothstep(0.0, 0.08, small.edge));
-    h += 0.012 * ribs(p);
-    let off = acos(clamp(dot(p, MOUTH), -1.0, 1.0));
-    let apron = 1.0 - smoothstep(APRON_ANGLE * 0.85, APRON_ANGLE, off);
-    h = mix(h, 0.004 + 0.002 * step(0.5, fract(off / APRON_ANGLE * 6.0)), apron);
-    h -= 0.03 * (1.0 - smoothstep(MOUTH_ANGLE * 0.8, MOUTH_ANGLE, off));
+fn hull_at(p: vec3<f32>) -> Hull {
+    var h: Hull;
+    let lat = asin(clamp(p.y, -1.0, 1.0));
+    let lon = atan2(p.x, p.z);
+    // Decks and their trenches.
+    let deck = lat / DECK;
+    let row = floor(deck);
+    let into = (deck - row) * DECK;
+    let to_trench = min(into, DECK - into);
+    h.trench = 1.0 - smoothstep(TRENCH * 0.6, TRENCH, to_trench);
+    // Ribs along the meridians.
+    let rib_lon = lon * RIBS / TAU;
+    let to_rib = abs(rib_lon - floor(rib_lon + 0.5)) * TAU / RIBS * cos(lat);
+    h.rib = (1.0 - smoothstep(RIB * 0.6, RIB, to_rib)) * (1.0 - h.trench);
+    // Plates: courses along the deck, each offset half a plate from the
+    // last, about square on the sphere.
+    let courses = 3.0;
+    let course_h = DECK / courses;
+    let course = floor(lat / course_h);
+    let along = lon * cos(lat) / (course_h * 1.6) + 0.5 * (course - 2.0 * floor(course * 0.5));
+    let plate = floor(along);
+    let pf = vec2<f32>((along - plate) * course_h * 1.6, (lat / course_h - course) * course_h);
+    h.edge = min(min(pf.x, course_h * 1.6 - pf.x), min(pf.y, course_h - pf.y));
+    let id = vec3<f32>(plate, course, 3.0);
+    h.value = hashf(id);
+    let kind_roll = hashf(id + vec3<f32>(17.0, 5.0, 1.0));
+    h.kind = select(select(0.0, 2.0, kind_roll > 0.9), 1.0, kind_roll > 0.78 && kind_roll <= 0.9);
+    h.stripes = pf.x / (course_h * 0.08);
+    // Districts: broad and ragged, more of them toward the equator.
+    let broad = fbm(p * 3.0 + gen.offsets[0].xyz, 4);
+    let fine = fbm(p * 14.0 + gen.offsets[1].xyz, 3);
+    h.district = smoothstep(0.05, 0.4, broad + 0.25 * fine - 0.25 * abs(p.y));
+    h.off = acos(clamp(dot(p, MOUTH), -1.0, 1.0));
+    // The poles' caps: rings.
+    let pole = acos(abs(p.y));
+    h.cap = (1.0 - smoothstep(0.17, 0.19, pole)) * step(0.5, fract(pole / 0.022));
     return h;
 }
 
+// The starbase's height at `p`: plates stepped up and down, trenches sunk
+// between the decks, ribs standing along the meridians, the apron flat
+// round the dock.
+fn station_height(p: vec3<f32>) -> f32 {
+    let h = hull_at(p);
+    var height = floor(h.value * 3.0) * 0.002 + h.district * 0.003;
+    height -= 0.0015 * (1.0 - smoothstep(0.0, 0.004, h.edge));
+    height = mix(height, -0.008, h.trench);
+    height += 0.005 * h.rib;
+    height += 0.003 * h.cap;
+    let apron = 1.0 - smoothstep(APRON_ANGLE * 0.85, APRON_ANGLE, h.off);
+    height = mix(height, 0.001 + 0.001 * step(0.5, fract(h.off / APRON_ANGLE * 6.0)), apron);
+    height -= 0.004 * (1.0 - smoothstep(MOUTH_ANGLE * 0.8, MOUTH_ANGLE, h.off));
+    return height;
+}
+
 // The starbase's lights at `p`: their brightness, and their colour (0 warm
-// white, 0.5 cyan, 1 magenta). Lit districts of the large panels, their
-// windows in a fine grid; lanes of lights along the ribs, dashed; the
-// mouth's ring and the guidance lights running in to it.
+// white, 0.5 cyan). The districts' windows, a speckle of warm points as
+// dense as the district is built up; lights along the trenches, warm with
+// cyan beacons between; the ribs' running lights; the apron's rings and
+// spokes leading in to the dock.
 fn station_lights(p: vec3<f32>) -> vec2<f32> {
-    let big = plate(p, 36.0, 4);
-    let district = smoothstep(0.55, 0.75, big.value) * smoothstep(0.03, 0.08, big.edge);
-    var light = 0.0;
-    var hue = floor(fract(big.value * 7.31) * 3.0) * 0.5;
-    if (district > 0.0) {
-        let windows = plate(p, 360.0, 3);
-        let lit = step(0.55, windows.value) * smoothstep(0.1, 0.25, windows.edge);
-        light = district * lit * (0.5 + 0.5 * fract(windows.value * 13.7));
-    }
-    // Lanes: dashed along the ribs.
-    let rib = ribs(p);
-    if (rib > 0.0) {
-        let dash = step(0.5, fract(dot(p, vec3<f32>(91.0, 57.0, 73.0))));
-        let lane = rib * (0.35 + 0.65 * dash) * 0.9;
-        if (lane > light) {
-            light = lane;
+    let h = hull_at(p);
+    // A speckle of lit windows a texel or so apart, denser in districts.
+    let grain = hashf(floor(p * 2600.0));
+    let shade = hashf(floor(p * 2600.0) + vec3<f32>(3.0, 7.0, 1.0));
+    var light = step(1.0 - (0.04 + 0.55 * h.district * h.district), grain) * (0.35 + 0.65 * shade);
+    light *= (1.0 - h.trench) * (1.0 - h.rib) * step(0.0008, h.edge) * select(1.0, 0.3, h.kind > 0.5);
+    var hue = 0.0;
+    // The trenches: a lit line down each, beaded, cyan beacons between.
+    if (h.trench > 0.5) {
+        let bead = fract(atan2(p.x, p.z) * 360.0 / TAU * 2.0);
+        light = max(light, 0.55 * step(0.35, bead));
+        if (bead < 0.08) {
+            light = 1.0;
             hue = 0.5;
         }
     }
-    // The mouth: a bright ring, and lines of guidance lights running in.
-    let off = acos(clamp(dot(p, MOUTH), -1.0, 1.0));
-    if (off < APRON_ANGLE) {
-        let ring = 1.0 - smoothstep(0.0, 0.0025, abs(off - MOUTH_ANGLE * 1.15));
+    // The ribs: dashes of white.
+    if (h.rib > 0.5) {
+        light = max(light, 0.45 * step(0.6, fract(p.y * 900.0)));
+    }
+    // The caps' rings, faintly.
+    light = max(light, h.cap * 0.2);
+    // The apron: rings of light, spokes running in, the dock's glow.
+    if (h.off < APRON_ANGLE) {
         let side = normalize(cross(MOUTH, vec3<f32>(0.0, 1.0, 0.0)));
         let up = cross(side, MOUTH);
         let around = atan2(dot(p, up), dot(p, side));
-        let spoke = 1.0 - smoothstep(0.0, 0.05, abs(fract(around / TAU * 8.0 + 0.5) - 0.5));
-        let beads = step(0.55, fract(off / APRON_ANGLE * 9.0));
-        let guide = spoke * beads * step(MOUTH_ANGLE * 1.4, off);
-        // The pit itself dark, rings of light stepping down it to the
-        // funnel's glow at its heart.
-        let pit = 1.0 - smoothstep(MOUTH_ANGLE * 0.8, MOUTH_ANGLE, off);
-        let steps = step(0.75, fract(off / MOUTH_ANGLE * 5.0)) * 0.55;
-        let heart = 1.0 - smoothstep(0.0, MOUTH_ANGLE * 0.15, off);
-        let inner = pit * max(steps, heart);
-        let mouth = max(max(ring, guide * 0.8), inner);
-        if (mouth > light * 0.5 || pit > 0.0) {
-            light = max(light * (1.0 - pit), mouth);
-            hue = select(0.0, 0.5, guide > ring || inner > 0.0);
+        let spoke = 1.0 - smoothstep(0.0, 0.03, abs(fract(around / TAU * 8.0) - 0.5));
+        let beads = step(0.5, fract(h.off / APRON_ANGLE * 14.0));
+        let ring = 1.0 - smoothstep(0.0, 0.0006, abs(fract(h.off / APRON_ANGLE * 4.0 + 0.5) - 0.5) * APRON_ANGLE / 4.0);
+        let dock = 1.0 - smoothstep(MOUTH_ANGLE * 0.6, MOUTH_ANGLE * 1.6, h.off);
+        let apron = max(max(spoke * beads * 0.9, ring * 0.6), dock);
+        if (apron > light) {
+            light = apron;
+            hue = select(0.0, 0.5, spoke * beads > ring);
         }
     }
     return vec2<f32>(clamp(light, 0.0, 1.0), hue);
 }
 
-// The starbase's day colour: hull plates in the palette's greys, each its
-// own tone, a few dark (arrays, glass), seams near black, ribs pale with
-// hazard-striped ends, the apron marked out round the dark mouth.
+// The starbase's day colour: plates in the palette's greys, each its own
+// tone, arrays dark blue-black and striped, radiators pale and striped;
+// districts built up darker with their windows; trenches near black, ribs
+// pale; the apron marked out round the dock.
 fn station_day(p: vec3<f32>) -> vec3<f32> {
-    let big = plate(p, 18.0, 1);
-    let small = plate(p, 72.0, 2);
-    var hull = mix(pal(1), pal(0), 0.35 + 0.65 * big.value);
-    hull *= 0.85 + 0.3 * small.value;
-    // Arrays and glass: dark blue-grey panels.
-    hull = mix(hull, vec3<f32>(0.03, 0.045, 0.07), step(0.86, fract(big.value * 3.7)) * 0.85);
-    hull = mix(hull, pal(2), 1.0 - smoothstep(0.0, 0.05, big.edge));
-    hull = mix(hull, pal(2), (1.0 - smoothstep(0.0, 0.08, small.edge)) * 0.4);
-    hull = mix(hull, pal(3), ribs(p));
-    // Faint weathering streaks.
-    hull *= 0.92 + 0.16 * fbm(p * 40.0 + gen.offsets[0].xyz, 3);
-    let off = acos(clamp(dot(p, MOUTH), -1.0, 1.0));
-    if (off < APRON_ANGLE) {
-        let rings = step(0.82, fract(off / APRON_ANGLE * 6.0));
-        var apron = mix(pal(1) * 0.8, srgb(220.0, 170.0, 40.0), rings * 0.8);
-        apron = mix(apron, vec3<f32>(0.01), 1.0 - smoothstep(MOUTH_ANGLE * 0.8, MOUTH_ANGLE, off));
-        hull = mix(hull, apron, 1.0 - smoothstep(APRON_ANGLE * 0.85, APRON_ANGLE, off));
+    let h = hull_at(p);
+    var hull = mix(pal(1), pal(0), 0.3 + 0.7 * h.value);
+    hull *= 0.92 + 0.16 * fbm(p * 60.0 + gen.offsets[2].xyz, 3);
+    let stripe = 0.75 + 0.25 * step(0.5, fract(h.stripes));
+    if (h.kind > 1.5) {
+        hull = mix(pal(3), pal(0), 0.3) * stripe;
+    } else if (h.kind > 0.5) {
+        hull = vec3<f32>(0.025, 0.035, 0.055) * (0.8 + 0.4 * stripe);
     }
-    // The lights' windows show by day too, faintly.
-    return hull + vec3<f32>(0.04, 0.05, 0.06) * station_lights(p).x;
+    // Built up: towers and blocks, darker, their windows faint by day.
+    hull = mix(hull, pal(1) * 0.55, h.district * 0.6);
+    hull = mix(hull, pal(2), 1.0 - smoothstep(0.0, 0.0012, h.edge));
+    hull = mix(hull, pal(2), h.trench);
+    hull = mix(hull, pal(3), h.rib);
+    hull = mix(hull, pal(3) * 0.8, h.cap * 0.5);
+    if (h.off < APRON_ANGLE) {
+        let rings = step(0.86, fract(h.off / APRON_ANGLE * 6.0));
+        var apron = mix(pal(1) * 0.7, srgb(220.0, 170.0, 40.0), rings * 0.7);
+        apron = mix(apron, pal(2), 1.0 - smoothstep(MOUTH_ANGLE * 0.8, MOUTH_ANGLE, h.off));
+        hull = mix(hull, apron, 1.0 - smoothstep(APRON_ANGLE * 0.85, APRON_ANGLE, h.off));
+    }
+    return hull + vec3<f32>(0.03, 0.035, 0.04) * station_lights(p).x;
 }
 
 struct Shape {

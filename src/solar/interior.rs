@@ -1,50 +1,38 @@
-//! A starbase's interior as the frame draws it (`tour::BaseScene`): the
-//! shaders' rows for it, every mesh placed, and its lights and sparks.
+//! A starbase as the frame draws it (`tour::BaseScene`): the shaders' rows
+//! for it, every mesh placed, and its lights, traffic and sparks.
 //!
 //! Everything is in the base's own frame, metres: the mouth at the origin,
-//! +z in down the funnel and the tunnel to the bay, +y up, +x right. The
-//! encounter shaders draw in that frame as they draw a stopover's (`EV_SHIP`
-//! the camera, `EV_X..EV_Z` its axes), so the model pipeline (family 6,
-//! `fs_model`), the panes (`fs_pane`) and the effects (`vs_fx_*`) need
-//! nothing else of it but the `EV_BASE` rows.
+//! +z in through the airlock and the habitat to the bay, +y up, +x right.
+//! The encounter shaders draw in that frame as they draw a stopover's
+//! (`EV_SHIP` the camera, `EV_X..EV_Z` its axes), so the model pipeline
+//! (family 6, `base_surface`) and the effects (`vs_fx_*`) need nothing else
+//! of it but the `EV_BASE` rows.
 //!
-//! Seen from outside (the approach and the climb) only its lights are drawn
-//! here: the ship given priority going in, and the corridor's beacons.
+//! Seen from outside, the dock and the doors are drawn over the base's
+//! body, with the corridor's beacons and the ship given priority.
 
 use glam::{Quat, Vec3};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use super::base_mesh::piece;
+use super::base_mesh::{self, BERTHS, GANTRY, LOWER, TOOL, UPPER, piece};
 use super::encounters::{FX_BEAM, FX_BRIGHT, FX_DIM, FX_GLINT, Fx, fx_falloff};
 use super::layout::*;
 use super::models::{self, Instance, Key};
 use super::tour::BaseScene;
 use super::tour::BaseStage;
 use super::tour::starbase::{
-    BEND, BERTH, BORE, CRADLE, CRADLE_DROP, FUNNEL, SEGMENT, SEGMENTS, SERVICE, TUNNEL_LENGTH,
-    bend, tunnel_end,
+    DOOR, HAB_LENGTH, HAB_RADIUS, HAB_START, LOCK, SERVICE, THROAT, cradle_z, doors,
+    hab_end,
 };
 
-/// Segments drawn either side of the camera: the fog hides the rest.
-const REACH: i32 = 11;
-/// Panes in a segment: three bands of four bays (`base_mesh`).
-pub const PANES: u32 = 12;
-/// Vertices of a pane: four facets of two triangles round its band.
-pub const PANE_VERTICES: u32 = 24;
+/// Beyond this, metres from the camera, a band of city is drawn plainer.
+const CITY_NEAR: f32 = 2300.0;
+/// Seen from outside, the dock is drawn from this far out.
+const DOCK_RANGE: f64 = 400_000.0;
 
 /// The cradle, where the ship rests in the bay.
 fn cradle() -> Vec3 {
-    Vec3::new(BEND as f32, 0.0, (tunnel_end() + CRADLE) as f32)
-}
-
-/// The segments in view: the first and how many.
-pub(super) fn segments(b: &BaseScene) -> (u32, u32) {
-    if !b.inside {
-        return (0, 0);
-    }
-    let at = ((b.ship[2] - FUNNEL) / SEGMENT).floor() as i32;
-    let first = (at - REACH).clamp(0, SEGMENTS as i32);
-    let last = (at + REACH + 1).clamp(0, SEGMENTS as i32);
-    (first as u32, (last - first).max(0) as u32)
+    Vec3::new(0.0, 0.0, cradle_z() as f32)
 }
 
 /// The shaders' rows for the base (`EV_BASE` and the frame's own).
@@ -68,28 +56,12 @@ pub(super) fn rows(b: &BaseScene, ev: &mut [[f32; 4]; EV_ROWS]) {
         (b.seed % 997) as f32,
         serviced as f32,
     ];
-    ev[EV_BASE + 1] = [
-        FUNNEL as f32,
-        TUNNEL_LENGTH as f32,
-        BEND as f32,
-        BORE as f32,
-    ];
-    let (first, count) = segments(b);
-    ev[EV_BASE + 2] = [
-        SEGMENT as f32,
-        first as f32,
-        count as f32,
-        tunnel_end() as f32,
-    ];
+    ev[EV_BASE + 1] = [0.0; 4];
+    ev[EV_BASE + 2] = [0.0; 4];
     ev[EV_BASE + 3] = match arc(b) {
         Some((at, flash)) => [at.x, at.y, at.z, flash],
         None => [0.0; 4],
     };
-}
-
-/// A turn of `angle` about +y: a segment along the bend.
-fn yaw(angle: f32) -> Quat {
-    Quat::from_rotation_y(angle)
 }
 
 fn instance(at: Vec3, size: f32, turn: Quat, look: [f32; 4]) -> Instance {
@@ -101,73 +73,70 @@ fn instance(at: Vec3, size: f32, turn: Quat, look: [f32; 4]) -> Instance {
 }
 
 /// How far the clamps have closed, 0..1.
+#[cfg(test)]
 pub(super) fn clamped(b: &BaseScene) -> f32 {
     (match b.stage {
-        BaseStage::Berth => smoothstep(BERTH - 2.2, BERTH - 1.2, b.local),
+        BaseStage::Berth => smoothstep(super::tour::starbase::BERTH - 2.2, super::tour::starbase::BERTH - 1.2, b.local),
         BaseStage::Service => 1.0,
         BaseStage::Undock => 1.0 - smoothstep(0.1, 1.0, b.local),
         _ => 0.0,
     }) as f32
 }
 
-/// A service arm: where it hangs from, its tool (`piece::WELDER`,
-/// `COUPLER`, `SCANNER`), and where its tool's tip is at a moment of the
-/// service.
+/// A service arm: where it hangs from the gantry, and its tool
+/// (`piece::WELDER`, `COUPLER`, `SCANNER`).
 struct Arm {
     base: Vec3,
     tool: u32,
 }
 
-const UPPER: f32 = 34.0;
-const LOWER: f32 = 30.0;
-const TOOL: f32 = 6.6;
-
 fn arms() -> [Arm; 3] {
-    let c = cradle();
+    let (y, z) = GANTRY;
     [
         Arm {
-            base: c + Vec3::new(-30.0, 30.0, 45.0),
+            base: Vec3::new(-34.0, y - 6.0, z),
             tool: piece::WELDER,
         },
         Arm {
-            base: c + Vec3::new(0.0, 34.0, 50.0),
+            base: Vec3::new(34.0, y - 6.0, z),
             tool: piece::COUPLER,
         },
         Arm {
-            base: c + Vec3::new(30.0, 30.0, 45.0),
+            base: Vec3::new(0.0, y - 6.0, z - 4.0),
             tool: piece::SCANNER,
         },
     ]
 }
 
-/// The welds along the hull's seam, the coupling and the scan: where each
-/// arm's tool tip goes `local` seconds into the service, and whether it is
-/// at work there.
+/// The work along the hull just under the canopy's frame, out of sight
+/// below it: where each arm's tool tip goes `local` seconds into the
+/// service, and whether it is at work there. The welder runs a seam across
+/// the nose twice; the coupler plugs in at the right; the scanner hangs
+/// over the nose and sweeps its line down the hull.
 fn tip(arm: usize, local: f64) -> (Vec3, bool) {
-    let c = cradle() + Vec3::new(0.0, -(CRADLE_DROP as f32), 0.0);
+    let c = cradle();
     let a = arms();
-    let rest = a[arm].base + Vec3::new(0.0, -20.0, -6.0);
-    // Out from rest over `reach` seconds from `t0`, back by `t1`.
+    let rest = a[arm].base + Vec3::new(0.0, -22.0, -14.0);
+    // Out from rest from `t0`, back by `t1`.
     let span = |t0: f64, t1: f64| {
-        (smoothstep(t0, t0 + 1.6, local) * (1.0 - smoothstep(t1 - 1.6, t1, local))) as f32
+        (smoothstep(t0, t0 + 2.0, local) * (1.0 - smoothstep(t1 - 2.0, t1, local))) as f32
     };
     let (work, out, busy) = match arm {
         0 => {
-            // A seam welded along the nose, left to right, then a second.
-            let u = (((local - 1.5) / 5.5).rem_euclid(1.0)) as f32;
-            let weld = c + Vec3::new(-5.0 + 10.0 * u, -3.6, 14.0 + 6.0 * u);
-            let on = (1.5..7.0).contains(&local) || (25.5..31.0).contains(&local);
-            (weld, span(0.0, 8.0).max(span(24.0, 32.0)), on)
+            let u = (((local - 2.0) / 5.0).rem_euclid(1.0)) as f32;
+            let weld = c + Vec3::new(-7.0 + 14.0 * u, -11.0, 22.0 + 1.5 * (u * PI).sin());
+            let on = (2.0..7.0).contains(&local) || (26.0..31.0).contains(&local);
+            (weld, span(0.0, 8.5).max(span(24.0, 32.5)), on)
         }
         1 => (
-            c + Vec3::new(2.5, -3.6, 17.0),
+            c + Vec3::new(12.0, -12.5, 20.0),
             span(8.0, 24.0),
-            (9.6..22.4).contains(&local),
+            (10.2..21.8).contains(&local),
         ),
         _ => {
             let u = ((local - 24.0) / 8.0).clamp(0.0, 1.0) as f32;
-            let at = c + Vec3::new(-6.0 + 12.0 * u, 6.0, 12.0 + 12.0 * u);
-            (at, span(24.0, 32.5), (24.8..31.6).contains(&local))
+            let at = c + Vec3::new(-6.0 + 12.0 * u, 13.0, 30.0);
+            (at, span(23.0, 33.0), (25.0..32.0).contains(&local))
         }
     };
     (rest.lerp(work, out), busy && out > 0.95)
@@ -198,128 +167,124 @@ pub(super) fn arc(b: &BaseScene) -> Option<(Vec3, f32)> {
 }
 
 /// The two-bone reach from `base` toward `wrist`: the elbow, kept above
-/// the line between them.
+/// the line between them and toward the camera.
 fn elbow(base: Vec3, wrist: Vec3) -> Vec3 {
     let span = (wrist - base).length().clamp(1.0, UPPER + LOWER - 0.5);
     let way = (wrist - base).normalize_or(Vec3::NEG_Y);
     let along = (UPPER * UPPER - LOWER * LOWER + span * span) / (2.0 * span);
     let out = (UPPER * UPPER - along * along).max(0.0).sqrt();
-    let mut pole = Vec3::Y - way * Vec3::Y.dot(way);
+    let want = Vec3::new(0.0, 0.6, -0.8);
+    let mut pole = want - way * want.dot(way);
     if pole.length() < 1e-3 {
         pole = Vec3::Z - way * Vec3::Z.dot(way);
     }
     base + way * along + pole.normalize() * out
 }
 
-/// Every mesh of the interior placed for this moment, into `out`.
+/// Where the ship is, in the base's frame.
+fn ship(b: &BaseScene) -> Vec3 {
+    Vec3::new(b.ship[0] as f32, b.ship[1] as f32, b.ship[2] as f32)
+}
+
+/// Every mesh of the base placed for this moment, into `out`.
 pub(super) fn instances(b: &BaseScene, out: &mut Vec<(Key, Instance)>) {
-    if !b.inside {
+    let at = ship(b);
+    let z = at.z as f64;
+    if !b.inside && at.length() as f64 > DOCK_RANGE {
         return;
     }
-    let z = b.ship[2];
-    let ship = Vec3::new(b.ship[0] as f32, b.ship[1] as f32, b.ship[2] as f32);
     let none = [0.0; 4];
-    if z < FUNNEL + 2500.0 {
-        out.push((
-            Key::Base {
-                piece: piece::FUNNEL,
-            },
-            instance(Vec3::ZERO, 1.0, Quat::IDENTITY, none),
-        ));
+    let base = |piece| Key::Base { piece };
+    let (outer, inner) = doors(z, b.stage.inner());
+    let shut = if b.stage.inner() && b.stage != BaseStage::Tunnel {
+        // Behind the ship on its way in, the inner doors stay open; on the
+        // way out they are open for it.
+        1.0
+    } else {
+        inner
+    };
+    // Outside, and from the airlock looking out: the dock and its doors.
+    if !b.inside || z < LOCK + 200.0 {
+        out.push((base(piece::DOCK), instance(Vec3::ZERO, 1.0, Quat::IDENTITY, none)));
+        let slide = (THROAT * 1.3 * outer) as f32;
+        for k in 0..2 {
+            let turn = Quat::from_rotation_z(PI * k as f32);
+            let along = turn * Vec3::X * slide;
+            out.push((base(piece::OUTER_LEAF), instance(along, 1.0, turn, none)));
+        }
     }
-    let (first, count) = segments(b);
-    for s in first..first + count {
-        let zc = FUNNEL + (s as f64 + 0.5) * SEGMENT;
-        let (x, slope) = bend(zc);
-        out.push((
-            Key::Base {
-                piece: piece::SEGMENT,
-            },
-            instance(
-                Vec3::new(x as f32, 0.0, zc as f32),
-                1.0,
-                yaw(slope.atan() as f32),
-                none,
-            ),
-        ));
+    // The airlock and its inner doors, from out on the corridor to just
+    // inside the habitat.
+    if z > -40_000.0 && z < HAB_START + 2500.0 {
+        out.push((base(piece::AIRLOCK), instance(Vec3::ZERO, 1.0, Quat::IDENTITY, none)));
+        let slide = (THROAT * shut) as f32;
+        for k in 0..2 {
+            let turn = Quat::from_rotation_z(PI * k as f32);
+            let along = turn * Vec3::Y * slide;
+            out.push((base(piece::INNER_LEAF), instance(along, 1.0, turn, none)));
+        }
     }
-    if z < tunnel_end() - 2500.0 {
+    // The habitat, once its doors are open.
+    let open = b.inside && (z > LOCK || shut > 0.01);
+    if !open {
         return;
     }
-    let end = tunnel_end() as f32;
-    let hall = Vec3::new(BEND as f32, 0.0, end);
-    out.push((
-        Key::Base { piece: piece::BAY },
-        instance(hall, 1.0, Quat::IDENTITY, none),
-    ));
-    let c = cradle();
-    out.push((
-        Key::Base {
-            piece: piece::CRADLE,
-        },
-        instance(c, 1.0, Quat::IDENTITY, none),
-    ));
-    // The clamps round the platform, swung out from their hinges until
-    // they close on the hull.
-    let open = (1.0 - clamped(b)) * 70f32.to_radians();
-    for (sx, sz) in [(-1.0f32, -1.0f32), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
-        let at = c + Vec3::new(sx * 30.0, -34.0, sz * 35.0);
-        let face = if sx < 0.0 { 0.0 } else { std::f32::consts::PI };
-        out.push((
-            Key::Base {
-                piece: piece::CLAMP,
-            },
-            instance(at, 1.0, yaw(face) * Quat::from_rotation_z(open), none),
-        ));
-    }
-    // Ships in the other berths, nose to the walls.
-    for k in 0..4u64 {
-        let side = if k % 2 == 0 { -1.0 } else { 1.0 };
-        let at = hall
-            + Vec3::new(
-                side * (110.0 + 30.0 * (k / 2) as f32),
-                -80.0,
-                560.0 + 80.0 * (k / 2) as f32,
+    out.push((base(piece::NEAR_WALL), instance(Vec3::ZERO, 1.0, Quat::IDENTITY, none)));
+    out.push((base(piece::FAR_WALL), instance(Vec3::ZERO, 1.0, Quat::IDENTITY, none)));
+    // The city, a band of it a piece: three bands round, a light trough
+    // between each, the first below the way in.
+    let rings = (HAB_LENGTH as f32 / base_mesh::CITY_LENGTH) as u32;
+    let r = HAB_RADIUS as f32;
+    for band in 0..3u32 {
+        let angle = -FRAC_PI_2 + TAU / 3.0 * band as f32;
+        let turn = Quat::from_rotation_z(angle);
+        for ring in 0..rings {
+            let z0 = HAB_START as f32 + base_mesh::CITY_LENGTH * ring as f32;
+            let middle = Vec3::new(
+                (r - 60.0) * angle.cos(),
+                (r - 60.0) * angle.sin(),
+                z0 + base_mesh::CITY_LENGTH * 0.5,
             );
-        let mut rng = super::system::Rng::new(b.seed ^ 0xbe47 ^ k);
+            let lod = u32::from((middle - at).length() > CITY_NEAR);
+            let variant = (hash((b.seed as u32) ^ (ring * 3 + band) * 0x9e37) * 3.999) as u32;
+            out.push((
+                base(piece::CITY + variant * 2 + lod),
+                instance(Vec3::new(0.0, 0.0, z0), 1.0, turn, none),
+            ));
+        }
+    }
+    if z < hab_end() - 3500.0 && b.stage == BaseStage::Tunnel {
+        return;
+    }
+    out.push((base(piece::BAY), instance(Vec3::ZERO, 1.0, Quat::IDENTITY, none)));
+    // Ships in the other berths, nose to the walls.
+    for (k, &(x, bz)) in BERTHS.iter().enumerate() {
+        let side = x.signum();
+        let mut rng = super::system::Rng::new(b.seed ^ 0xbe47 ^ k as u64);
         let key = Key::Ship {
             design: (rng.next() % models::DESIGNS as u64) as u32,
             role: 1,
             variant: (rng.next() % models::VARIANTS as u64) as u32,
         };
-        let turn = yaw(-side * std::f32::consts::FRAC_PI_2);
-        out.push((key, instance(at, 45.0, turn, [k as f32, 0.0, 0.0, 0.0])));
-    }
-    // The ship's own bow, below the cockpit, while it berths, is
-    // serviced and leaves.
-    if matches!(
-        b.stage,
-        BaseStage::Berth | BaseStage::Service | BaseStage::Undock
-    ) {
-        let heading =
-            Vec3::new(b.heading[0] as f32, 0.0, b.heading[2] as f32).normalize_or(Vec3::Z);
+        let turn = Quat::from_rotation_y(-side * FRAC_PI_2);
         out.push((
-            Key::Base { piece: piece::BOW },
-            instance(ship, 1.0, Quat::from_rotation_arc(Vec3::Z, heading), none),
+            key,
+            instance(Vec3::new(x, -168.0, bz), 45.0, turn, [k as f32, 0.0, 0.0, 0.0]),
         ));
     }
-    // The service arms, reaching their tools to their work.
+    // The service arms, reaching their tools to their work: a joint at
+    // each end of each link.
     for (arm, (tip, _)) in arms().iter().zip(tips(b)) {
         let way = (tip - arm.base).normalize_or(Vec3::NEG_Y);
         let wrist = tip - way * TOOL;
         let knee = elbow(arm.base, wrist);
-        for (from, to, length) in [(arm.base, knee, UPPER), (knee, wrist, LOWER)] {
-            let turn = Quat::from_rotation_arc(Vec3::Z, (to - from).normalize_or(Vec3::Z));
-            out.push((
-                Key::Base { piece: piece::LINK },
-                instance(from, length, turn, none),
-            ));
+        let reach = |from: Vec3, to: Vec3| Quat::from_rotation_arc(Vec3::Z, (to - from).normalize_or(Vec3::Z));
+        out.push((base(piece::UPPER), instance(arm.base, 1.0, reach(arm.base, knee), none)));
+        out.push((base(piece::LOWER), instance(knee, 1.0, reach(knee, wrist), none)));
+        for joint in [arm.base, knee, wrist] {
+            out.push((base(piece::JOINT), instance(joint, 1.0, Quat::IDENTITY, none)));
         }
-        let turn = Quat::from_rotation_arc(Vec3::Z, (tip - wrist).normalize_or(Vec3::Z));
-        out.push((
-            Key::Base { piece: arm.tool },
-            instance(wrist, 1.0, turn, none),
-        ));
+        out.push((base(arm.tool), instance(wrist, 1.0, reach(wrist, tip), none)));
     }
 }
 
@@ -371,18 +336,56 @@ fn hash(n: u32) -> f32 {
     (h & 0xffff) as f32 / 65535.0
 }
 
-/// The interior's lights this frame, by kind (`FX_KINDS`): sparks off the
-/// weld and its arc, the coupling's glow, the scanner's line, the guide
-/// lights running in down the tunnel's floor, the bay's beacons; seen from
-/// outside, the corridor's beacons running in to the mouth and the ship
-/// given priority, its engines.
+/// The habitat's air traffic: lanes of craft along it over the city, some
+/// each way, their lights white coming and red going. Those within
+/// `reach` metres of `near` only.
+fn traffic(out: &mut [Vec<Fx>; 6], t: f32, near: Vec3, reach: f32) {
+    let r = HAB_RADIUS as f32;
+    let (z0, length) = (HAB_START as f32 + 150.0, HAB_LENGTH as f32 - 300.0);
+    for k in 0..64u32 {
+        let band = (k % 3) as f32;
+        let angle = -FRAC_PI_2 + TAU / 3.0 * band + (hash(k + 7) - 0.5) * 1.4;
+        let height = 90.0 + 260.0 * hash(k + 19);
+        let speed = (35.0 + 70.0 * hash(k + 31)) * if hash(k + 43) < 0.5 { 1.0 } else { -1.0 };
+        let z = z0 + (hash(k + 53) * length + speed * t).rem_euclid(length);
+        let p = Vec3::new((r - height) * angle.cos(), (r - height) * angle.sin(), z);
+        if (p - near).length() > reach {
+            continue;
+        }
+        // Coming toward the camera shows its headlights, going its tail.
+        let toward = (near.z - z) * speed > 0.0;
+        let colour = if toward {
+            [1.6, 1.5, 1.3]
+        } else {
+            [1.5, 0.12, 0.06]
+        };
+        glint(out, p, 1.1, colour);
+    }
+}
+
+/// The base's lights this frame, by kind (`FX_KINDS`). Outside: the
+/// corridor's beacons running in to the mouth, the ship given priority, the
+/// red lights on the rampart's masts. Inside: the airlock's guide lights
+/// running in, the habitat's air traffic, the bay's beacons, and in the
+/// service the weld's arc and sparks, the coupling's glow, the scanner's
+/// line.
 pub(super) fn effects(b: &BaseScene) -> [Vec<Fx>; 6] {
     let mut out: [Vec<Fx>; 6] = Default::default();
     let t = b.clock as f32;
-    let ship = Vec3::new(b.ship[0] as f32, b.ship[1] as f32, b.ship[2] as f32);
+    let at = ship(b);
+    let blink = |rate: f32, phase: f32| (t * rate + phase).fract() < 0.18;
+    if !b.inside || at.z < LOCK as f32 {
+        // The masts' red lights on the rampart.
+        for k in (0..base_mesh::SPOKES).step_by(2) {
+            let (foot, h) = base_mesh::tower(k);
+            if blink(0.9, k as f32 * 0.13) {
+                glint(&mut out, foot - Vec3::Z * (h + 262.0), 1.6, [1.8, 0.12, 0.05]);
+            }
+        }
+    }
     if !b.inside {
         // The corridor's beacons, two lines of them, a pulse running in.
-        if ship.z > -90_000.0 && ship.z < 0.0 {
+        if at.z > -90_000.0 && at.z < 0.0 {
             for k in 1..=20 {
                 let z = -2000.0 * k as f32;
                 let pulse = (1.0 - ((t * 0.8 - k as f32 * 0.08).rem_euclid(1.0))).powi(6);
@@ -397,113 +400,102 @@ pub(super) fn effects(b: &BaseScene) -> [Vec<Fx>; 6] {
             }
         }
         if let Some([x, y, z, shown]) = b.traffic {
-            let at = Vec3::new(x as f32, y as f32, z as f32);
+            let p = Vec3::new(x as f32, y as f32, z as f32);
             let s = shown as f32;
-            glint(&mut out, at, 2.6, [0.8 * s, 0.9 * s, 1.6 * s]);
-            let blink = if (t * 1.5).fract() < 0.15 { 1.0 } else { 0.0 };
+            glint(&mut out, p, 2.6, [0.8 * s, 0.9 * s, 1.6 * s]);
+            let on = if blink(1.5, 0.0) { 1.0 } else { 0.0 };
             glint(
                 &mut out,
-                at + Vec3::new(30.0, 0.0, 0.0),
+                p + Vec3::new(30.0, 0.0, 0.0),
                 1.2,
-                [1.4 * s * blink, 0.1 * s * blink, 0.05 * s * blink],
+                [1.4 * s * on, 0.1 * s * on, 0.05 * s * on],
             );
         }
         return out;
     }
-    // Guide lights along the tunnel's floor, a run of them flowing in
-    // ahead of the ship.
-    if b.stage == BaseStage::Tunnel || b.stage == BaseStage::Outbound {
-        let floor = -(BORE as f32) + 4.0;
-        let sense = if b.stage == BaseStage::Tunnel {
-            1.0
-        } else {
-            -1.0
-        };
-        for k in 1..=14 {
-            let z = ship.z + sense * 45.0 * k as f32;
-            if z < FUNNEL as f32 || z > tunnel_end() as f32 {
+    // The airlock's guide lights along its floor, a run of them flowing
+    // the way the ship goes.
+    if at.z < HAB_START as f32 + 300.0 {
+        let sense = if b.stage == BaseStage::Tunnel { 1.0 } else { -1.0 };
+        let floor = -(THROAT as f32) + 3.0;
+        for k in 1..=16 {
+            let z = at.z + sense * 40.0 * k as f32;
+            if z < DOOR as f32 || z > HAB_START as f32 {
                 continue;
             }
-            let x = bend(z as f64).0 as f32;
             let pulse = (1.0 - ((t * 1.6 - k as f32 * 0.12).rem_euclid(1.0))).powi(4);
-            glint(
-                &mut out,
-                Vec3::new(x, floor, z),
-                1.6,
-                [0.3 + 1.4 * pulse, 0.8 + 1.0 * pulse, 1.2 + 0.6 * pulse],
-            );
-        }
-    }
-    let c = cradle();
-    if ship.z > (tunnel_end() - 600.0) as f32 {
-        // The bay's beacons: amber at the cradle's corners while the clamps
-        // work, green once the service is done.
-        let done = matches!(b.stage, BaseStage::Undock)
-            || (b.stage == BaseStage::Service && b.local > SERVICE * 0.85);
-        let on = (t * 1.2).fract() < 0.5;
-        let colour = if done {
-            [0.2, 1.5, 0.4]
-        } else {
-            [1.6, 0.8, 0.1]
-        };
-        for (sx, sz) in [(-1.0f32, -1.0f32), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
-            if on {
+            for x in [-14.0f32, 14.0] {
                 glint(
                     &mut out,
-                    c + Vec3::new(sx * 36.0, -33.0, sz * 46.0),
-                    1.8,
-                    colour,
+                    Vec3::new(x, floor, z),
+                    1.3,
+                    [0.3 + 1.4 * pulse, 0.8 + 1.0 * pulse, 1.2 + 0.6 * pulse],
                 );
             }
+        }
+    }
+    if at.z > LOCK as f32 && at.z < hab_end() as f32 + 100.0 {
+        traffic(&mut out, t, at, 3200.0);
+    }
+    if at.z < hab_end() as f32 - 1500.0 {
+        return out;
+    }
+    // The berths' beacons, and the cradle's: amber while the clamps work,
+    // green once the service is done.
+    let c = cradle();
+    let done = matches!(b.stage, BaseStage::Undock)
+        || (b.stage == BaseStage::Service && b.local > SERVICE * 0.85);
+    for (k, &(x, z)) in BERTHS.iter().enumerate() {
+        if blink(0.7, k as f32 * 0.31) {
+            for sz in [-1.0f32, 1.0] {
+                glint(&mut out, Vec3::new(x, -186.0, z + sz * 78.0), 1.4, [1.6, 0.7, 0.1]);
+            }
+        }
+    }
+    let colour = if done { [0.2, 1.5, 0.4] } else { [1.6, 0.8, 0.1] };
+    if (t * 1.2).fract() < 0.5 {
+        let (y, z) = GANTRY;
+        for x in [-150.0f32, -60.0, 60.0, 150.0] {
+            glint(&mut out, Vec3::new(x, y - 6.0, z), 1.6, colour);
         }
     }
     if b.stage != BaseStage::Service {
         return out;
     }
     let tips = tips(b);
-    // The weld: its arc, and sparks thrown off it falling and fading.
-    if let Some((at, flash)) = arc(b) {
-        glint(
-            &mut out,
-            at,
-            4.0 * flash,
-            [1.6 * flash, 1.8 * flash, 2.4 * flash],
-        );
+    // The weld: its arc, and sparks thrown off it, up into view, falling
+    // and fading.
+    if let Some((p, flash)) = arc(b) {
+        glint(&mut out, p, 5.0 * flash, [1.6 * flash, 1.8 * flash, 2.4 * flash]);
         for i in 0..44u32 {
-            let life = 0.9;
+            let life = 1.1;
             let age = (t / life + hash(i)).fract();
-            let up = 0.3 + 0.7 * hash(i + 101);
-            let around = std::f32::consts::TAU * hash(i + 211);
-            let speed = 8.0 + 14.0 * hash(i + 307);
+            let up = 0.45 + 0.55 * hash(i + 101);
+            let around = TAU * hash(i + 211);
+            let speed = 6.0 + 10.0 * hash(i + 307);
             let v = Vec3::new(
-                around.cos() * (1.0 - up * 0.5),
-                up,
-                around.sin() * (1.0 - up * 0.5) - 0.3,
+                around.cos() * (1.0 - up * 0.6),
+                up * 1.6,
+                around.sin() * (1.0 - up * 0.6) - 0.4,
             ) * speed;
             let s = age * life;
-            let p = at + v * s + Vec3::new(0.0, -9.8 * 0.5 * s * s * 4.0, 0.0);
+            let q = p + v * s + Vec3::new(0.0, -9.8 * 0.5 * s * s * 2.0, 0.0);
             let heat = (1.0 - age) * (1.0 - age);
-            glint(&mut out, p, 0.8, [2.0 * heat, 1.1 * heat, 0.35 * heat]);
+            glint(&mut out, q, 0.9, [2.0 * heat, 1.1 * heat, 0.35 * heat]);
         }
     }
     // The coupling's glow while fuel and coolant run.
     let (coupling, flowing) = tips[1];
     if flowing {
         let pulse = 0.6 + 0.4 * (t * 3.0).sin();
-        glint(
-            &mut out,
-            coupling,
-            2.2,
-            [0.2 * pulse, 1.0 * pulse, 1.4 * pulse],
-        );
+        glint(&mut out, coupling, 3.0, [0.2 * pulse, 1.0 * pulse, 1.4 * pulse]);
     }
-    // The scanner's line down onto the hull.
+    // The scanner's line down onto the hull, sweeping.
     let (scanning, on) = tips[2];
     if on {
-        let hull = Vec3::new(scanning.x, c.y - CRADLE_DROP as f32 - 3.9, scanning.z);
-        beam(&mut out, scanning, hull, 1.2, [0.3, 1.6, 0.5]);
-        let sweep = hull + Vec3::new(0.0, 0.0, ((t * 2.0).sin()) * 6.0);
-        glint(&mut out, sweep, 2.0, [0.3, 1.4, 0.4]);
+        let hull = Vec3::new(scanning.x, c.y - 6.0, scanning.z - 10.0 + 4.0 * (t * 2.0).sin());
+        beam(&mut out, scanning, hull, 1.4, [0.3, 1.6, 0.5]);
+        glint(&mut out, scanning, 2.0, [0.3, 1.4, 0.4]);
     }
     out
 }
@@ -517,6 +509,21 @@ fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
 mod tests {
     use super::*;
 
+    fn scene(stage: BaseStage, local: f64, z: f64) -> BaseScene {
+        BaseScene {
+            ship: [0.0, 0.0, z],
+            heading: [0.0, 0.0, 1.0],
+            basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            stage,
+            local,
+            clock: 100.0,
+            inside: z > -30.0 && stage.inner(),
+            seed: 5,
+            traffic: None,
+            shake: 0.0,
+        }
+    }
+
     #[test]
     fn the_arms_reach_their_work_and_keep_their_lengths() {
         for local in [0.0, 4.0, 12.0, 20.0, 28.0, 36.0] {
@@ -525,80 +532,66 @@ mod tests {
                 let way = (tip - arm.base).normalize();
                 let wrist = tip - way * TOOL;
                 let knee = elbow(arm.base, wrist);
+                assert!(((knee - arm.base).length() - UPPER).abs() < 0.05, "arm {k} at {local}");
                 assert!(
-                    ((knee - arm.base).length() - UPPER).abs() < 0.05,
-                    "arm {k} at {local}"
+                    ((wrist - knee).length() - LOWER).abs() < 0.05,
+                    "arm {k} at {local}: out of reach"
                 );
-                let reach = (wrist - arm.base).length();
-                if reach < UPPER + LOWER - 0.5 {
-                    assert!(
-                        ((wrist - knee).length() - LOWER).abs() < 0.05,
-                        "arm {k} at {local}"
-                    );
-                }
             }
         }
     }
 
     #[test]
-    fn the_weld_strikes_only_in_service() {
-        let scene = |stage, local| BaseScene {
-            ship: [BEND, -CRADLE_DROP, tunnel_end() + CRADLE],
-            heading: [0.0, 0.0, 1.0],
-            basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            stage,
-            local,
-            clock: 100.0,
-            inside: true,
-            seed: 5,
-            traffic: None,
-            shake: 0.0,
-        };
-        assert!(arc(&scene(BaseStage::Service, 3.0)).is_some());
-        assert!(arc(&scene(BaseStage::Service, 15.0)).is_none());
-        assert!(arc(&scene(BaseStage::Berth, 3.0)).is_none());
-        assert_eq!(clamped(&scene(BaseStage::Service, 3.0)), 1.0);
-        assert_eq!(clamped(&scene(BaseStage::Tunnel, 3.0)), 0.0);
-        let fx = effects(&scene(BaseStage::Service, 3.0));
+    fn the_weld_is_struck_below_the_view_and_only_in_service() {
+        let z = cradle_z();
+        assert!(arc(&scene(BaseStage::Service, 3.0, z)).is_some());
+        assert!(arc(&scene(BaseStage::Service, 15.0, z)).is_none());
+        assert!(arc(&scene(BaseStage::Berth, 3.0, z)).is_none());
+        // Under the bottom of the frame (25 degrees down) from the cockpit.
+        let (at, _) = arc(&scene(BaseStage::Service, 4.0, z)).unwrap();
+        let rel = at - cradle();
+        assert!(-rel.y / rel.z > 25f32.to_radians().tan(), "{rel}");
+        assert_eq!(clamped(&scene(BaseStage::Service, 3.0, z)), 1.0);
+        let fx = effects(&scene(BaseStage::Service, 3.0, z));
         let total: usize = fx.iter().map(|v| v.len()).sum();
         assert!(total > 20 && total <= super::super::encounters::FX_INSTANCES);
-        // Every mesh within reach of the camera.
-        let mut placed = Vec::new();
-        instances(&scene(BaseStage::Service, 3.0), &mut placed);
-        assert!(
-            placed
-                .iter()
-                .any(|(k, _)| *k == Key::Base { piece: piece::BAY })
-        );
-        assert!(
-            placed
-                .iter()
-                .filter(|(k, _)| *k
-                    == Key::Base {
-                        piece: piece::CLAMP
-                    })
-                .count()
-                == 4
-        );
     }
 
     #[test]
-    fn the_tunnel_is_drawn_round_the_camera() {
-        let mut b = BaseScene {
-            ship: [0.0, 0.0, FUNNEL + 2000.0],
-            heading: [0.0, 0.0, 1.0],
-            basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            stage: BaseStage::Tunnel,
-            local: 5.0,
-            clock: 50.0,
-            inside: true,
-            seed: 1,
-            traffic: None,
-            shake: 0.0,
+    fn each_place_draws_what_can_be_seen_from_it() {
+        let pieces = |b: &BaseScene| {
+            let mut placed = Vec::new();
+            instances(b, &mut placed);
+            placed
+                .into_iter()
+                .filter_map(|(k, _)| match k {
+                    Key::Base { piece } => Some(piece),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
         };
-        let (first, count) = segments(&b);
-        assert!(first > 0 && count == 2 * REACH as u32 + 1);
-        b.inside = false;
-        assert_eq!(segments(&b), (0, 0));
+        // Out on the corridor: the dock and the doors, no city.
+        let out = pieces(&scene(BaseStage::Approach, 5.0, -20_000.0));
+        assert!(out.contains(&piece::DOCK) && out.contains(&piece::OUTER_LEAF));
+        assert!(!out.iter().any(|&p| p >= piece::CITY));
+        // Over the city: all of it, near bands in detail and far ones not,
+        // and no dock.
+        let mid = pieces(&scene(BaseStage::Tunnel, 20.0, HAB_START + 3000.0));
+        let city = mid.iter().filter(|&&p| p >= piece::CITY).count();
+        assert_eq!(city, 3 * base_mesh::CITY_RINGS as usize);
+        assert!(mid.iter().any(|&p| p >= piece::CITY && (p - piece::CITY) % 2 == 0));
+        assert!(mid.iter().any(|&p| p >= piece::CITY && (p - piece::CITY) % 2 == 1));
+        assert!(!mid.contains(&piece::DOCK));
+        // Docked: the bay and three arms.
+        let docked = pieces(&scene(BaseStage::Service, 10.0, cradle_z()));
+        assert!(docked.contains(&piece::BAY));
+        assert_eq!(docked.iter().filter(|&&p| p == piece::UPPER).count(), 3);
+        let mut placed = Vec::new();
+        instances(&scene(BaseStage::Service, 10.0, cradle_z()), &mut placed);
+        assert!(placed.len() <= super::super::MODEL_INSTANCES);
+        // In the habitat the air traffic is about, within the budget.
+        let fx = effects(&scene(BaseStage::Tunnel, 20.0, HAB_START + 3000.0));
+        let total: usize = fx.iter().map(|v| v.len()).sum();
+        assert!(total > 5 && total <= super::super::encounters::FX_INSTANCES);
     }
 }

@@ -95,6 +95,13 @@ fn moments(tour: &Tour) -> Vec<(String, f64)> {
                             segment.start + (start + next) / 2.0,
                         ));
                     }
+                    // The dock filling the view, and the doors opening.
+                    for (what, before) in [("dock", 3.0), ("doors", 1.0)] {
+                        out.push((
+                            format!("base-{name}-{what}"),
+                            segment.start + segment.duration - before,
+                        ));
+                    }
                 } else {
                     // Each stage at the moments worth a look: the funnel and
                     // the tunnel's windows, the clamps closing, the service
@@ -102,10 +109,12 @@ fn moments(tour: &Tour) -> Vec<(String, f64)> {
                     // out of the mouth.
                     let points: &[(&str, f64)] = match stage {
                         tour::BaseStage::Tunnel => &[
-                            ("funnel", 0.08),
-                            ("windows", 0.45),
-                            ("bend", 0.75),
-                            ("bay-ahead", 0.97),
+                            ("airlock", 0.06),
+                            ("inner-doors", 0.13),
+                            ("habitat", 0.24),
+                            ("city", 0.45),
+                            ("downtown", 0.65),
+                            ("bay-ahead", 0.93),
                         ],
                         tour::BaseStage::Berth => &[("hall", 0.3), ("clamps", 0.93)],
                         tour::BaseStage::Service => &[
@@ -116,7 +125,13 @@ fn moments(tour: &Tour) -> Vec<(String, f64)> {
                             ("ready", 0.95),
                         ],
                         tour::BaseStage::Undock => &[("back", 0.3), ("turn", 0.8)],
-                        tour::BaseStage::Outbound => &[("tunnel", 0.5), ("funnel", 0.95)],
+                        tour::BaseStage::Outbound => &[
+                            ("bay", 0.08),
+                            ("rolling", 0.3),
+                            ("city", 0.5),
+                            ("airlock", 0.9),
+                            ("doors", 0.97),
+                        ],
                         _ => &[("out", 0.15), ("orbit", 0.8)],
                     };
                     for &(what, u) in points {

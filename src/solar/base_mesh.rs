@@ -1,92 +1,97 @@
-//! The starbase's interior as meshes (`models::Key::Base`), built from flat
-//! quads rather than distance fields: the funnel down from the mouth, a
-//! segment of the tunnel (repeated along its bend), the bay at its end, the
-//! cradle and its clamps, and the service arms' links and tool heads.
+//! The starbase as meshes (`models::Key::Base`), built from flat quads and
+//! smooth tubes rather than distance fields, in the base's own frame
+//! (metres; the mouth at the origin, +z in, +y up):
 //!
-//! A tunnel segment as a distance field meshed by surface nets would be
-//! some 50,000 triangles, and fourteen are in view; built from its own
-//! rings and openings it is about 1,500. Every surface faces the way it is
-//! seen from (inward, toward the axis or the bay's middle), wound
-//! counter-clockwise from that side, as every model is (`fs_model` culls
-//! the other). Sizes are metres, the placing's scale 1 but for the arm's
-//! links (a link a metre long, scaled to its length).
+//! - outside, the dock: a stepped crater sunk into the plating, a rampart
+//!   round it with control towers, spokes of chase lights running down to
+//!   the collar round the outer doors;
+//! - the doors' leaves, the airlock between them, its ring frames lit;
+//! - the habitat: its two end walls, and its city, a band of it a piece
+//!   (`city`), real buildings on the curved ground with streets between,
+//!   and the light troughs between the bands;
+//! - the bay in the far end wall, and the service arms' links, joints and
+//!   tool heads, round in section.
 //!
-//! The window openings are holes: the panes behind them are drawn by
-//! `fs_pane` (`interior.rs`), five metres into the wall's depth
-//! (`PANE_OUT`), so the wall hides their margins.
+//! Every surface faces the way it is seen from and is wound
+//! counter-clockwise from that side, as every model is (the pipeline culls
+//! the other). A piece is placed at scale 1; the city's bands are turned
+//! about the axis and moved along it.
 
 use glam::Vec3;
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
+use super::layout;
 use super::models::{Mesh, ShipVertex, part};
-use super::tour::starbase::{BORE, FUNNEL, FUNNEL_TOP, SEGMENT};
+use super::tour::starbase::{
+    BAY_LENGTH, BAY_RADIUS, DOCK, DOOR, HAB_RADIUS, HAB_START, LOCK, THROAT, hab_end,
+};
 
-/// The interior's pieces (`Key::Base { piece }`).
+/// The base's pieces (`Key::Base { piece }`).
 pub mod piece {
-    pub const FUNNEL: u32 = 0;
-    pub const SEGMENT: u32 = 1;
-    pub const BAY: u32 = 2;
-    pub const CRADLE: u32 = 3;
-    pub const CLAMP: u32 = 4;
-    pub const LINK: u32 = 5;
-    pub const WELDER: u32 = 6;
-    pub const COUPLER: u32 = 7;
-    pub const SCANNER: u32 = 8;
-    pub const BOW: u32 = 9;
-    pub const COUNT: u32 = 10;
+    pub const DOCK: u32 = 0;
+    pub const OUTER_LEAF: u32 = 1;
+    pub const AIRLOCK: u32 = 2;
+    pub const INNER_LEAF: u32 = 3;
+    pub const NEAR_WALL: u32 = 4;
+    pub const FAR_WALL: u32 = 5;
+    pub const BAY: u32 = 6;
+    pub const UPPER: u32 = 7;
+    pub const LOWER: u32 = 8;
+    pub const JOINT: u32 = 9;
+    pub const WELDER: u32 = 10;
+    pub const COUPLER: u32 = 11;
+    pub const SCANNER: u32 = 12;
+    /// The city's bands: `CITY + variant * 2 + lod`.
+    pub const CITY: u32 = 13;
+    pub const COUNT: u32 = CITY + 2 * super::CITY_VARIANTS;
 }
 
-/// Parts of the interior's own, after `models::part`'s.
+/// Parts of the base's own, after `models::part`'s (`base_surface`).
 pub mod parts {
     /// A light strip or panel, lit by itself.
     pub const LIGHT: u8 = 11;
     /// Yellow and black stripes.
     pub const HAZARD: u8 = 12;
+    /// A building's walls and windows (its style in the vertex's first byte).
+    pub const FACADE: u8 = 13;
+    /// A roof.
+    pub const ROOF: u8 = 14;
+    /// The city's ground: streets, lamps and traffic, squares, parks.
+    pub const GROUND: u8 = 15;
+    /// A light trough.
+    pub const SUN: u8 = 16;
+    /// The dock's chase lights, running in to the doors.
+    pub const CHASE: u8 = 17;
+    /// A red light on a mast, blinking.
+    pub const BEACON: u8 = 18;
 }
 
-/// Divisions round the tunnel's bore, and which of them are windows: three
-/// bands of eight (right, overhead and left), each 45° across.
-pub const DIVISIONS: usize = 64;
-/// The first division's angle: the right band centred on +x.
-const FIRST: f32 = -4.0;
-pub const BANDS: [(usize, usize); 3] = [(0, 8), (16, 24), (32, 40)];
-/// The light strips between the bands, by division, and the guide strip
-/// along the floor.
-const STRIPS: [usize; 5] = [12, 28, 44, 52, 60];
-/// The tunnel wall's depth, from the bore out (the panes lie halfway).
-pub const WALL: f32 = 10.0;
-/// Each segment: its end ribs, and four bays of a window each.
-pub const RIB: f32 = 8.0;
-pub const BAYS: usize = 4;
-pub const MULLION: f32 = 5.0;
-/// The bay at the tunnel's end, about its entrance: across, below and
-/// above the tunnel's line, and deep.
-pub const HALL: [f32; 4] = [350.0, -130.0, 200.0, 700.0];
-
-/// The angle of division boundary `i`.
-pub fn division_angle(i: usize) -> f32 {
-    (i as f32 + FIRST) * TAU / DIVISIONS as f32
-}
-
-/// Whether division `i` is a window.
-fn window(i: usize) -> bool {
-    BANDS.iter().any(|&(a, b)| (a..b).contains(&i))
-}
-
-/// The bays' openings along a segment: where each begins and ends, metres
-/// from its middle.
-pub fn openings() -> [(f32, f32); BAYS] {
-    let half = SEGMENT as f32 / 2.0 - RIB;
-    let bay = 2.0 * half / BAYS as f32;
-    std::array::from_fn(|k| {
-        let start = -half + bay * k as f32;
-        (start + MULLION, start + bay - MULLION)
-    })
-}
+/// Bands of city a variant, and how long each piece is.
+pub const CITY_VARIANTS: u32 = 4;
+pub const CITY_LENGTH: f32 = 750.0;
+/// Pieces along the habitat.
+#[cfg(test)]
+pub const CITY_RINGS: u32 = (super::tour::starbase::HAB_LENGTH as f32 / CITY_LENGTH) as u32;
+/// The light troughs: half their width (metres round the wall), and how
+/// deep they are sunk.
+pub const TROUGH: f32 = layout::BASE_TROUGH as f32;
+const TROUGH_DEPTH: f32 = 25.0;
+/// The city's blocks: how far apart round the wall and along it, and how
+/// wide their streets are.
+pub const BLOCK_ROUND: f32 = layout::BASE_BLOCK_ROUND as f32;
+pub const BLOCK_ALONG: f32 = layout::BASE_BLOCK_ALONG as f32;
+pub const STREET_ROUND: f32 = layout::BASE_STREET_ROUND as f32;
+pub const STREET_ALONG: f32 = layout::BASE_STREET_ALONG as f32;
+/// The service arms: their links' lengths, and their tools'.
+pub const UPPER: f32 = 50.0;
+pub const LOWER: f32 = 48.0;
+pub const TOOL: f32 = 7.0;
 
 struct Builder {
     vertices: Vec<ShipVertex>,
     indices: Vec<u32>,
+    /// The first byte of the vertices made now: a building's style.
+    style: u8,
 }
 
 impl Builder {
@@ -94,6 +99,7 @@ impl Builder {
         Builder {
             vertices: Vec::new(),
             indices: Vec::new(),
+            style: 255,
         }
     }
 
@@ -101,7 +107,7 @@ impl Builder {
         self.vertices.push(ShipVertex {
             position: p.to_array(),
             normal: n.normalize_or(Vec3::Z).to_array(),
-            extra: [255, part, 0, 255],
+            extra: [self.style, part, 0, 255],
         });
         self.vertices.len() as u32 - 1
     }
@@ -120,74 +126,131 @@ impl Builder {
         self.indices.extend(order.map(|k| v[k]));
     }
 
-    fn flat(&mut self, q: [Vec3; 4], n: Vec3, part: u8) {
-        self.quad(q, [n; 4], part);
+    /// A flat quad seen from the side `toward` points to.
+    fn flat(&mut self, q: [Vec3; 4], toward: Vec3, part: u8) {
+        let mut n = (q[1] - q[0]).cross(q[2] - q[0]) + (q[2] - q[0]).cross(q[3] - q[0]);
+        if n.dot(toward) < 0.0 {
+            n = -n;
+        }
+        self.quad(q, [n.normalize_or(toward); 4], part);
     }
 
-    /// A box from `lo` to `hi`, seen from outside.
+    /// A box with corners `c` (the four of its bottom, then the four of its
+    /// top above them, in order round it): its sides and top, seen from
+    /// outside; its bottom too if `bottom`.
+    fn block(&mut self, c: [Vec3; 8], wall: u8, top: u8, bottom: bool) {
+        let middle = c.iter().copied().sum::<Vec3>() / 8.0;
+        for k in 0..4 {
+            let j = (k + 1) % 4;
+            let q = [c[k], c[j], c[j + 4], c[k + 4]];
+            let out = (q[0] + q[1] + q[2] + q[3]) / 4.0 - middle;
+            self.flat(q, out, wall);
+        }
+        let up = (c[4] + c[5] + c[6] + c[7]) / 4.0 - middle;
+        self.flat([c[4], c[5], c[6], c[7]], up, top);
+        if bottom {
+            self.flat([c[0], c[1], c[2], c[3]], -up, wall);
+        }
+    }
+
+    /// An axis-aligned box from `lo` to `hi`, every face.
     fn cuboid(&mut self, lo: Vec3, hi: Vec3, part: u8) {
         let c = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
         let (a, b) = (lo, hi);
-        self.flat(
-            [
-                c(b.x, a.y, a.z),
-                c(b.x, b.y, a.z),
-                c(b.x, b.y, b.z),
-                c(b.x, a.y, b.z),
-            ],
-            Vec3::X,
-            part,
-        );
-        self.flat(
-            [
-                c(a.x, a.y, a.z),
-                c(a.x, a.y, b.z),
-                c(a.x, b.y, b.z),
-                c(a.x, b.y, a.z),
-            ],
-            -Vec3::X,
-            part,
-        );
-        self.flat(
-            [
-                c(a.x, b.y, a.z),
-                c(a.x, b.y, b.z),
-                c(b.x, b.y, b.z),
-                c(b.x, b.y, a.z),
-            ],
-            Vec3::Y,
-            part,
-        );
-        self.flat(
+        self.block(
             [
                 c(a.x, a.y, a.z),
                 c(b.x, a.y, a.z),
-                c(b.x, a.y, b.z),
-                c(a.x, a.y, b.z),
-            ],
-            -Vec3::Y,
-            part,
-        );
-        self.flat(
-            [
+                c(b.x, b.y, a.z),
+                c(a.x, b.y, a.z),
                 c(a.x, a.y, b.z),
                 c(b.x, a.y, b.z),
                 c(b.x, b.y, b.z),
                 c(a.x, b.y, b.z),
             ],
-            Vec3::Z,
             part,
-        );
-        self.flat(
-            [
-                c(a.x, a.y, a.z),
-                c(a.x, b.y, a.z),
-                c(b.x, b.y, a.z),
-                c(b.x, a.y, a.z),
-            ],
-            -Vec3::Z,
             part,
+            true,
         );
+    }
+
+    /// A beam of `w` by `h` from `a` to `b`, `up` its height's way; the
+    /// face toward `up` in part `top`.
+    fn beam(&mut self, a: Vec3, b: Vec3, w: f32, h: f32, up: Vec3, side: u8, top: u8) {
+        let along = (b - a).normalize();
+        let across = along.cross(up).normalize() * (w * 0.5);
+        let up = across.cross(along).normalize() * (h * 0.5);
+        let at = |p: Vec3, s: f32, t: f32| p + across * s + up * t;
+        let c = [
+            at(a, -1.0, -1.0),
+            at(a, 1.0, -1.0),
+            at(a, 1.0, 1.0),
+            at(a, -1.0, 1.0),
+            at(b, -1.0, -1.0),
+            at(b, 1.0, -1.0),
+            at(b, 1.0, 1.0),
+            at(b, -1.0, 1.0),
+        ];
+        let middle = (a + b) * 0.5;
+        for (k, part) in [(0usize, side), (1, side), (2, top), (3, side)] {
+            let j = (k + 1) % 4;
+            let q = [c[k], c[j], c[j + 4], c[k + 4]];
+            let out = (q[0] + q[1] + q[2] + q[3]) / 4.0 - middle;
+            self.flat(q, out, part);
+        }
+        self.flat([c[0], c[1], c[2], c[3]], -along, side);
+        self.flat([c[4], c[5], c[6], c[7]], along, side);
+    }
+
+    /// A tube round the line from `a` to `b`, radius `r`, `sides` round,
+    /// shaded smooth; its ends closed if `caps`.
+    fn tube(&mut self, a: Vec3, b: Vec3, r: f32, sides: usize, part: u8, caps: bool) {
+        let along = (b - a).normalize();
+        let e1 = along.any_orthonormal_vector();
+        let e2 = along.cross(e1);
+        let ring = |k: usize| {
+            let t = TAU * k as f32 / sides as f32;
+            e1 * t.cos() + e2 * t.sin()
+        };
+        for k in 0..sides {
+            let (n0, n1) = (ring(k), ring(k + 1));
+            self.quad(
+                [a + n0 * r, a + n1 * r, b + n1 * r, b + n0 * r],
+                [n0, n1, n1, n0],
+                part,
+            );
+        }
+        if caps {
+            for (c, n) in [(a, -along), (b, along)] {
+                let centre = self.vertex(c, n, part);
+                for k in 0..sides {
+                    let p0 = self.vertex(c + ring(k) * r, n, part);
+                    let p1 = self.vertex(c + ring(k + 1) * r, n, part);
+                    let face = (ring(k) * r).cross(ring(k + 1) * r);
+                    if face.dot(n) >= 0.0 {
+                        self.indices.extend([centre, p0, p1]);
+                    } else {
+                        self.indices.extend([centre, p1, p0]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A sphere at `c`, radius `r`, shaded smooth.
+    fn sphere(&mut self, c: Vec3, r: f32, part: u8) {
+        let (rows, cols) = (8usize, 12usize);
+        let at = |i: usize, j: usize| {
+            let lat = PI * i as f32 / rows as f32 - PI / 2.0;
+            let lon = TAU * j as f32 / cols as f32;
+            Vec3::new(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin())
+        };
+        for i in 0..rows {
+            for j in 0..cols {
+                let n = [at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j)];
+                self.quad(n.map(|n| c + n * r), n, part);
+            }
+        }
     }
 
     fn mesh(self) -> Mesh {
@@ -198,472 +261,777 @@ impl Builder {
     }
 }
 
-/// Round the tunnel's axis: the point at radius `r`, angle `a`, depth `z`,
-/// and the way in toward the axis there.
+/// Round the axis: the point at radius `r`, angle `a`, depth `z`.
 fn round(r: f32, a: f32, z: f32) -> Vec3 {
     Vec3::new(r * a.cos(), r * a.sin(), z)
 }
-fn inward(a: f32) -> Vec3 {
-    -Vec3::new(a.cos(), a.sin(), 0.0)
+
+/// The airlock's octagon: how far from the axis its wall is at angle `a`,
+/// for an apothem of `apothem` (flat sides facing up, down and to the
+/// sides).
+fn octagon(apothem: f32, a: f32) -> f32 {
+    let sector = PI / 4.0;
+    let off = (a + sector * 0.5).rem_euclid(sector) - sector * 0.5;
+    apothem / off.cos()
+}
+
+/// A ring of quads between two outlines round the axis (`r0` at `z0` and
+/// `r1` at `z1`, each a radius by angle), `sides` round, seen from the side
+/// `toward` (by angle) points to.
+fn band(
+    b: &mut Builder,
+    sides: usize,
+    r0: &dyn Fn(f32) -> f32,
+    z0: f32,
+    r1: &dyn Fn(f32) -> f32,
+    z1: f32,
+    toward: &dyn Fn(f32) -> Vec3,
+    part: u8,
+) {
+    for k in 0..sides {
+        let (a0, a1) = (TAU * k as f32 / sides as f32, TAU * (k + 1) as f32 / sides as f32);
+        let q = [
+            round(r0(a0), a0, z0),
+            round(r0(a1), a1, z0),
+            round(r1(a1), a1, z1),
+            round(r1(a0), a0, z1),
+        ];
+        b.flat(q, toward((a0 + a1) * 0.5), part);
+    }
 }
 
 /// The mesh of piece `piece` (`piece::*`).
 pub fn mesh(piece: u32) -> Mesh {
     let mut b = Builder::new();
     match piece {
-        piece::FUNNEL => funnel(&mut b),
-        piece::SEGMENT => segment(&mut b),
+        piece::DOCK => dock(&mut b),
+        piece::OUTER_LEAF => outer_leaf(&mut b),
+        piece::AIRLOCK => airlock(&mut b),
+        piece::INNER_LEAF => inner_leaf(&mut b),
+        piece::NEAR_WALL => end_wall(&mut b, false),
+        piece::FAR_WALL => end_wall(&mut b, true),
         piece::BAY => bay(&mut b),
-        piece::CRADLE => cradle(&mut b),
-        piece::CLAMP => clamp(&mut b),
-        piece::LINK => link(&mut b),
-        piece::WELDER => head(&mut b, 0),
-        piece::COUPLER => head(&mut b, 1),
-        piece::BOW => bow(&mut b),
-        _ => head(&mut b, 2),
+        piece::UPPER => b.tube(Vec3::ZERO, Vec3::Z * UPPER, 1.5, 16, part::HULL, false),
+        piece::LOWER => b.tube(Vec3::ZERO, Vec3::Z * LOWER, 1.2, 16, part::HULL, false),
+        piece::JOINT => b.sphere(Vec3::ZERO, 2.2, part::ACCENT),
+        piece::WELDER | piece::COUPLER | piece::SCANNER => head(&mut b, piece - piece::WELDER),
+        p => {
+            let k = p - piece::CITY;
+            city(&mut b, k / 2, k % 2);
+        }
     }
     b.mesh()
 }
 
-/// The funnel: from the mouth, `FUNNEL_TOP` in radius, down a bell `FUNNEL`
-/// deep to the tunnel's bore; rings of lights dashed round it; a broad
-/// apron round its rim, a hazard ring at its edge.
-fn funnel(b: &mut Builder) {
-    let depth = FUNNEL as f32;
-    let top = FUNNEL_TOP as f32;
-    let bore = BORE as f32;
-    let radius = |z: f32| bore + (top - bore) * (1.0 - z / depth).powi(2);
-    let slope = |z: f32| -2.0 * (top - bore) * (1.0 - z / depth) / depth;
-    let rows = 24;
-    for k in 0..rows {
-        let (z0, z1) = (
-            depth * k as f32 / rows as f32,
-            depth * (k + 1) as f32 / rows as f32,
-        );
-        for i in 0..DIVISIONS {
-            let (a0, a1) = (division_angle(i), division_angle(i + 1));
-            let normal = |a: f32, z: f32| -Vec3::new(a.cos(), a.sin(), -slope(z));
-            let lit = k % 4 == 2 && i % 4 < 2;
-            let part = if k == 0 {
-                parts::HAZARD
-            } else if lit {
-                parts::LIGHT
-            } else {
-                part::HULL
-            };
-            b.quad(
-                [
-                    round(radius(z0), a0, z0),
-                    round(radius(z0), a1, z0),
-                    round(radius(z1), a1, z1),
-                    round(radius(z1), a0, z1),
-                ],
-                [
-                    normal(a0, z0),
-                    normal(a1, z0),
-                    normal(a1, z1),
-                    normal(a0, z1),
-                ],
-                part,
-            );
-        }
-    }
-    // The apron round the rim, facing out of the mouth.
-    for i in 0..DIVISIONS {
-        let (a0, a1) = (division_angle(i), division_angle(i + 1));
-        for (r0, r1, part) in [
-            (top, top + 60.0, parts::HAZARD),
-            (top + 60.0, top * 1.8, part::HULL),
-        ] {
-            b.flat(
-                [
-                    round(r0, a0, 0.0),
-                    round(r1, a0, 0.0),
-                    round(r1, a1, 0.0),
-                    round(r0, a1, 0.0),
-                ],
-                -Vec3::Z,
-                part,
-            );
-        }
-    }
+// ---------------------------------------------------------------------------
+// Outside: the dock.
+// ---------------------------------------------------------------------------
+
+/// The dock's terraces, out to in: each a ring from one radius to the next
+/// at a depth, the step down to the next facing the axis, lit windows in
+/// it. The last ends at the collar round the doors.
+const TERRACES: [(f32, f32); 6] = [
+    (4650.0, 40.0),
+    (3700.0, 120.0),
+    (2800.0, 205.0),
+    (1900.0, 290.0),
+    (1150.0, 370.0),
+    (620.0, DOOR as f32),
+];
+/// The rampart round the dock: how high it stands out of the plating
+/// (toward -z), and how thick it is.
+const RAMPART: f32 = 260.0;
+const RAMPART_THICK: f32 = 150.0;
+/// The spokes from the rampart down to the collar.
+pub const SPOKES: usize = 8;
+
+/// A spoke's ends: on the rampart and at the collar.
+pub fn spoke(k: usize) -> (Vec3, Vec3) {
+    let a = TAU * (k as f32 + 0.5) / SPOKES as f32;
+    (
+        round(DOCK as f32 - RAMPART_THICK * 0.5, a, -RAMPART),
+        round(TERRACES[5].0 + 40.0, a, DOOR as f32 - 25.0),
+    )
 }
 
-/// A segment of the tunnel, `SEGMENT` long round its middle: the bore's
-/// wall, its window openings (four bays to a band) with their reveals,
-/// a rib at each end, and light strips between the bands.
-fn segment(b: &mut Builder) {
-    let r = BORE as f32;
-    let half = SEGMENT as f32 / 2.0;
-    let inner = half - RIB;
-    let rib_r = r - 12.0;
-    for i in 0..DIVISIONS {
-        let (a0, a1) = (division_angle(i), division_angle(i + 1));
-        let (n0, n1) = (inward(a0), inward(a1));
-        // The ribs at either end: their inner face and their side.
-        for sign in [-1.0f32, 1.0] {
-            let (za, zb) = (sign * inner, sign * half);
-            b.quad(
-                [
-                    round(rib_r, a0, za),
-                    round(rib_r, a1, za),
-                    round(rib_r, a1, zb),
-                    round(rib_r, a0, zb),
-                ],
-                [n0, n1, n1, n0],
-                part::ACCENT,
-            );
-            b.flat(
-                [
-                    round(r, a0, za),
-                    round(r, a1, za),
-                    round(rib_r, a1, za),
-                    round(rib_r, a0, za),
-                ],
-                Vec3::new(0.0, 0.0, -sign),
-                part::ACCENT,
-            );
-        }
-        let wall = |b: &mut Builder, z0: f32, z1: f32, part: u8| {
-            b.quad(
-                [
-                    round(r, a0, z0),
-                    round(r, a1, z0),
-                    round(r, a1, z1),
-                    round(r, a0, z1),
-                ],
-                [n0, n1, n1, n0],
-                part,
-            );
-        };
-        if !window(i) {
-            wall(b, -inner, inner, part::HULL);
-            continue;
-        }
-        // A window band: mullions between the openings, and each opening's
-        // reveals across its ends.
-        let mut z = -inner;
-        for (o0, o1) in openings() {
-            wall(b, z, o0, part::DARK);
-            for (at, facing) in [(o0, 1.0f32), (o1, -1.0)] {
-                b.flat(
-                    [
-                        round(r, a0, at),
-                        round(r, a1, at),
-                        round(r + WALL, a1, at),
-                        round(r + WALL, a0, at),
-                    ],
-                    Vec3::new(0.0, 0.0, facing),
-                    part::DARK,
-                );
-            }
-            z = o1;
-        }
-        wall(b, z, inner, part::DARK);
-    }
-    // The reveals along each band's sides.
-    for &(first, last) in &BANDS {
-        for (i, facing) in [(first, 1.0f32), (last, -1.0)] {
-            let a = division_angle(i);
-            let tangent = Vec3::new(-a.sin(), a.cos(), 0.0) * facing;
-            for (o0, o1) in openings() {
-                b.flat(
-                    [
-                        round(r, a, o0),
-                        round(r + WALL, a, o0),
-                        round(r + WALL, a, o1),
-                        round(r, a, o1),
-                    ],
-                    tangent,
-                    part::DARK,
-                );
-            }
-        }
-    }
-    // Light strips along the tunnel between the bands, and the guide along
-    // its floor.
-    for &i in &STRIPS {
-        let a = division_angle(i);
-        let half_width = 1.6 / r;
-        let (s0, s1) = (a - half_width, a + half_width);
-        let depth = 3.0;
-        b.quad(
-            [
-                round(r - depth, s0, -inner),
-                round(r - depth, s1, -inner),
-                round(r - depth, s1, inner),
-                round(r - depth, s0, inner),
-            ],
-            [inward(a); 4],
-            parts::LIGHT,
-        );
-        for (edge, facing) in [(s0, -1.0f32), (s1, 1.0)] {
-            let tangent = Vec3::new(-edge.sin(), edge.cos(), 0.0) * facing;
-            b.flat(
-                [
-                    round(r, edge, -inner),
-                    round(r - depth, edge, -inner),
-                    round(r - depth, edge, inner),
-                    round(r, edge, inner),
-                ],
-                tangent,
-                part::DARK,
-            );
-        }
-    }
+/// Where the rampart's towers stand: on it, between the spokes; and their
+/// height.
+pub fn tower(k: usize) -> (Vec3, f32) {
+    let a = TAU * k as f32 / SPOKES as f32;
+    (
+        round(DOCK as f32 - RAMPART_THICK * 0.5, a, -RAMPART),
+        if k % 2 == 0 { 420.0 } else { 260.0 },
+    )
 }
 
-/// The bay: a hall round the tunnel's mouth into it (`HALL`), its entrance
-/// wall fanned from the bore out to the hall's edges; floor, ceiling,
-/// walls; gantries across under the ceiling, light panels in it, the
-/// control rooms' lit windows along the walls.
-fn bay(b: &mut Builder) {
-    let [w, floor, ceiling, deep] = HALL;
-    let r = BORE as f32;
-    let v = Vec3::new;
-    // The entrance wall, from the bore's edge out to the hall's: the
-    // tunnel's divisions and the hall's corners, so its edges are exact.
-    let corners = [
-        v(w, floor, 0.0),
-        v(w, ceiling, 0.0),
-        v(-w, ceiling, 0.0),
-        v(-w, floor, 0.0),
-    ];
-    let mut angles: Vec<f32> = (0..DIVISIONS).map(division_angle).collect();
-    angles.extend(corners.iter().map(|c| c.y.atan2(c.x)));
-    let wrap = |a: f32| a.rem_euclid(TAU);
-    angles.sort_by(|a, b| wrap(*a).total_cmp(&wrap(*b)));
-    let hit = |a: f32| {
-        let d = glam::Vec2::new(a.cos(), a.sin());
-        let tx = if d.x.abs() > 1e-6 {
-            w / d.x.abs()
+fn dock(b: &mut Builder) {
+    let sides = 64;
+    let circle = |r: f32| move |_: f32| r;
+    let inward = |a: f32| -Vec3::new(a.cos(), a.sin(), 0.0);
+    let outward = |a: f32| Vec3::new(a.cos(), a.sin(), 0.0);
+    let space = |_: f32| -Vec3::Z;
+    let dock = DOCK as f32;
+    // The rampart: its outer face down to the plating, its top, its inner
+    // face down to the first terrace, windows in a band along it.
+    band(b, sides, &circle(dock), 0.0, &circle(dock), -RAMPART, &outward, part::HULL);
+    band(
+        b,
+        sides,
+        &circle(dock),
+        -RAMPART,
+        &circle(dock - RAMPART_THICK),
+        -RAMPART,
+        &space,
+        part::ACCENT,
+    );
+    let inner = dock - RAMPART_THICK;
+    let first = TERRACES[0].1;
+    band(b, sides, &circle(inner), -RAMPART, &circle(inner), -RAMPART * 0.35, &inward, part::HULL);
+    band(b, sides, &circle(inner), -RAMPART * 0.35, &circle(inner), first, &inward, part::WINDOWS);
+    // The terraces and the steps between them.
+    let mut outer = inner;
+    for (k, &(r, z)) in TERRACES.iter().enumerate() {
+        let last = k + 1 == TERRACES.len();
+        let next_r = if last { 0.0 } else { r };
+        let floor = if k % 2 == 0 { part::HULL } else { part::ACCENT };
+        if last {
+            // The collar: from the last step in to the doors' octagon.
+            let oct = |a: f32| octagon(THROAT as f32 * 1.02, a);
+            band(b, sides, &circle(outer), z, &oct, z, &space, part::DARK);
+            // A ring of light round the doors, and hazard stripes outside it.
+            let lit0 = |a: f32| octagon(THROAT as f32 * 1.12, a);
+            let lit1 = |a: f32| octagon(THROAT as f32 * 1.2, a);
+            let haz1 = |a: f32| octagon(THROAT as f32 * 1.45, a);
+            band(b, sides, &lit1, z - 1.0, &lit0, z - 1.0, &space, parts::LIGHT);
+            band(b, sides, &haz1, z - 1.0, &lit1, z - 1.0, &space, parts::HAZARD);
         } else {
-            f32::MAX
-        };
-        let ty = if d.y > 1e-6 {
-            ceiling / d.y
-        } else if d.y < -1e-6 {
-            floor / d.y
-        } else {
-            f32::MAX
-        };
-        let t = tx.min(ty);
-        v(d.x * t, d.y * t, 0.0)
-    };
-    for k in 0..angles.len() {
-        let (a0, a1) = (angles[k], angles[(k + 1) % angles.len()]);
-        b.flat(
-            [round(r, a0, 0.0), hit(a0), hit(a1), round(r, a1, 0.0)],
-            Vec3::Z,
-            part::HULL,
-        );
-    }
-    // Floor, ceiling, sides and the far wall, in tiles.
-    let tiles = 6;
-    for i in 0..tiles {
-        for j in 0..tiles {
-            let (u0, u1) = (i as f32 / tiles as f32, (i + 1) as f32 / tiles as f32);
-            let (s0, s1) = (j as f32 / tiles as f32, (j + 1) as f32 / tiles as f32);
-            let x = |u: f32| -w + 2.0 * w * u;
-            let y = |u: f32| floor + (ceiling - floor) * u;
-            let z = |u: f32| deep * u;
-            b.flat(
-                [
-                    v(x(u0), floor, z(s0)),
-                    v(x(u1), floor, z(s0)),
-                    v(x(u1), floor, z(s1)),
-                    v(x(u0), floor, z(s1)),
-                ],
-                Vec3::Y,
-                part::HULL,
-            );
-            b.flat(
-                [
-                    v(x(u0), ceiling, z(s0)),
-                    v(x(u0), ceiling, z(s1)),
-                    v(x(u1), ceiling, z(s1)),
-                    v(x(u1), ceiling, z(s0)),
-                ],
-                -Vec3::Y,
-                part::DARK,
-            );
-            for side in [-1.0f32, 1.0] {
-                b.flat(
-                    [
-                        v(side * w, y(u0), z(s0)),
-                        v(side * w, y(u1), z(s0)),
-                        v(side * w, y(u1), z(s1)),
-                        v(side * w, y(u0), z(s1)),
-                    ],
-                    Vec3::new(-side, 0.0, 0.0),
-                    part::HULL,
-                );
-            }
-            b.flat(
-                [
-                    v(x(u0), y(s0), deep),
-                    v(x(u1), y(s0), deep),
-                    v(x(u1), y(s1), deep),
-                    v(x(u0), y(s1), deep),
-                ],
-                -Vec3::Z,
-                part::HULL,
-            );
-        }
-    }
-    // Gantries across the hall, and light panels between them.
-    for zc in [120.0, 300.0, 480.0, 620.0] {
-        b.cuboid(
-            v(-w, ceiling - 40.0, zc - 6.0),
-            v(w, ceiling - 28.0, zc + 6.0),
-            part::ACCENT,
-        );
-    }
-    for i in 0..5 {
-        for j in 0..4 {
-            let x = -w + 70.0 + 140.0 * i as f32;
-            let z = 60.0 + 170.0 * j as f32;
-            b.cuboid(
-                v(x - 30.0, ceiling - 2.0, z - 8.0),
-                v(x + 30.0, ceiling, z + 8.0),
+            band(b, sides, &circle(outer), z, &circle(next_r), z, &space, floor);
+            // A strip of lights along the terrace's lip.
+            band(
+                b,
+                sides,
+                &circle(next_r + 14.0),
+                z - 0.5,
+                &circle(next_r + 6.0),
+                z - 0.5,
+                &space,
                 parts::LIGHT,
             );
         }
+        let (nr, nz) = if last {
+            break;
+        } else {
+            TERRACES[k + 1]
+        };
+        let _ = nr;
+        // The step down to the next terrace, facing the axis: windows in
+        // its upper part, plating below.
+        let mid = z + (nz - z) * 0.55;
+        band(b, sides, &circle(r), z, &circle(r), mid, &inward, part::WINDOWS);
+        band(b, sides, &circle(r), mid, &circle(r), nz, &inward, part::HULL);
+        outer = r;
     }
-    // The control rooms' windows, a band along each side wall.
-    for side in [-1.0f32, 1.0] {
-        let x = side * (w - 0.5);
+    // The spokes: beams from the rampart to the collar, their chase lights
+    // along the top.
+    for k in 0..SPOKES {
+        let (a, c) = spoke(k);
+        let up = -Vec3::Z;
+        b.beam(a, c, 70.0, 50.0, up, part::ACCENT, part::DARK);
+        let along = (c - a).normalize();
+        let across = along.cross(up).normalize();
+        let lift = across.cross(along).normalize() * 25.5;
+        let w = across * 9.0;
         b.flat(
-            [
-                v(x, 60.0, 150.0),
-                v(x, 90.0, 150.0),
-                v(x, 90.0, 560.0),
-                v(x, 60.0, 560.0),
-            ],
-            Vec3::new(-side, 0.0, 0.0),
-            part::WINDOWS,
+            [a + lift - w, a + lift + w, c + lift + w, c + lift - w],
+            lift,
+            parts::CHASE,
         );
     }
-    // Hazard stripes on the floor round the cradle's foot.
-    let cz = super::tour::starbase::CRADLE as f32;
-    for (x0, x1, z0, z1) in [
-        (-60.0, 60.0, cz - 64.0, cz - 58.0),
-        (-60.0, 60.0, cz + 58.0, cz + 64.0),
-        (-64.0, -58.0, cz - 64.0, cz + 64.0),
-        (58.0, 64.0, cz - 64.0, cz + 64.0),
-    ] {
-        b.flat(
+    // The towers on the rampart: control rooms lit, a mast on the tallest.
+    for k in 0..SPOKES {
+        let (at, h) = tower(k);
+        let a = TAU * k as f32 / SPOKES as f32;
+        let r = Vec3::new(a.cos(), a.sin(), 0.0);
+        let s = r.cross(Vec3::Z);
+        let foot = |w: f32, d: f32, z: f32| {
             [
-                v(x0, floor + 0.3, z0),
-                v(x1, floor + 0.3, z0),
-                v(x1, floor + 0.3, z1),
-                v(x0, floor + 0.3, z1),
-            ],
-            Vec3::Y,
-            parts::HAZARD,
-        );
+                at + s * -w + r * -d + Vec3::Z * z,
+                at + s * w + r * -d + Vec3::Z * z,
+                at + s * w + r * d + Vec3::Z * z,
+                at + s * -w + r * d + Vec3::Z * z,
+            ]
+        };
+        let base = foot(90.0, 70.0, 0.0);
+        let top = foot(90.0, 70.0, -h);
+        b.block([base[0], base[1], base[2], base[3], top[0], top[1], top[2], top[3]], part::WINDOWS, part::DARK, false);
+        let cab = foot(60.0, 50.0, -h);
+        let cap = foot(60.0, 50.0, -h - 60.0);
+        b.block([cab[0], cab[1], cab[2], cab[3], cap[0], cap[1], cap[2], cap[3]], part::HULL, part::ACCENT, false);
+        if k % 2 == 0 {
+            b.beam(at - Vec3::Z * (h + 60.0), at - Vec3::Z * (h + 260.0), 6.0, 6.0, r, part::DARK, part::DARK);
+        }
     }
 }
 
-/// The cradle the ship rests in: a column from the floor, a platform with
-/// hazard-striped edges.
-fn cradle(b: &mut Builder) {
-    let v = Vec3::new;
-    let floor = HALL[1];
-    b.cuboid(v(-12.0, floor, -12.0), v(12.0, -40.0, 12.0), part::ACCENT);
-    b.cuboid(v(-35.0, -40.0, -45.0), v(35.0, -34.0, 45.0), part::HULL);
-    for (x0, x1, z0, z1) in [(-35.0, 35.0, -45.0, -42.0), (-35.0, 35.0, 42.0, 45.0)] {
-        b.cuboid(v(x0, -34.0, z0), v(x1, -33.5, z1), parts::HAZARD);
-    }
-}
-
-/// A clamp, hinged at its foot: an upright, and a jaw reaching in along
-/// +x over the hull.
-fn clamp(b: &mut Builder) {
-    let v = Vec3::new;
-    b.cuboid(v(-2.0, 0.0, -3.0), v(2.0, 22.0, 3.0), part::ACCENT);
-    b.cuboid(v(-2.0, 18.0, -3.0), v(10.0, 22.0, 3.0), part::ACCENT);
-    b.cuboid(v(-2.2, 8.0, -3.2), v(2.2, 11.0, 3.2), parts::HAZARD);
-}
-
-/// The ship's own bow as seen from its cockpit, the camera at the origin
-/// looking along +z: a deck tapering ahead below the eye, sloping sides, a
-/// stripe down its spine and running lights at its shoulders.
-fn bow(b: &mut Builder) {
-    let v = Vec3::new;
-    let (near, far) = (2.0, 30.0);
-    let (wide, narrow) = (9.0, 1.5);
-    let (top, bottom) = (-4.0, -11.0);
-    let deck = [
-        v(-wide, top, near),
-        v(wide, top, near),
-        v(narrow, top, far),
-        v(-narrow, top, far),
-    ];
-    b.flat(deck, Vec3::Y, part::HULL);
+/// An outer door's leaf: the right half of the doors, a slab across the
+/// octagon from the middle out, behind the collar; the other is this
+/// turned about the axis. Hazard stripes along the edge where they meet.
+fn outer_leaf(b: &mut Builder) {
+    let r = THROAT as f32 * 1.12;
+    let z = DOOR as f32;
+    b.cuboid(Vec3::new(0.0, -r, z + 2.0), Vec3::new(r, r, z + 36.0), part::ACCENT);
     b.flat(
         [
-            v(-0.6, top + 0.05, near),
-            v(0.6, top + 0.05, near),
-            v(0.3, top + 0.05, far),
-            v(-0.3, top + 0.05, far),
+            Vec3::new(0.0, -r, z + 1.5),
+            Vec3::new(14.0, -r, z + 1.5),
+            Vec3::new(14.0, r, z + 1.5),
+            Vec3::new(0.0, r, z + 1.5),
         ],
-        Vec3::Y,
-        part::ACCENT,
+        -Vec3::Z,
+        parts::HAZARD,
     );
-    for side in [-1.0f32, 1.0] {
-        let n = v(side * 0.8, 0.3, 0.1).normalize();
+    // Its plates: a raised panel in its middle.
+    b.cuboid(
+        Vec3::new(40.0, -r * 0.7, z - 2.0),
+        Vec3::new(r * 0.85, r * 0.7, z + 3.0),
+        part::HULL,
+    );
+}
+
+/// An inner door's leaf: the upper half, across the airlock, the edge
+/// where they meet in stripes.
+fn inner_leaf(b: &mut Builder) {
+    let r = THROAT as f32;
+    let z = LOCK as f32;
+    b.cuboid(Vec3::new(-r, 0.0, z - 36.0), Vec3::new(r, r, z), part::ACCENT);
+    b.flat(
+        [
+            Vec3::new(-r, 0.0, z - 36.5),
+            Vec3::new(r, 0.0, z - 36.5),
+            Vec3::new(r, 12.0, z - 36.5),
+            Vec3::new(-r, 12.0, z - 36.5),
+        ],
+        -Vec3::Z,
+        parts::HAZARD,
+    );
+    for k in 0..3 {
+        let y = 50.0 + 55.0 * k as f32;
         b.flat(
             [
-                v(side * wide, top, near),
-                v(side * narrow, top, far),
-                v(side * narrow * 0.5, bottom, far),
-                v(side * wide * 0.8, bottom, near),
+                Vec3::new(-r * 0.8, y, z - 36.6),
+                Vec3::new(r * 0.8, y, z - 36.6),
+                Vec3::new(r * 0.8, y + 4.0, z - 36.6),
+                Vec3::new(-r * 0.8, y + 4.0, z - 36.6),
             ],
-            n,
-            part::HULL,
-        );
-        b.cuboid(
-            v(side * wide - 0.4, top, near + 1.0),
-            v(side * wide + 0.4, top + 0.6, near + 2.0),
+            -Vec3::Z,
             parts::LIGHT,
         );
     }
+}
+
+/// The airlock: an octagonal hall from the outer doors to the habitat's
+/// end wall, ring frames across it with lights round their inner faces,
+/// a guide strip along its floor, the frame of the inner doors.
+fn airlock(b: &mut Builder) {
+    let (z0, z1) = (DOOR as f32, HAB_START as f32);
+    let wall = |a: f32| octagon(THROAT as f32, a);
+    let inward = |a: f32| -Vec3::new(a.cos(), a.sin(), 0.0);
+    let sides = 8;
+    // The octagon with its corners on the divisions: a turn of half a side.
+    let oct = |apothem: f32| move |a: f32| octagon(apothem, a);
+    let _ = wall;
+    let frames = 8;
+    let span = (LOCK as f32 - 40.0 - z0) / frames as f32;
+    for k in 0..frames {
+        let za = z0 + span * k as f32;
+        let zb = za + span;
+        let zf = zb - 8.0;
+        // The wall between the frames.
+        band_oct(b, sides, THROAT as f32, za, zf, part::HULL);
+        // The frame: standing in from the wall, its faces toward the doors
+        // either way, lit round its inner face.
+        let inner = THROAT as f32 - 12.0;
+        band(b, 32, &oct(THROAT as f32), zf, &oct(inner), zf, &|_| -Vec3::Z, part::ACCENT);
+        band(b, 32, &oct(inner), zb, &oct(THROAT as f32), zb, &|_| Vec3::Z, part::ACCENT);
+        band(b, 32, &oct(inner), zf, &oct(inner), zb, &inward, part::ACCENT);
+        band(b, 32, &oct(inner - 0.5), zf + 4.0, &oct(inner - 0.5), zb - 4.0, &inward, parts::LIGHT);
+    }
+    // The inner doors' frame, and the neck past them to the end wall.
+    let zl = LOCK as f32 - 40.0;
+    band_oct(b, sides, THROAT as f32, zl, z1, part::HULL);
+    let portal = THROAT as f32 * 0.8;
+    band(b, 32, &oct(THROAT as f32), zl - 1.0, &oct(portal), zl - 1.0, &|_| -Vec3::Z, part::DARK);
+    band(b, 32, &oct(portal + 6.0), zl - 1.5, &oct(portal), zl - 1.5, &|_| -Vec3::Z, parts::LIGHT);
+    band(b, 32, &oct(portal), zl - 1.0, &oct(portal), zl + 2.0, &inward, part::ACCENT);
+    band(b, 32, &oct(portal), zl + 2.0, &oct(THROAT as f32), zl + 2.0, &|_| Vec3::Z, part::DARK);
+    // The guide strip along the floor.
+    let y = -THROAT as f32 + 0.5;
     b.flat(
         [
-            v(-narrow, top, far),
-            v(narrow, top, far),
-            v(narrow * 0.5, bottom, far),
-            v(-narrow * 0.5, bottom, far),
+            Vec3::new(-6.0, y, z0),
+            Vec3::new(6.0, y, z0),
+            Vec3::new(6.0, y, z1),
+            Vec3::new(-6.0, y, z1),
         ],
-        Vec3::Z,
-        part::ACCENT,
+        Vec3::Y,
+        parts::LIGHT,
     );
 }
 
-/// An arm's link: a metre long along +z, scaled to its length, with a
-/// knuckle at its root.
-fn link(b: &mut Builder) {
-    let v = Vec3::new;
-    b.cuboid(v(-0.022, -0.022, 0.0), v(0.022, 0.022, 1.0), part::HULL);
-    b.cuboid(v(-0.04, -0.04, -0.03), v(0.04, 0.04, 0.04), part::ACCENT);
+/// The octagon's wall from `z0` to `z1`, seen from inside, a quad a side.
+fn band_oct(b: &mut Builder, sides: usize, apothem: f32, z0: f32, z1: f32, part: u8) {
+    let corner = apothem / (PI / sides as f32).cos();
+    for k in 0..sides {
+        let a0 = TAU * (k as f32 - 0.5) / sides as f32;
+        let a1 = TAU * (k as f32 + 0.5) / sides as f32;
+        let mid = (a0 + a1) * 0.5;
+        b.flat(
+            [
+                round(corner, a0, z0),
+                round(corner, a1, z0),
+                round(corner, a1, z1),
+                round(corner, a0, z1),
+            ],
+            -Vec3::new(mid.cos(), mid.sin(), 0.0),
+            part,
+        );
+    }
 }
+
+/// One of the habitat's end walls, seen from inside it: the near one
+/// round the airlock's mouth, or the far one round the bay's. Rings of
+/// terraces stepping out from the wall toward the middle, windows in their
+/// faces, lights along their lips, ribs out to the city's edge.
+fn end_wall(b: &mut Builder, far: bool) {
+    let sides = 96;
+    let (z, sense) = if far {
+        (hab_end() as f32, -1.0)
+    } else {
+        (HAB_START as f32, 1.0)
+    };
+    let toward = Vec3::Z * sense;
+    let hole: Box<dyn Fn(f32) -> f32> = if far {
+        Box::new(|_| BAY_RADIUS as f32)
+    } else {
+        Box::new(|a| octagon(THROAT as f32, a))
+    };
+    let rings: [(f32, f32); 5] = [
+        (if far { BAY_RADIUS as f32 + 80.0 } else { THROAT as f32 + 90.0 }, 60.0),
+        (620.0, 40.0),
+        (900.0, 22.0),
+        (1180.0, 8.0),
+        (HAB_RADIUS as f32, 0.0),
+    ];
+    let circle = |r: f32| move |_: f32| r;
+    let outward = |a: f32| Vec3::new(a.cos(), a.sin(), 0.0);
+    // The lip round the hole, lit.
+    let (r0, h0) = rings[0];
+    band(b, sides, &hole, z + sense * h0, &circle(r0), z + sense * h0, &|_| toward, part::DARK);
+    band(
+        b,
+        sides,
+        &|a| hole(a) + 6.0,
+        z + sense * (h0 + 0.5),
+        &|a| hole(a) + 18.0,
+        z + sense * (h0 + 0.5),
+        &|_| toward,
+        parts::LIGHT,
+    );
+    // The hole's throat back to the wall.
+    band(b, sides, &hole, z, &hole, z + sense * h0, &|a| -outward(a), part::ACCENT);
+    for k in 0..rings.len() - 1 {
+        let (r, h) = rings[k];
+        let (rn, hn) = rings[k + 1];
+        // The step's face, out toward the city, and the terrace beyond it.
+        band(b, sides, &circle(r), z + sense * h, &circle(r), z + sense * hn, &outward, part::WINDOWS);
+        let floor = if k % 2 == 0 { part::HULL } else { part::ACCENT };
+        band(b, sides, &circle(r), z + sense * hn, &circle(rn), z + sense * hn, &|_| toward, floor);
+        band(
+            b,
+            sides,
+            &circle(r + 4.0),
+            z + sense * (hn + 0.5),
+            &circle(r + 12.0),
+            z + sense * (hn + 0.5),
+            &|_| toward,
+            parts::LIGHT,
+        );
+    }
+    // Ribs from the terraces out to the city, one a band of city.
+    for k in 0..12 {
+        let a = TAU * k as f32 / 12.0 + PI / 12.0;
+        let r = Vec3::new(a.cos(), a.sin(), 0.0);
+        let from = r * rings[1].0 + Vec3::Z * (z + sense * rings[1].1);
+        let to = r * (HAB_RADIUS as f32 - 5.0) + Vec3::Z * z;
+        b.beam(from, to, 30.0, 40.0, toward, part::ACCENT, part::HULL);
+    }
+}
+
+/// The bay in the far wall: a hall round the axis, ribs across it, light
+/// panels along its ceiling, the control room's windows in its end wall
+/// over the bay's number in stripes, berths along its sides; and the
+/// gantry the service arms hang from.
+fn bay(b: &mut Builder) {
+    let (z0, z1) = (hab_end() as f32, hab_end() as f32 + BAY_LENGTH as f32);
+    let r = BAY_RADIUS as f32;
+    let sides = 48;
+    let circle = |r: f32| move |_: f32| r;
+    let inward = |a: f32| -Vec3::new(a.cos(), a.sin(), 0.0);
+    let ribs = 8;
+    let span = (z1 - z0) / ribs as f32;
+    for k in 0..ribs {
+        let za = z0 + span * k as f32;
+        let zf = za + span - 10.0;
+        band(b, sides, &circle(r), za, &circle(r), zf, &inward, part::HULL);
+        let inner = r - 16.0;
+        band(b, sides, &circle(r), zf, &circle(inner), zf, &|_| -Vec3::Z, part::DARK);
+        band(b, sides, &circle(inner), zf, &circle(inner), za + span, &inward, part::ACCENT);
+        band(b, sides, &circle(inner), za + span, &circle(r), za + span, &|_| Vec3::Z, part::DARK);
+    }
+    // Light panels along the ceiling, and either side of it.
+    for a in [PI / 2.0, PI / 2.0 - 0.55, PI / 2.0 + 0.55] {
+        let half = 0.05;
+        let rr = r - 1.0;
+        b.flat(
+            [
+                round(rr, a - half, z0 + 10.0),
+                round(rr, a + half, z0 + 10.0),
+                round(rr, a + half, z1 - 10.0),
+                round(rr, a - half, z1 - 10.0),
+            ],
+            -Vec3::new(a.cos(), a.sin(), 0.0),
+            parts::LIGHT,
+        );
+    }
+    // The end wall, the control room's windows across it, its number.
+    band(b, sides, &circle(r), z1, &circle(0.0), z1, &|_| -Vec3::Z, part::HULL);
+    let w = 200.0;
+    b.flat(
+        [
+            Vec3::new(-w, 120.0, z1 - 1.0),
+            Vec3::new(w, 120.0, z1 - 1.0),
+            Vec3::new(w, 170.0, z1 - 1.0),
+            Vec3::new(-w, 170.0, z1 - 1.0),
+        ],
+        -Vec3::Z,
+        part::WINDOWS,
+    );
+    // Pillars of light either side of the bay's door, and its door: a
+    // great plate in hazard-striped frame.
+    for x in [-150.0f32, -95.0, 95.0, 150.0] {
+        b.flat(
+            [
+                Vec3::new(x - 4.0, -200.0, z1 - 1.0),
+                Vec3::new(x + 4.0, -200.0, z1 - 1.0),
+                Vec3::new(x + 4.0, 100.0, z1 - 1.0),
+                Vec3::new(x - 4.0, 100.0, z1 - 1.0),
+            ],
+            -Vec3::Z,
+            parts::LIGHT,
+        );
+    }
+    b.cuboid(Vec3::new(-80.0, -150.0, z1 - 12.0), Vec3::new(80.0, 70.0, z1 - 1.0), part::ACCENT);
+    b.flat(
+        [
+            Vec3::new(-80.0, -150.0, z1 - 12.5),
+            Vec3::new(80.0, -150.0, z1 - 12.5),
+            Vec3::new(80.0, -140.0, z1 - 12.5),
+            Vec3::new(-80.0, -140.0, z1 - 12.5),
+        ],
+        -Vec3::Z,
+        parts::HAZARD,
+    );
+    // The berths: platforms down the sides, a ship on each.
+    for (x, z) in BERTHS {
+        let y = -190.0;
+        b.cuboid(
+            Vec3::new(x - 55.0, y - 18.0, z - 75.0),
+            Vec3::new(x + 55.0, y, z + 75.0),
+            part::ACCENT,
+        );
+        for sz in [-1.0, 1.0] {
+            b.flat(
+                [
+                    Vec3::new(x - 55.0, y + 0.5, z + sz * 70.0),
+                    Vec3::new(x + 55.0, y + 0.5, z + sz * 70.0),
+                    Vec3::new(x + 55.0, y + 0.5, z + sz * 74.0),
+                    Vec3::new(x - 55.0, y + 0.5, z + sz * 74.0),
+                ],
+                Vec3::Y,
+                parts::LIGHT,
+            );
+        }
+        // Its pillar to the bay's floor.
+        b.cuboid(
+            Vec3::new(x - 12.0, -(r * r - x * x).max(0.0).sqrt() - 5.0, z - 12.0),
+            Vec3::new(x + 12.0, y - 18.0, z + 12.0),
+            part::DARK,
+        );
+    }
+    // The gantry over the cradle, across the bay.
+    let (y, z) = GANTRY;
+    let reach = (r * r - y * y).sqrt();
+    b.beam(
+        Vec3::new(-reach, y, z),
+        Vec3::new(reach, y, z),
+        14.0,
+        10.0,
+        -Vec3::Y,
+        part::ACCENT,
+        parts::HAZARD,
+    );
+}
+
+/// The bay's berths: across and along, metres (the ship in each is
+/// `interior.rs`'s).
+pub const BERTHS: [(f32, f32); 4] = [
+    (-170.0, END + 150.0),
+    (170.0, END + 190.0),
+    (-170.0, END + 370.0),
+    (170.0, END + 400.0),
+];
+/// The gantry: how high and how deep it crosses the bay.
+pub const GANTRY: (f32, f32) = (36.0, END + 250.0 + 85.0);
+const END: f32 = layout::BASE_HAB_END as f32;
 
 /// A tool head, along +z from its root: a welder (0) with its glowing
 /// tip, a fuel coupler (1) in hazard stripes, a scanner (2) with its bar.
 fn head(b: &mut Builder, tool: u32) {
-    let v = Vec3::new;
-    b.cuboid(v(-1.5, -1.5, 0.0), v(1.5, 1.5, 4.0), part::ACCENT);
+    b.tube(Vec3::ZERO, Vec3::Z * 3.5, 1.6, 14, part::ACCENT, true);
     match tool {
         0 => {
-            b.cuboid(v(-0.4, -0.4, 4.0), v(0.4, 0.4, 6.0), part::DARK);
-            b.cuboid(v(-0.25, -0.25, 6.0), v(0.25, 0.25, 6.6), parts::LIGHT);
+            b.tube(Vec3::Z * 3.5, Vec3::Z * 6.0, 0.9, 10, part::DARK, true);
+            b.tube(Vec3::Z * 6.0, Vec3::Z * TOOL, 0.35, 8, parts::LIGHT, true);
         }
         1 => {
-            b.cuboid(v(-1.0, -1.0, 4.0), v(1.0, 1.0, 7.0), parts::HAZARD);
+            b.tube(Vec3::Z * 3.5, Vec3::Z * TOOL, 1.4, 14, parts::HAZARD, true);
         }
         _ => {
-            b.cuboid(v(-5.0, -0.4, 4.0), v(5.0, 0.4, 5.0), parts::LIGHT);
+            b.tube(
+                Vec3::new(-5.0, 0.0, 5.0),
+                Vec3::new(5.0, 0.0, 5.0),
+                0.8,
+                10,
+                parts::LIGHT,
+                true,
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The city.
+// ---------------------------------------------------------------------------
+
+/// A hash of a few numbers, 0..1.
+fn hash(a: u32, b: u32, c: u32) -> f32 {
+    let mut h = a
+        .wrapping_mul(0x9e37_79b9)
+        .wrapping_add(b.wrapping_mul(0x85eb_ca6b))
+        .wrapping_add(c.wrapping_mul(0xc2b2_ae35))
+        ^ 0x27d4_eb2f;
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^= h >> 12;
+    h = h.wrapping_mul(0x297a_2d39);
+    h ^= h >> 15;
+    (h & 0xff_ffff) as f32 / 16_777_215.0
+}
+
+/// A point of the city: `s` metres round the wall from the band's middle
+/// (which faces +x), `z` along, `h` up off the ground toward the axis.
+fn city_at(s: f32, z: f32, h: f32) -> Vec3 {
+    let a = s / HAB_RADIUS as f32;
+    round(HAB_RADIUS as f32 - h, a, z)
+}
+
+/// A building's storey, from `h0` to `h1` up, over the footprint centred
+/// at (`s`, `z`), `w` round and `d` along: a box with its walls standing
+/// straight up from the curved ground.
+fn storey(b: &mut Builder, s: f32, z: f32, w: f32, d: f32, h0: f32, h1: f32, wall: u8, roof: u8) {
+    let corners = [(-w, -d), (w, -d), (w, d), (-w, d)].map(|(x, y)| (s + x * 0.5, z + y * 0.5));
+    let c = [
+        city_at(corners[0].0, corners[0].1, h0),
+        city_at(corners[1].0, corners[1].1, h0),
+        city_at(corners[2].0, corners[2].1, h0),
+        city_at(corners[3].0, corners[3].1, h0),
+        city_at(corners[0].0, corners[0].1, h1),
+        city_at(corners[1].0, corners[1].1, h1),
+        city_at(corners[2].0, corners[2].1, h1),
+        city_at(corners[3].0, corners[3].1, h1),
+    ];
+    b.block(c, wall, roof, false);
+}
+
+/// A band of city, variant `variant` (each lays its blocks out its own
+/// way and has its tallest towers somewhere else along it), at level of
+/// detail `lod` (1: a box a building, no storeys stepping in, nothing on
+/// the roofs, low buildings left out). The band faces +x, runs `CITY_LENGTH`
+/// from z 0, and ends either side in half a light trough.
+fn city(b: &mut Builder, variant: u32, lod: u32) {
+    let r = HAB_RADIUS as f32;
+    let edge = r * PI / 3.0;
+    let city_edge = edge - TROUGH;
+    let length = CITY_LENGTH;
+    // The ground: the curved wall, a column every 2 degrees.
+    let columns = 58;
+    let rows = 6;
+    b.style = 0;
+    for i in 0..columns {
+        let s0 = -city_edge + 2.0 * city_edge * i as f32 / columns as f32;
+        let s1 = -city_edge + 2.0 * city_edge * (i + 1) as f32 / columns as f32;
+        for j in 0..rows {
+            let z0 = length * j as f32 / rows as f32;
+            let z1 = length * (j + 1) as f32 / rows as f32;
+            let q = [city_at(s0, z0, 0.0), city_at(s1, z0, 0.0), city_at(s1, z1, 0.0), city_at(s0, z1, 0.0)];
+            let n = q.map(|p| -Vec3::new(p.x, p.y, 0.0).normalize());
+            b.quad(q, n, parts::GROUND);
+        }
+    }
+    // Half a trough either side: its wall down, its floor of light.
+    b.style = 255;
+    for sense in [-1.0f32, 1.0] {
+        let s_lip = sense * city_edge;
+        let s_end = sense * edge;
+        let wall = [
+            city_at(s_lip, 0.0, 0.0),
+            city_at(s_lip, length, 0.0),
+            city_at(s_lip, length, -TROUGH_DEPTH),
+            city_at(s_lip, 0.0, -TROUGH_DEPTH),
+        ];
+        let toward = city_at(s_end, length * 0.5, -TROUGH_DEPTH * 0.5) - city_at(s_lip, length * 0.5, -TROUGH_DEPTH * 0.5);
+        b.flat(wall, toward, part::DARK);
+        let steps = 3;
+        for k in 0..steps {
+            let a = s_lip + (s_end - s_lip) * k as f32 / steps as f32;
+            let c = s_lip + (s_end - s_lip) * (k + 1) as f32 / steps as f32;
+            let q = [
+                city_at(a, 0.0, -TROUGH_DEPTH),
+                city_at(c, 0.0, -TROUGH_DEPTH),
+                city_at(c, length, -TROUGH_DEPTH),
+                city_at(a, length, -TROUGH_DEPTH),
+            ];
+            let n = q.map(|p| -Vec3::new(p.x, p.y, 0.0).normalize());
+            b.quad(q, n, parts::SUN);
+        }
+    }
+    // The blocks.
+    let across = ((2.0 * city_edge - 60.0) / BLOCK_ROUND).floor() as i32;
+    let along = (length / BLOCK_ALONG).round() as i32;
+    let first = -(across as f32) * BLOCK_ROUND * 0.5;
+    // Where along this variant its tallest towers stand.
+    let downtown = length * (0.2 + 0.6 * hash(variant, 7, 1));
+    for i in 0..across {
+        for j in 0..along {
+            let s = first + (i as f32 + 0.5) * BLOCK_ROUND;
+            let z = (j as f32 + 0.5) * BLOCK_ALONG;
+            let seed = (variant * 1000 + i as u32) * 100 + j as u32;
+            let w = BLOCK_ROUND - STREET_ROUND;
+            let d = BLOCK_ALONG - STREET_ALONG;
+            // How built up: highest toward the band's middle and its
+            // downtown, with a district's own grain.
+            let middle = (-(s / 950.0).powi(2)).exp();
+            let core = (-((z - downtown) / 260.0).powi(2)).exp();
+            let grain = hash(seed, 3, variant);
+            let centre = middle * (0.35 + 0.65 * core);
+            let height = 60.0 + 250.0 * (0.25 + 0.75 * centre) * (0.35 + 0.65 * grain);
+            // Towers more often the nearer the middle and downtown.
+            let tall = hash(seed, 19, variant) < 0.12 + 0.55 * centre;
+            let kind = hash(seed, 11, variant);
+            if kind < 0.06 {
+                // A park, or a square: the ground marked, nothing built.
+                if lod == 0 {
+                    b.style = if kind < 0.04 { 201 } else { 202 };
+                    let q = [
+                        city_at(s - w * 0.5, z - d * 0.5, 0.3),
+                        city_at(s + w * 0.5, z - d * 0.5, 0.3),
+                        city_at(s + w * 0.5, z + d * 0.5, 0.3),
+                        city_at(s - w * 0.5, z + d * 0.5, 0.3),
+                    ];
+                    let n = q.map(|p| -Vec3::new(p.x, p.y, 0.0).normalize());
+                    b.quad(q, n, parts::GROUND);
+                }
+                continue;
+            }
+            if !tall {
+                // Low blocks round a court.
+                if lod == 1 {
+                    b.style = (hash(seed, 5, 1) * 200.0) as u8;
+                    storey(b, s, z, w, d, -3.0, 10.0 + 22.0 * hash(seed, 13, 2).powi(2), parts::FACADE, parts::ROOF);
+                    continue;
+                }
+                let h = 12.0 + 30.0 * hash(seed, 13, 2).powi(2);
+                let t = 22.0;
+                for (k, (cs, cz, cw, cd)) in [
+                    (s, z - (d - t) * 0.5, w, t),
+                    (s, z + (d - t) * 0.5, w, t),
+                    (s - (w - t) * 0.5, z, t, d - 2.0 * t),
+                    (s + (w - t) * 0.5, z, t, d - 2.0 * t),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    b.style = (hash(seed, 17 + k as u32, 3) * 200.0) as u8;
+                    let hk = h * (0.75 + 0.5 * hash(seed, 23 + k as u32, 4));
+                    storey(b, cs, cz, cw, cd, -3.0, hk, parts::FACADE, parts::ROOF);
+                }
+                continue;
+            }
+            // Towers: one to four lots.
+            let lots: Vec<(f32, f32, f32, f32)> = if kind < 0.55 {
+                let (hw, hd) = (w * 0.5, d * 0.5);
+                vec![
+                    (s - hw * 0.5, z - hd * 0.5, hw, hd),
+                    (s + hw * 0.5, z - hd * 0.5, hw, hd),
+                    (s - hw * 0.5, z + hd * 0.5, hw, hd),
+                    (s + hw * 0.5, z + hd * 0.5, hw, hd),
+                ]
+            } else if kind < 0.8 {
+                let hd = d * 0.5;
+                vec![(s, z - hd * 0.5, w, hd), (s, z + hd * 0.5, w, hd)]
+            } else {
+                vec![(s, z, w, d)]
+            };
+            for (k, (ls, lz, lw, ld)) in lots.into_iter().enumerate() {
+                let lot = seed * 7 + k as u32;
+                b.style = (hash(lot, 29, 5) * 200.0) as u8;
+                let h = height * (0.55 + 0.6 * hash(lot, 31, 6));
+                let inset = 0.82 + 0.1 * hash(lot, 37, 7);
+                let (fw, fd) = (lw * inset - 4.0, ld * inset - 4.0);
+                if lod == 1 {
+                    storey(b, ls, lz, fw, fd, -3.0, h, parts::FACADE, parts::ROOF);
+                    continue;
+                }
+                // A podium, then the tower in up to three stages, each
+                // stepped in.
+                let podium = 8.0 + 8.0 * hash(lot, 41, 8);
+                let stages = if h > 120.0 { 3 } else if h > 60.0 { 2 } else { 1 };
+                storey(b, ls, lz, lw - 4.0, ld - 4.0, -3.0, podium, parts::FACADE, parts::ROOF);
+                let mut bottom = podium;
+                let (mut sw, mut sd) = (fw * 0.85, fd * 0.85);
+                for stage in 0..stages {
+                    let top = if stage + 1 == stages {
+                        h
+                    } else {
+                        bottom + (h - bottom) * (0.5 + 0.2 * hash(lot, 43 + stage, 9))
+                    };
+                    storey(b, ls, lz, sw, sd, bottom, top, parts::FACADE, parts::ROOF);
+                    bottom = top;
+                    let step = 0.72 + 0.12 * hash(lot, 47 + stage, 10);
+                    sw *= step;
+                    sd *= step;
+                }
+                // On the roof: plant, and on the tall ones a mast with its
+                // light.
+                let plant = 4.0 + 4.0 * hash(lot, 53, 11);
+                b.style = 255;
+                storey(b, ls, lz, sw * 0.6, sd * 0.5, bottom, bottom + plant, part::DARK, part::DARK);
+                if h > 110.0 {
+                    let mast = 12.0 + 25.0 * hash(lot, 59, 12);
+                    storey(b, ls, lz, 1.4, 1.4, bottom + plant, bottom + plant + mast, part::DARK, part::DARK);
+                    storey(b, ls, lz, 2.4, 2.4, bottom + plant + mast, bottom + plant + mast + 2.4, parts::BEACON, parts::BEACON);
+                }
+            }
         }
     }
 }
@@ -673,28 +1041,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_interior_is_light_on_triangles() {
+    fn every_piece_is_sound_and_light_on_triangles() {
         for p in 0..piece::COUNT {
             let m = mesh(p);
             let triangles = m.indices.len() / 3;
             assert!(triangles > 0, "piece {p}");
-            assert!(triangles < 8000, "piece {p}: {triangles} triangles");
+            let limit = if p >= piece::CITY { 16_000 } else { 9000 };
+            assert!(triangles < limit, "piece {p}: {triangles} triangles");
             assert!(m.indices.iter().all(|&i| (i as usize) < m.vertices.len()));
         }
-        // The windows: three bands, and four bays between the ribs.
-        let o = openings();
-        assert!(o[0].0 > -(SEGMENT as f32) / 2.0 + RIB);
-        assert!(o[BAYS - 1].1 < SEGMENT as f32 / 2.0 - RIB);
+        // The far level of detail is far lighter.
+        for v in 0..CITY_VARIANTS {
+            let near = mesh(piece::CITY + 2 * v).indices.len();
+            let far = mesh(piece::CITY + 2 * v + 1).indices.len();
+            assert!(far * 2 < near, "variant {v}: {far} against {near}");
+        }
     }
 
     #[test]
-    fn the_tunnel_wall_faces_its_axis() {
-        let m = mesh(piece::SEGMENT);
-        for t in m.indices.chunks(3) {
-            let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(m.vertices[t[k] as usize].position));
-            let n = Vec3::from(m.vertices[t[0] as usize].normal);
-            // Wound counter-clockwise seen from the side it faces.
-            assert!((b - a).cross(c - a).dot(n) >= -1e-3, "{a} {b} {c} {n}");
+    fn every_face_is_wound_toward_its_normal() {
+        for p in 0..piece::COUNT {
+            let m = mesh(p);
+            for t in m.indices.chunks(3) {
+                let [a, b, c] =
+                    [0, 1, 2].map(|k| Vec3::from(m.vertices[t[k] as usize].position));
+                let n = Vec3::from(m.vertices[t[0] as usize].normal);
+                let face = (b - a).cross(c - a);
+                if face.length() < 1e-4 {
+                    continue;
+                }
+                assert!(face.dot(n) >= -1e-3 * face.length(), "piece {p}: {a} {b} {c} {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_city_stays_inside_the_habitat() {
+        for p in piece::CITY..piece::COUNT {
+            for v in mesh(p).vertices {
+                let q = Vec3::from(v.position);
+                let r = q.x.hypot(q.y);
+                assert!(r <= HAB_RADIUS as f32 + TROUGH_DEPTH + 1.0, "{q}");
+                // Nothing reaches up near the way through the middle.
+                assert!(r > HAB_RADIUS as f32 - 480.0, "{q}");
+                assert!((-1.0..=CITY_LENGTH + 1.0).contains(&q.z), "{q}");
+            }
         }
     }
 }

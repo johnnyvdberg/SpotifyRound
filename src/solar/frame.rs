@@ -343,7 +343,11 @@ impl Solar {
         let covered = event.is_some_and(|e| e.replaces_sky())
             && params.ev[EV_STATE][1] >= 1.0
             && params.warp[2] >= 1.0;
-        let background = if inside {
+        // From the airlock, the sky shows through the doors.
+        let sky = base
+            .as_ref()
+            .is_some_and(|b| b.ship[2] < super::tour::starbase::LOCK);
+        let background = if inside && !sky {
             None
         } else if baked && params.spool[1] > 0.001 && params.warp[0] < 1.0 {
             // The drive starting up, and on into the jump's first seconds
@@ -602,12 +606,12 @@ impl Solar {
                     ops: wgpu::Operations {
                         // Inside a starbase, a flat placeholder for its
                         // tunnel and bay: a dim steel blue.
-                        load: wgpu::LoadOp::Clear(if inside {
-                            // The interior's fog (`base_fog`), linear.
+                        load: wgpu::LoadOp::Clear(if inside && !sky {
+                            // The habitat's haze (`BASE_HAZE`), linear.
                             wgpu::Color {
-                                r: 0.012,
-                                g: 0.014,
-                                b: 0.024,
+                                r: 0.05,
+                                g: 0.055,
+                                b: 0.075,
                                 a: 1.0,
                             }
                         } else {
@@ -877,13 +881,10 @@ impl Solar {
                     pass.set_scissor_rect(0, 0, SIZE, SIZE);
                 }
             }
-            // A starbase: inside, its meshes (nearest first), the tunnel's
-            // panes with the city behind them, then its lights and sparks;
-            // from outside, its lights alone, in front of the base itself.
-            if let Some(b) = base.as_ref() {
-                if b.inside
-                    && let Some(meshes) = self.models.as_ref().filter(|_| !model_draws.is_empty())
-                {
+            // A starbase: its meshes (nearest first), then its lights,
+            // traffic and sparks; from outside, in front of the base's body.
+            if base.is_some() {
+                if let Some(meshes) = self.models.as_ref().filter(|_| !model_draws.is_empty()) {
                     pass.set_bind_group(2, &self.craters.1, &[]);
                     pass.set_vertex_buffer(0, meshes.vertices.slice(..));
                     pass.set_vertex_buffer(1, meshes.instances.slice(..));
@@ -893,20 +894,6 @@ impl Solar {
                         pass.draw_indexed(*first..*first + *count, *at, instances.clone());
                     }
                     pass.set_index_buffer(self.grid.slice(..), wgpu::IndexFormat::Uint16);
-                }
-                let (_, panes) = interior::segments(b);
-                if panes > 0 {
-                    let (label, pipeline) = self.pipe(Pipe::BasePanes);
-                    pass.set_pipeline(pipeline);
-                    pass.set_bind_group(2, &self.city.1, &[]);
-                    let quads = panes * interior::PANES;
-                    crate::gpu::counted_draw(
-                        &mut pass,
-                        label,
-                        0,
-                        0..interior::PANE_VERTICES,
-                        0..quads,
-                    );
                 }
                 if !fx_draws.is_empty() {
                     pass.set_vertex_buffer(0, self.effects.slice(..));

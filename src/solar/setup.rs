@@ -109,54 +109,6 @@ impl Solar {
             ],
             immediate_size: 0,
         });
-        // The starbase's city, baked once (`bake_city`), with a sampler of
-        // its own that wraps both ways: a group of its own for the panes.
-        let city_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Solar city"),
-            entries: &[
-                texture_entry(4, wgpu::TextureViewDimension::D2Array),
-                stream::sampler_entry(5),
-            ],
-        });
-        let city_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Solar city"),
-            bind_group_layouts: &[
-                Some(&layout),
-                Some(&streamer.noise().layout),
-                Some(&city_layout),
-            ],
-            immediate_size: 0,
-        });
-        let city = {
-            let texture = bake_city(gpu, &shader, streamer.noise());
-            let view = texture.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(wgpu::TextureViewDimension::D2Array),
-                ..Default::default()
-            });
-            let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("Solar city"),
-                address_mode_u: wgpu::AddressMode::Repeat,
-                address_mode_v: wgpu::AddressMode::Repeat,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                ..Default::default()
-            });
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Solar city"),
-                layout: &city_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::Sampler(&sampler),
-                    },
-                ],
-            });
-            (texture, group)
-        };
         let gas = [bake_gas, bake_storm].map(|bake| {
             let texture = bake(gpu, &shader, streamer.noise());
             let view = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -841,41 +793,6 @@ impl Solar {
             cache: gpu.pipeline_cache(),
         });
         pipelines.insert(Pipe::Ships, ("Solar ships".to_string(), ship_pipeline));
-        // A starbase tunnel's panes: quads made in the vertex shader round
-        // each segment's window bands (`vs_pane`), the city behind them
-        // traced in `fs_pane`, opaque and writing the depth.
-        let panes = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Solar base panes"),
-            layout: Some(&city_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_pane"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_pane"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: gpu.pipeline_cache(),
-        });
-        pipelines.insert(Pipe::BasePanes, ("Solar base panes".to_string(), panes));
         // Every other model family's meshes, instanced: a pipeline each.
         let instance_attributes =
             wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4];
@@ -1389,7 +1306,6 @@ impl Solar {
             craters,
             crater_layout,
             gas,
-            city,
             bound: (u64::MAX, usize::MAX, usize::MAX),
             starfields: [0, 1].map(|_| {
                 device.create_texture(&wgpu::TextureDescriptor {

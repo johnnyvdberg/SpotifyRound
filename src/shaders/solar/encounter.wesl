@@ -46,7 +46,9 @@ import package::solar::frame::{
 };
 import constants::{
     EV_EVENT, EV_SHIP, EV_X, EV_Y, EV_Z, EV_OBJECT, EV_ROT, EV_EXTRA, EV_STATE, EV_HIT, EV_FLEET,
-    EV_BASE, FIN_SLICES, GATE_SIDES, HIT_SIDES, COARSE,
+    EV_BASE, FIN_SLICES, GATE_SIDES, HIT_SIDES, COARSE, BASE_DOOR, BASE_LOCK, BASE_THROAT,
+    BASE_HAB_START, BASE_HAB_END, BASE_HAB_RADIUS, BASE_BAY_RADIUS, BASE_BLOCK_ROUND,
+    BASE_BLOCK_ALONG, BASE_STREET_ROUND, BASE_STREET_ALONG, BASE_TROUGH,
 };
 
 override EVENT: i32 = 0;
@@ -2012,7 +2014,7 @@ fn fs_model(in: ModelOut) -> @location(0) vec4<f32> {
             colour += vec3<f32>(1.0, 0.4, 0.08) * smoothstep01(0.4, 0.8, noise(q * 14.0 + vec3<f32>(t * 0.6))) * 0.9;
         }
     } else if (MODEL == 6) {
-        colour = base_surface(in.local, n, part, ev_ship() - in.toward, in.size);
+        colour = base_surface(in.local, n, part, ev_ship() - in.toward, in.size, in.ao, v);
         colour = base_fog(colour, length(in.toward));
     } else {
         // Debris: torn plates of hull, the derelict's grey or a fleet's own
@@ -2961,15 +2963,16 @@ fn fs_overlay_hit(in: Full) -> @location(0) vec4<f32> {
     return overlay_flash(colour);
 }
 
+
 // ---------------------------------------------------------------------------
-// A starbase's interior (`interior.rs`), in the base's own frame, metres:
-// the mouth at the origin, +z in down the funnel and the tunnel to the bay.
-// Its meshes are family 6 of the models (`base_surface`); its panes, the
-// city behind them, are `vs_pane` / `fs_pane`. Rows `EV_BASE..+3`: whether
-// it is drawn (1 from outside, 2 inside), seconds into the visit, the
-// city's seed and the bay's green once serviced; the funnel's depth, the
-// tunnel's length, its bend and its bore; a segment's length, the first
-// segment with panes and how many, where the bay begins; the arc light.
+// A starbase (`interior.rs`, `base_mesh.rs`), in its own frame, metres: the
+// mouth at the origin, +z in through the airlock (`BASE_DOOR` to
+// `BASE_LOCK`), the habitat (a cylinder `BASE_HAB_RADIUS` round, from
+// `BASE_HAB_START` to `BASE_HAB_END`) and on into the bay. Its meshes are
+// family 6 of the models, shaded here (`base_surface`). Rows
+// `EV_BASE..+3`: whether it is seen from outside (1) or in (2), seconds
+// into the visit, its seed, the bay's green once serviced; then the arc
+// light's place and brightness in the last.
 // ---------------------------------------------------------------------------
 
 // Seen from outside, the base's lights and meshes are in front of the
@@ -2980,249 +2983,300 @@ fn base_depth() -> f32 {
     return select(1.0, 1e-4, mode > 0.5 && mode < 1.5);
 }
 
-// The fog inside, linear: what the far tunnel fades into, and the clear.
+fn base_inside() -> bool {
+    return params.ev[EV_BASE].x > 1.5;
+}
+
+// The habitat's air at dusk: what its far side fades into (and the clear,
+// `frame.rs`).
+const BASE_HAZE: vec3<f32> = vec3<f32>(0.045, 0.05, 0.068);
+
+// The air between a surface `distance` metres off and the camera: nothing
+// outside, kilometres of haze inside.
 fn base_fog(colour: vec3<f32>, distance: f32) -> vec3<f32> {
-    let f = 1.0 - exp(-distance / 1400.0);
-    return mix(colour, vec3<f32>(0.012, 0.014, 0.024), f);
+    if (!base_inside()) {
+        return colour;
+    }
+    let f = (1.0 - exp(-distance / 2600.0)) * 0.92;
+    return mix(colour, BASE_HAZE, f);
 }
 
-// The tunnel's line: how far right it is at depth `z` (`tour::starbase::bend`).
-fn base_bend(z: f32) -> f32 {
-    let row = params.ev[EV_BASE + 1];
-    let u = clamp((z - row.x) / row.y, 0.0, 1.0);
-    return row.z * (u - sin(TAU * u) / TAU);
+// The light troughs' colour and strength, and the angles round the axis
+// they lie at (between the city's three bands, the first below the way in).
+const SUN_COLOUR: vec3<f32> = vec3<f32>(1.0, 0.8, 0.6);
+const SUN_POWER: f32 = 1.5;
+
+fn trough_dir(k: i32) -> vec2<f32> {
+    let a = -PI / 6.0 + f32(k) * TAU / 3.0;
+    return vec2<f32>(cos(a), sin(a));
 }
 
-// The light at `p` facing `n`: in the funnel and the tunnel its strips
-// round the axis and the city's glow through the windows, cyan and magenta
-// by turns along it; in the bay its ceiling's panels, and green once the
-// service is done; the welder's arc wherever it is struck.
+// The light at `p` facing `n`. Outside: the star, and a little back off the
+// plating. In the airlock: its ring lights all round. In the habitat: its
+// three troughs, each a line of light along the far wall, and what the
+// lit city round throws back. In the bay: its ceiling's panels, greener
+// once the service is done. The welder's arc wherever it is struck.
 fn base_light(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     var light: vec3<f32>;
-    if (p.z < params.ev[EV_BASE + 2].w) {
-        let r = vec3<f32>(p.x - base_bend(p.z), p.y, 0.0);
-        let toward = -r / max(length(r), 1.0);
-        let strips = 0.12 + 0.4 * max(dot(n, toward), 0.0);
-        let glow = mix(vec3<f32>(0.25, 0.75, 1.0), vec3<f32>(1.0, 0.3, 0.8), 0.5 + 0.5 * sin(p.z * 0.004));
-        light = vec3<f32>(0.75, 0.8, 0.9) * strips + glow * (0.06 + 0.06 * max(-dot(n, toward), 0.0));
+    let r = length(p.xy);
+    let axis = -vec3<f32>(p.xy, 0.0) / max(r, 1.0);
+    if (!base_inside() || (p.z < f32(BASE_DOOR) - 5.0)) {
+        // The star, and the dock's floodlights: on the rampart, shining in
+        // and down the terraces to the doors, whatever side the star is on.
+        let l = to_ev(normalize(params.star.xyz));
+        let to_flood = normalize(vec3<f32>(p.xy / max(r, 1.0) * 0.6, -1.0));
+        let flood = vec3<f32>(1.0, 0.86, 0.68) * 0.3 * max(dot(n, to_flood), 0.0);
+        light = params.light.rgb * max(dot(n, l), 0.0) + flood + vec3<f32>(0.012, 0.014, 0.02) * (1.0 - n.z);
+    } else if (p.z < f32(BASE_HAB_START) - 2.0) {
+        light = vec3<f32>(0.75, 0.8, 0.9) * (0.25 + 0.6 * max(dot(n, axis), 0.0) + 0.3 * max(-n.z, 0.0));
+    } else if (p.z < f32(BASE_HAB_END) + 2.0) {
+        let rr = f32(BASE_HAB_RADIUS);
+        var sun = 0.0;
+        for (var k = 0; k < 3; k++) {
+            let at = trough_dir(k) * rr;
+            let d = at - p.xy;
+            let dist = max(length(d), 1.0);
+            let l = d / dist;
+            let receive = max(dot(n.xy, l), 0.0);
+            let emit = max(dot(l, trough_dir(k)), 0.0);
+            sun += receive * emit * 220.0 / (dist + 220.0);
+        }
+        let bounce = vec3<f32>(0.03, 0.032, 0.04) * (0.6 + 0.4 * dot(n, axis));
+        light = SUN_COLOUR * SUN_POWER * sun + bounce;
     } else {
         let green = params.ev[EV_BASE].w;
-        let sky = mix(vec3<f32>(0.85, 0.88, 0.95), vec3<f32>(0.6, 1.0, 0.75), green * 0.4);
-        light = sky * (0.18 + 0.55 * max(n.y, 0.0) + 0.1 * max(-n.y, 0.0));
+        let panel = mix(vec3<f32>(0.85, 0.88, 0.95), vec3<f32>(0.6, 1.0, 0.75), green * 0.4);
+        light = panel * (0.12 + 0.45 * max(n.y, 0.0) + 0.2 * max(dot(n, axis), 0.0));
     }
     let arc = params.ev[EV_BASE + 3];
     if (arc.w > 0.0) {
         let d = arc.xyz - p;
         let dist2 = dot(d, d);
-        light += vec3<f32>(0.6, 0.75, 1.0) * arc.w * max(dot(n, d * inverseSqrt(dist2 + 1e-4)), 0.0) * 400.0 / (dist2 + 400.0);
+        light += vec3<f32>(0.6, 0.75, 1.0) * arc.w * max(dot(n, d * inverseSqrt(dist2 + 1e-4)), 0.0) * 600.0 / (dist2 + 300.0);
     }
     return light;
 }
 
-// A surface of the interior (`base_mesh`) or of a ship in its berths, by
-// part: hull plating in panels, darker ribs and frames, light strips and
-// panels lit by themselves (the tunnel's floor guide pulsing in), hazard
-// stripes, the control rooms' windows; the berthed ships' glows dimmed.
-fn base_surface(local: vec3<f32>, n: vec3<f32>, part: i32, p: vec3<f32>, size: f32) -> vec3<f32> {
+// How much of a pixel `fw` cells wide a stripe `w` of each cell covers,
+// at `f` into the cell: sharp up close, its mean once cells are under a
+// pixel.
+fn stripe(f: f32, w: f32, fw: f32) -> f32 {
+    let sharp = clamp((w * 0.5 - abs(f - 0.5)) / max(fw, 1e-4) + 0.5, 0.0, 1.0);
+    return mix(sharp, w, smoothstep01(0.3, 0.9, fw));
+}
+
+// A wall of windows: `u` metres along it, `h` up, a pixel `px` metres
+// across; style `id` (0..255) picks its build (glass curtain, concrete,
+// stone, banded panels), its bays and floors, how many windows are lit and
+// how warm. `light` falls on it, `v` toward the camera.
+fn facade(u: f32, h: f32, id: f32, n: vec3<f32>, v: vec3<f32>, light: vec3<f32>, px: f32) -> vec3<f32> {
+    let build = i32(id) % 4;
+    var albedo = vec3<f32>(0.1, 0.11, 0.13);
+    var bay = 3.0;
+    var floor_h = 3.8;
+    var size = vec2<f32>(0.86, 0.72);
+    var lit_share = 0.28;
+    if (build == 1) {
+        albedo = vec3<f32>(0.36, 0.36, 0.35);
+        bay = 4.2;
+        size = vec2<f32>(0.42, 0.5);
+        lit_share = 0.42;
+    } else if (build == 2) {
+        albedo = vec3<f32>(0.3, 0.24, 0.2);
+        bay = 3.6;
+        floor_h = 3.5;
+        size = vec2<f32>(0.5, 0.55);
+        lit_share = 0.5;
+    } else if (build == 3) {
+        albedo = vec3<f32>(0.46, 0.48, 0.52);
+        bay = 2.0;
+        floor_h = 4.0;
+        size = vec2<f32>(1.0, 0.38);
+        lit_share = 0.34;
+    }
+    let g = vec2<f32>(u / bay, h / floor_h);
+    let cell = floor(g);
+    let f = g - cell;
+    let fw = px / vec2<f32>(bay, floor_h);
+    let far = smoothstep01(0.35, 1.1, max(fw.x, fw.y));
+    // Every eighteenth floor plant, without windows.
+    let plant = step(cell.y - floor(cell.y / 18.0) * 18.0, 0.5) * step(3.0, cell.y);
+    let pane = stripe(f.x, size.x, fw.x) * stripe(f.y, size.y, fw.y) * (1.0 - plant);
+    // Lit: by window, and some whole floors (offices); warmer or cooler by
+    // building, each window its own shade.
+    let whole = step(hash_cell(vec3<f32>(0.0, cell.y, id)), 0.12);
+    let one = step(hash_cell(vec3<f32>(cell, id + 0.5)), lit_share);
+    let shade = 0.55 + 0.6 * hash_cell(vec3<f32>(cell, id + 1.5));
+    let lit = mix(max(whole, one) * shade, (lit_share + 0.1) * 0.85, far);
+    let warm = mix(vec3<f32>(1.0, 0.7, 0.4), vec3<f32>(0.78, 0.88, 1.0), step(0.6, fract(id * 0.137)));
+    // Unlit glass shows the haze and the troughs' glow, more at a glance.
+    let glance = pow(1.0 - abs(dot(v, n)), 4.0);
+    let glass = vec3<f32>(0.03, 0.035, 0.05) * light + (BASE_HAZE * 1.4 + SUN_COLOUR * 0.06) * (0.15 + 0.85 * glance);
+    let window = mix(glass, warm * 1.3, lit);
+    var colour = mix(albedo * light, window, pane);
+    // Shopfronts along the street, and a sign over some.
+    if (h < 6.0) {
+        let shop = (1.0 - step(4.6, h)) * step(0.6, h);
+        let open = step(hash_cell(vec3<f32>(floor(u / 9.0), 7.0, id)), 0.7);
+        colour = mix(colour, vec3<f32>(1.0, 0.78, 0.5) * 0.9, shop * open * 0.9);
+        let hue = fract(id * 0.071);
+        let neon = select(select(vec3<f32>(1.0, 0.2, 0.7), vec3<f32>(0.2, 0.85, 1.0), hue > 0.4), vec3<f32>(1.0, 0.55, 0.1), hue > 0.75);
+        let sign = step(4.9, h) * (1.0 - step(5.6, h)) * step(0.6, fract(id * 0.391));
+        colour = mix(colour, neon * 1.6, sign * mix(1.0, 0.6, far));
+    }
+    return colour;
+}
+
+// The city's ground at `p`: streets in the blocks' grid, lamps along them
+// and traffic's lights in their lanes; under the buildings and between
+// them pavement; parks (style 201) and squares (202) marked out over it.
+fn city_ground(p: vec3<f32>, id: f32, light: vec3<f32>, px: f32) -> vec3<f32> {
+    let t = ev_t();
+    if (id > 200.5 && id < 201.5) {
+        let leaf = 0.6 + 0.8 * hash_cell(vec3<f32>(floor(p / 6.0)));
+        return vec3<f32>(0.05, 0.08, 0.035) * leaf * light;
+    }
+    let rr = f32(BASE_HAB_RADIUS);
+    // Round the wall from the middle of the band below, and along.
+    let a = atan2(p.y, p.x) + PI / 2.0;
+    let band = TAU / 3.0;
+    let s = (a - band * floor(a / band + 0.5)) * rr;
+    let z = p.z - f32(BASE_HAB_START);
+    let br = f32(BASE_BLOCK_ROUND);
+    let ba = f32(BASE_BLOCK_ALONG);
+    // How far across the nearest street of each way, metres from its middle.
+    let off_round = s - br * floor(s / br + 0.5);
+    let off_along = z - ba * floor(z / ba + 0.5);
+    let across_round = abs(off_round);
+    let across_along = abs(off_along);
+    let half_r = f32(BASE_STREET_ROUND) * 0.5;
+    let half_a = f32(BASE_STREET_ALONG) * 0.5;
+    let edge = abs(s) > rr * PI / 3.0 - f32(BASE_TROUGH) - 46.0;
+    if (edge) {
+        // The parkway along the trough.
+        let leaf = 0.6 + 0.8 * hash_cell(vec3<f32>(floor(p / 6.0)));
+        return vec3<f32>(0.045, 0.07, 0.035) * leaf * light;
+    }
+    var colour = vec3<f32>(0.16, 0.16, 0.17) * light;
+    if (id > 201.5) {
+        let tile = step(0.94, fract(s / 6.0)) + step(0.94, fract(z / 6.0));
+        colour = vec3<f32>(0.3, 0.29, 0.27) * light * (1.0 - 0.3 * min(tile, 1.0));
+    }
+    // A street running along the habitat (`s` across it) or round it.
+    var off = off_round;
+    var along = z;
+    var half = half_r;
+    if (across_along / half_a < across_round / half_r) {
+        off = off_along;
+        along = s;
+        half = half_a;
+    }
+    let across = abs(off);
+    if (across > half) {
+        return colour;
+    }
+    var road = vec3<f32>(0.035, 0.035, 0.04) * light;
+    // Lamps either side every 25 metres, sodium orange.
+    let lamp_at = vec2<f32>(half - 1.5, along - 25.0 * floor(along / 25.0 + 0.5));
+    let lamp_d2 = sq(across - lamp_at.x) + sq(lamp_at.y);
+    let glow_size = 2.2;
+    let lamp_far = smoothstep01(0.8, 3.0, px);
+    let lamp = mix(exp(-lamp_d2 / (2.0 * glow_size * glow_size)), 0.04, lamp_far);
+    road += vec3<f32>(1.0, 0.55, 0.2) * lamp * 1.4;
+    // Traffic: two lanes, coming white and going red; a car now and then
+    // in each stretch of 40 metres.
+    // Each side of the road its own way.
+    let way = select(-1.0, 1.0, off > 0.0);
+    let speed = 14.0 * way;
+    let shifted = along - speed * t;
+    let stretch = floor(shifted / 40.0);
+    let car = step(hash_cell(vec3<f32>(stretch, way, 3.0)), 0.45);
+    let in_stretch = shifted - stretch * 40.0 - 20.0;
+    let car_d2 = sq(in_stretch) + sq(across - half * 0.45);
+    let car_glow = mix(exp(-car_d2 / 2.0) * car, 0.02, smoothstep01(0.8, 3.0, px));
+    // Seen from the way in: going away shows tail lights.
+    let tail = select(vec3<f32>(1.0, 0.95, 0.85), vec3<f32>(1.0, 0.12, 0.05), way > 0.0);
+    road += tail * car_glow * 1.6;
+    return mix(colour, road, smoothstep01(half, half - 0.6, across));
+}
+
+// A surface of the base (`base_mesh`) or of a ship in its bay, by part:
+// plating in panels, darker frames, the control rooms' windows, light
+// strips and panels (the airlock's floor guide pulsing in), hazard
+// stripes, the city's facades, roofs and ground, the light troughs, the
+// dock's chase lights and the masts' red lights; the berthed ships' glows
+// dimmed. `style` is the vertex's first byte (a building's style).
+fn base_surface(local: vec3<f32>, n: vec3<f32>, part: i32, p: vec3<f32>, size: f32, style: f32, v: vec3<f32>) -> vec3<f32> {
     let t = ev_t();
     let light = base_light(p, n);
+    let px = max(length(dpdx(p)), length(dpdy(p)));
     // Its own frame in metres, whatever its scale: every pattern in metres.
     let q = local * size;
-    var albedo = vec3<f32>(0.32, 0.33, 0.35) * skin(q, n, 0.08, 3.0);
+    let id = floor(style * 255.0 + 0.5);
+    let r = length(p.xy);
+    var albedo = vec3<f32>(0.3, 0.31, 0.33) * skin(q, n, 0.05, 3.0);
     var glow = vec3<f32>(0.0);
-    if (part == 1) {
-        albedo = vec3<f32>(0.16, 0.165, 0.18) * skin(q, n, 0.15, 5.0);
+    if (part == 13) {
+        let up = -vec3<f32>(p.xy, 0.0) / max(r, 1.0);
+        let along = normalize(cross(up, n) + vec3<f32>(1e-5, 0.0, 0.0));
+        let h = f32(BASE_HAB_RADIUS) - r;
+        let ground = 0.55 + 0.45 * smoothstep01(0.0, 30.0, h);
+        return facade(dot(p, along), h, id, n, v, light * ground, px);
+    } else if (part == 14) {
+        albedo = vec3<f32>(0.17, 0.17, 0.18) * (0.8 + 0.4 * hash_cell(vec3<f32>(id, 1.0, 2.0)));
+    } else if (part == 15) {
+        return city_ground(p, id, light, px);
+    } else if (part == 16) {
+        // A trough: panels of light between dark mullions.
+        let a = atan2(p.y, p.x) * f32(BASE_HAB_RADIUS);
+        let grid = stripe(fract(p.z / 30.0), 0.9, px / 30.0) * stripe(fract(a / 22.0), 0.85, px / 22.0);
+        return SUN_COLOUR * (0.25 + 2.6 * grid);
+    } else if (part == 17) {
+        // Chase lights down the spokes to the doors.
+        let pulse = pow(1.0 - fract(t * 0.7 + r / 900.0), 8.0);
+        let dash = stripe(fract(r / 40.0), 0.5, px / 40.0);
+        return vec3<f32>(0.2, 0.9, 1.0) * dash * (0.12 + 2.2 * pulse);
+    } else if (part == 18) {
+        let on = step(fract(t * 0.9 + fract(dot(p, vec3<f32>(0.013, 0.017, 0.011)))), 0.2);
+        return vec3<f32>(2.0, 0.1, 0.05) * (0.08 + on);
+    } else if (part == 1) {
+        albedo = vec3<f32>(0.17, 0.175, 0.19) * skin(q, n, 0.08, 5.0);
     } else if (part == 2) {
         albedo = vec3<f32>(0.05, 0.05, 0.06);
     } else if (part == 7) {
-        let w = fract(q * vec3<f32>(0.12, 0.12, 0.12));
-        let pane = step(0.15, w.y) * step(0.15, fract(q.z * 0.08));
-        glow = vec3<f32>(1.0, 0.82, 0.55) * (0.15 + 0.6 * pane);
-        albedo = vec3<f32>(0.02);
+        // Windows in a wall: control rooms, the dock's terraces, the end
+        // walls; a style of their own by where they are.
+        var u = dot(p, normalize(cross(n, vec3<f32>(0.0, 0.0, 1.0)) + vec3<f32>(0.0, 1e-5, 0.0)));
+        var h = -p.z;
+        if (abs(n.z) > 0.7) {
+            u = p.x;
+            h = p.y;
+            if (base_inside() && p.z < f32(BASE_HAB_END)) {
+                u = atan2(p.y, p.x) * r;
+                h = r;
+            }
+        }
+        let place = hash_cell(floor(p / 300.0));
+        let wall_id = 4.0 * floor(place * 50.0) + select(1.0, 3.0, place > 0.5);
+        return facade(u, h, wall_id, n, v, light, px);
     } else if (part == 11) {
         albedo = vec3<f32>(0.0);
-        if (q.y < -100.0 && p.z < params.ev[EV_BASE + 2].w) {
-            // The guide along the tunnel's floor: cyan, pulses flowing in.
+        glow = vec3<f32>(1.1, 1.15, 1.25);
+        if (base_inside() && p.y < -f32(BASE_THROAT) + 2.0 && p.z < f32(BASE_HAB_START)) {
+            // The guide along the airlock's floor: cyan, pulses flowing in.
             let pulse = pow(1.0 - fract(t * 1.6 - p.z / 45.0 * 0.12), 4.0);
             glow = vec3<f32>(0.2, 0.8, 1.0) * (0.5 + 1.2 * pulse);
-        } else {
-            glow = vec3<f32>(1.1, 1.15, 1.25);
         }
     } else if (part == 12) {
-        let stripe = step(0.5, fract((q.x + q.y + q.z) * 0.25));
-        albedo = mix(vec3<f32>(0.03), vec3<f32>(0.8, 0.6, 0.05), stripe);
+        let stripe_ = step(0.5, fract((q.x + q.y + q.z) * 0.08));
+        albedo = mix(vec3<f32>(0.03), vec3<f32>(0.8, 0.6, 0.05), stripe_);
     } else if (part >= 3 && part <= 8) {
         // A berthed ship's lights, powered down.
         albedo = vec3<f32>(0.2, 0.21, 0.23);
         glow = select(vec3<f32>(0.25, 0.4, 0.6), vec3<f32>(0.6, 0.1, 0.05), part == 4) * 0.25;
     }
-    return albedo * light + glow;
-}
-
-struct Pane {
-    @builtin(position) clip: vec4<f32>,
-    // Where on the pane, in the base's frame.
-    @location(0) at: vec3<f32>,
-    // Its segment's middle (x, z) and the turn of its axis (sin, cos).
-    @location(1) @interpolate(flat) axis: vec4<f32>,
-};
-
-// Where a segment's panes lie in its wall (`base_mesh::PANE_RADIUS`), and
-// its end ribs and mullions (`base_mesh::RIB`, `MULLION`).
-const PANE_OUT: f32 = 5.0;
-const PANE_RIB: f32 = 8.0;
-const PANE_MULLION: f32 = 5.0;
-
-// A pane: twelve to a segment (three bands of four bays), each four facets
-// round its band, a little wider and longer than its opening so the wall
-// hides its edges. The segment `instance / 12` past the first drawn.
-@vertex
-fn vs_pane(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Pane {
-    let row = params.ev[EV_BASE + 1];
-    let segs = params.ev[EV_BASE + 2];
-    let s = segs.y + f32(instance / 12u);
-    let k = instance % 12u;
-    let band = f32(k / 4u);
-    let bay = f32(k % 4u);
-    let zc = row.x + (s + 0.5) * segs.x;
-    let u = clamp((zc - row.x) / row.y, 0.0, 1.0);
-    let xc = row.z * (u - sin(TAU * u) / TAU);
-    let turn = atan(row.z / row.y * (1.0 - cos(TAU * u)));
-    let half = segs.x * 0.5 - PANE_RIB;
-    let bay_length = half * 0.5;
-    let middle = -half + bay_length * (bay + 0.5);
-    let along = bay_length * 0.5 - PANE_MULLION + 1.5;
-    let spread = PI / 8.0 + 0.02;
-    var corners = array<vec2<f32>, 6>(
-        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
-        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
-    );
-    let c = corners[vertex % 6u];
-    let facet = f32(vertex / 6u);
-    let a = band * PI * 0.5 - spread + 2.0 * spread * (facet + c.x) / 4.0;
-    let r = row.w + PANE_OUT;
-    let local = vec3<f32>(r * cos(a), r * sin(a), middle + along * (2.0 * c.y - 1.0));
-    let sn = sin(turn);
-    let cs = cos(turn);
-    let at = vec3<f32>(xc + local.x * cs + local.z * sn, local.y, zc - local.x * sn + local.z * cs);
-    let w = from_ev(at - ev_ship());
-    let cam = vec3<f32>(dot(w, params.right.xyz), dot(w, params.up.xyz), dot(w, params.forward.xyz));
-    let depth = clamp(cam.z / (cam.z + 400.0), 0.0, 0.999);
-    var out: Pane;
-    out.clip = vec4<f32>(cam.x / params.frame.y, cam.y / params.frame.y, depth * cam.z, cam.z);
-    out.at = at;
-    out.axis = vec4<f32>(xc, zc, sn, cs);
-    return out;
-}
-
-// The city round the tunnel, baked once (`bake::bake_city`): three layers
-// of `CITY_WIDTH` round by `CITY_HEIGHT` along, near to far, on cylinders
-// `CITY_RADII` metres from the tunnel's axis, tiling both ways. Its colour
-// is stored halved (neon is brighter than white), its cover in alpha.
-@group(2) @binding(4) var city_map: texture_2d_array<f32>;
-@group(2) @binding(5) var city_sampler: sampler;
-const CITY_WIDTH: f32 = 2048.0;
-const CITY_HEIGHT: f32 = 512.0;
-
-fn city_radius(layer: i32) -> f32 {
-    return select(select(2000.0, 700.0, layer == 1), 280.0, layer == 0);
-}
-
-// A layer of the city at texel `x` round and `y` along: the nearest,
-// facades of towers in blocks with streets between, windows lit warm or
-// cool, neon down their faces; further, denser blocks, their windows a
-// glitter, and the traffic's lanes of lights between; the furthest, the far
-// side's towers against a magenta haze. Every cell a whole number of
-// texels, so each layer tiles.
-@fragment
-fn fs_bake_city(in: CraterBake) -> @location(0) vec4<f32> {
-    let layer = i32(in.layer);
-    let x = in.position.xy;
-    // Block sizes in texels (round, along), and how many are built.
-    let block = select(select(vec2<f32>(48.0, 40.0), vec2<f32>(64.0, 48.0), layer == 1), vec2<f32>(128.0, 64.0), layer == 0);
-    let g = x / block;
-    let cell = floor(g);
-    let f = g - cell;
-    let h = hash_cell(vec3<f32>(cell, f32(layer) * 31.0 + 7.0));
-    let street = step(0.08, f.x) * step(f.x, 0.94) * step(0.08, f.y) * step(f.y, 0.92);
-    let presence = select(select(0.55, 0.8, layer == 1), 0.62, layer == 0);
-    let built = step(h, presence) * street;
-    if (layer == 2) {
-        // The far side: haze, and towers dark against it with a few lights
-        // and a red beacon down each.
-        let haze = mix(vec3<f32>(0.03, 0.012, 0.05), vec3<f32>(0.22, 0.04, 0.2), 0.5 + 0.5 * sin(x.y / CITY_HEIGHT * TAU * 2.0 + x.x / CITY_WIDTH * TAU * 3.0));
-        let lights = step(0.97, hash_cell(vec3<f32>(floor(x), 5.0)));
-        let beacon = (1.0 - step(0.6, abs(f.y - 0.5) * block.y)) * step(0.5, fract(h * 7.0));
-        let colour = mix(haze, vec3<f32>(0.012, 0.01, 0.02), built * 0.85)
-            + (vec3<f32>(1.0, 0.7, 0.5) * lights * 0.6 + vec3<f32>(1.0, 0.2, 0.15) * beacon) * built;
-        return vec4<f32>(colour * 0.5, 1.0);
-    }
-    // Windows: rows round, columns along, each lit or not, warm or cool by
-    // block.
-    let period = select(2.0, 4.0, layer == 0);
-    let wg = x / period;
-    let wf = fract(wg);
-    let window = select(1.0, step(0.25, wf.x) * step(wf.x, 0.75) * step(0.25, wf.y) * step(wf.y, 0.75), layer == 0);
-    let lit = step(0.5, hash_cell(vec3<f32>(floor(wg), f32(layer) + 3.0)));
-    let warm = mix(vec3<f32>(1.0, 0.78, 0.5), vec3<f32>(0.55, 0.8, 1.0), step(0.5, fract(h * 13.0)));
-    var colour = vec3<f32>(0.02, 0.02, 0.028) + warm * window * lit * (0.6 + 0.5 * fract(h * 7.0)) * select(0.7, 1.0, layer == 0);
-    // Neon down a face: magenta, cyan or amber.
-    let at = floor((fract(h * 5.3) * 0.7 + 0.15) * block.y);
-    let strip = 1.0 - step(1.5, abs(x.y - (cell.y * block.y + at)));
-    let hue = fract(h * 3.7);
-    let neon = select(select(vec3<f32>(1.0, 0.25, 0.85), vec3<f32>(0.2, 0.9, 1.0), hue > 0.4), vec3<f32>(1.0, 0.6, 0.15), hue > 0.8);
-    colour += neon * strip * 1.6 * step(0.35, fract(h * 9.1));
-    if (layer == 1 && built < 0.5) {
-        // The traffic between the blocks: lanes of lights, white one way,
-        // red the other.
-        let lane = x.x - floor(x.x / 42.0) * 42.0;
-        if (lane < 1.0) {
-            let way = step(0.5, fract(floor(x.x / 42.0) * 0.5));
-            let on = step(x.y - floor(x.y / 12.0) * 12.0, 1.5);
-            let tail = mix(vec3<f32>(1.0, 0.95, 0.8), vec3<f32>(1.0, 0.15, 0.1), way);
-            return vec4<f32>(tail * on * 1.4 * 0.5, on);
-        }
-    }
-    return vec4<f32>(colour * 0.5, built);
-}
-
-// A pane, and the city behind it: the view's ray out of the tunnel to each
-// of the city's three cylinders round its axis in turn, a texel read of the
-// baked city at each, from this base's own place in it, the nearest's blocks
-// in front of the next; the glass's tint and its faint reflection of the
-// strips; the tunnel's fog.
-@fragment
-fn fs_pane(in: Pane) -> @location(0) vec4<f32> {
-    let o = ev_ship();
-    let d = normalize(in.at - o);
-    let a = vec3<f32>(in.axis.z, 0.0, in.axis.w);
-    let e1 = vec3<f32>(in.axis.w, 0.0, -in.axis.z);
-    let c = vec3<f32>(in.axis.x, 0.0, in.axis.y);
-    let oc = o - c;
-    let op = oc - a * dot(oc, a);
-    let dp = d - a * dot(d, a);
-    let qa = max(dot(dp, dp), 1e-5);
-    let qb = dot(op, dp);
-    let seed = params.ev[EV_BASE].z;
-    var colour = vec3<f32>(0.0);
-    var cover = 0.0;
-    for (var k = 0; k < 3; k++) {
-        let r = city_radius(k);
-        let qc = dot(op, op) - r * r;
-        let hit = (-qb + sqrt(max(qb * qb - qa * qc, 0.0))) / qa;
-        let rel = o + d * hit - c;
-        let around = atan2(rel.y, dot(rel, e1)) / TAU;
-        // Metres a texel round this cylinder, the same along it.
-        let texel = TAU * r / CITY_WIDTH;
-        let along = (dot(rel, a) + in.axis.y) / (texel * CITY_HEIGHT);
-        let shift = fract(vec2<f32>(seed * 0.0173, seed * 0.0291) * f32(k + 1));
-        let layer = textureSampleLevel(city_map, city_sampler, vec2<f32>(around, along) + shift, k, 0.0);
-        let haze = 1.0 - exp(-hit / 3500.0);
-        let seen = mix(layer.rgb * 2.0, vec3<f32>(0.08, 0.03, 0.09), haze);
-        colour += (1.0 - cover) * seen * layer.a;
-        cover += (1.0 - cover) * layer.a;
-    }
-    let fresnel = pow(1.0 - abs(dot(d, normalize(vec3<f32>(in.at.x - in.axis.x, in.at.y, 0.0)))), 4.0);
-    colour = colour * 0.85 + vec3<f32>(0.01, 0.014, 0.02) + vec3<f32>(0.3, 0.45, 0.6) * fresnel * 0.2;
-    return vec4<f32>(base_fog(colour, length(in.at - o)), 1.0);
+    // A sheen off the plating toward the light.
+    let l = select(to_ev(normalize(params.star.xyz)), normalize(vec3<f32>(-p.xy, 0.0) + vec3<f32>(0.0, 0.0, 1e-3)), base_inside());
+    let sheen = pow(max(dot(reflect(-v, n), l), 0.0), 24.0) * 0.25;
+    return albedo * light * (1.0 + sheen * 4.0) + glow;
 }
