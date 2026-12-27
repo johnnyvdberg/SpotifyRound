@@ -713,7 +713,7 @@ fn starbase() {
             let metre = 1.0 / (system::KM * 1000.0);
             let world = |d: glam::Vec3| {
                 let b = scene.basis;
-                [0, 1, 2].map(|i| (b[0][i] * d.x as f64 + b[1][i] * d.y as f64 + b[2][i] * d.z as f64))
+                [0, 1, 2].map(|i| b[0][i] * d.x as f64 + b[1][i] * d.y as f64 + b[2][i] * d.z as f64)
             };
             use super::base_mesh::piece;
             for (label, kind, away) in [

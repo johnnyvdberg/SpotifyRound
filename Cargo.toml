@@ -122,3 +122,20 @@ i-slint-backend-winit = { path = "vendor/i-slint-backend-winit" }
 # femtovg 0.27.0 with its fragment shader specialised per pipeline and a
 # tiler's load/store ops (see `Tuning` in `vendor/femtovg/src/renderer/wgpu.rs`).
 femtovg = { path = "vendor/femtovg" }
+
+# For the edit-build-test loop: release-speed code without the whole-program
+# ThinLTO and single codegen unit the shipped binary is built with, so a
+# one-line change rebuilds in seconds rather than minutes. Build and measure
+# what ships with --release.
+#   cargo build --profile fast
+#   cargo test --profile fast --bin spotify-round <filter>
+[profile.fast]
+inherits = "release"
+# "off", not false: false still runs ThinLTO across the crate's own units.
+lto = "off"
+codegen-units = 16
+incremental = true
+
+# Small units for the app itself, so an edit re-optimises only a sliver of it.
+[profile.fast.package.spotify-round]
+codegen-units = 256

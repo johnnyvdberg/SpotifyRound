@@ -253,8 +253,10 @@ pub(super) fn instances(b: &BaseScene, out: &mut Vec<(Key, Instance)>) {
     let at = ship(b);
     let z = at.z as f64;
     if !b.inside {
-        for o in orbiters(b) {
-            out.push((Key::Base { piece: o.piece }, instance(o.at, o.size, o.turn, [0.0; 4])));
+        for (n, o) in orbiters(b).iter().enumerate() {
+            // Marked as an orbiter for the shader, with its livery.
+            let tone = base_mesh::hash(b.seed as u32, o.piece * 31 + n as u32, 77);
+            out.push((Key::Base { piece: o.piece }, instance(o.at, o.size, o.turn, [1.0, tone, 0.0, 0.0])));
         }
     }
     if !b.inside && at.length() as f64 > DOCK_RANGE {

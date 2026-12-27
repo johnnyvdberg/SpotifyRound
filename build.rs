@@ -36,7 +36,26 @@ fn solar_shaders() {
             .inspect_err(|e| eprintln!("{e}"))
             .unwrap_or_else(|_| panic!("failed to compile the solar {root} shader"));
         result.emit_rerun_if_changed();
-        result.write_artifact(artifact);
+        write_stable(result, artifact);
+    }
+}
+
+/// Write a linked shader to OUT_DIR as `<name>.wgsl`, the same text for the
+/// same sources: the linker gathers modules in no fixed order, so the
+/// declarations are sorted (their order means nothing at module scope),
+/// and the file is left alone when nothing in it changed, so the crate's
+/// incremental caches survive a build script run that changed no shader.
+fn write_stable(mut result: wesl::CompileResult, name: &str) {
+    result
+        .syntax
+        .global_declarations
+        .sort_by_cached_key(|d| d.to_string());
+    let text = result.to_string();
+    let path = std::path::Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR"))
+        .join(name)
+        .with_extension("wgsl");
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+        std::fs::write(&path, text).expect("failed to write output shader");
     }
 }
 
@@ -61,7 +80,7 @@ fn main() {
         .inspect_err(|e| eprintln!("{e}"))
         .expect("failed to compile scene");
     result.emit_rerun_if_changed();
-    result.write_artifact("scene");
+    write_stable(result, "scene");
     println!("cargo:rerun-if-changed=src/shaders");
 
     solar_shaders();
