@@ -456,7 +456,11 @@ pub fn corridor_slope(x: f32) -> f32 {
 }
 
 pub fn voyage_x(x: f32, z: f32) -> f32 {
-    let off = z - corridor(x);
+    voyage_x_off(x, z - corridor(x))
+}
+
+/// [`voyage_x`] for a point `off` units across the corridor at `x`.
+fn voyage_x_off(x: f32, off: f32) -> f32 {
     x + 1.2 * (off * 0.31).sin() + 0.8 * ((off * 0.73 + 1.3).sin() - 1.3f32.sin())
 }
 
@@ -547,7 +551,9 @@ fn biome_shape(
 ) -> f32 {
     use super::heightmap::{Form, sample};
     let weight = |id: usize| b.weight(id) as f32;
-    let form = || sample(forms, x, z);
+    // Sampled once, whichever seas here ask for it.
+    let formed = std::cell::OnceCell::new();
+    let form = || *formed.get_or_init(|| sample(forms, x, z));
     // The dunes at twice their size: long swells of drifted sediment.
     let swells = || sample(forms, x * 0.5, z * 0.5)[Form::DUNES];
     // Folded rock from the ridged noise, 0.05 on average like the folds of
@@ -1074,11 +1080,14 @@ impl Seabed {
     /// gives its floor, a little fine roughness and the mountains that rise in
     /// the far distance.
     pub fn ground(&self, x: f32, z: f32) -> f32 {
-        let b = self.biome(x, z);
+        // The corridor and the voyage's way along it once, for both blends.
+        let across = z - corridor(x);
+        let along = f64::from(voyage_x_off(x, across));
+        let b = Biome::in_order(along, &self.order);
         // Depth and relief change over the wider grade, so the floor slopes
         // from one sea's depth to the next rather than stepping; the shapes
         // each sea gives its floor ride on it over the narrower blend.
-        let g = Biome::graded(f64::from(voyage_x(x, z)), &self.order);
+        let g = Biome::graded(along, &self.order);
         let sample = crate::dive3d::heightmap::sample(&self.map, x, z);
         let base = -Self::by_biome(&g, SEABED);
         let relief = Self::by_biome(&g, RELIEF) * sample[0];
@@ -1097,7 +1106,6 @@ impl Seabed {
             ],
         );
         let n = 0.65 * vnoise(x * 1.3, z * 1.3, 1) + 0.35 * vnoise(x * 3.1 + 5.0, z * 3.1, 2);
-        let across = z - corridor(x);
         let off = across.abs();
         // Far mountains, kept low and broken up by a second noise octave; the
         // brine flats almost leave them out, so the salt plain runs to the
@@ -1125,7 +1133,7 @@ impl Seabed {
         // the shader's `ground` beds models in the sand, and nothing it beds
         // stands in a passage.
         if massif > 0.0 {
-            massif *= 1.0 - self.bay(x, z - corridor(x));
+            massif *= 1.0 - self.bay(x, across);
         }
         let trench = b.weight(TRENCH) as f32;
         let trench = if trench > 0.0 {
