@@ -317,6 +317,8 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
   stalactites** under them from when it was a dry cave.
 - A **halocline** across the shaft a little under the first ledge, shimmering like a second surface
   as the boat passes through it.
+- The bank lies shallow (1.9 units), bright under the sun; down the shaft the water deepens to
+  **ultramarine**, never a grey murk, so the walls stay in view until near the floor.
 - The clearest water of the voyage, turquoise over the bank and an ever deeper ultramarine down the
   shaft; sun shafts falling into it; mantas, turtles and sharks over the bank.
 

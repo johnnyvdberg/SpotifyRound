@@ -981,7 +981,7 @@ fn corridor_point(p: [f32; 3], floor: f32) -> [f32; 3] {
 /// units; here they are compressed, so the drop into the abyss is a steep
 /// shelf rather than a gulf. The gauge undoes this (`helm::depth_reading`).
 pub const SEABED: [f32; BIOMES] = [
-    1.7, 3.6, 4.9, 5.8, 6.6, 9.3, 3.5, 4.2, 2.2, 3.4, 8.2, 6.3, 10.2, 7.2, 1.9, 8.6, 2.8, 4.0,
+    1.7, 3.6, 4.9, 5.8, 6.6, 9.3, 3.5, 4.2, 2.2, 3.4, 8.2, 6.3, 10.2, 7.2, 1.9, 8.6, 1.9, 4.0,
 ];
 /// How strongly the heightmap's relief shows in each biome: rugged in the
 /// abyss, nearly flat under the paved city of Atlantis, the salt of the
@@ -12985,7 +12985,8 @@ fn blue_hole(w: &World, f: &mut Frame) {
         }
         // The halocline, a little under the first ledge, and the faint
         // stain of the sulphide cloud a little under that.
-        for (y, tone) in [(0.34, [0.16, 0.30, 0.34]), (0.27, [0.10, 0.07, 0.04])] {
+        // Faint: seen edge on it is a shimmer, not a floor.
+        for (y, tone) in [(0.34, [0.05, 0.10, 0.12]), (0.27, [0.035, 0.025, 0.014])] {
             let p = at([0.0, y, 0.0]);
             f.glass(
                 Model::Plane,

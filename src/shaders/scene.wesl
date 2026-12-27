@@ -1799,10 +1799,10 @@ fn fs_glass(in: Lit) -> @location(0) vec4<f32> {
         let own = jelly_glass(in, n, v, rim);
         return vec4<f32>(mix(own, in.fog.rgb, in.fog.a) * in.fade, 0.0);
     }
-    return vec4<f32>(
-        mix(colour, in.fog.rgb, in.fog.a),
-        0.0,
-    );
+    // Added over what is behind it, so into the haze it fades to nothing:
+    // taking on the fog's colour, a far sheet of it (the blue hole's
+    // halocline) added the whole water's colour again as a solid floor.
+    return vec4<f32>(colour * (1.0 - in.fog.a), 0.0);
 }
 
 // ---------------------------------------------------------------------------
