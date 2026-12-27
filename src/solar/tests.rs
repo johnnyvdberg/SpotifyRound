@@ -553,6 +553,46 @@ fn shoot(
     }
 }
 
+/// The diagnostic run's way through the tour (`diagnose`), every step
+/// loaded and a frame drawn, timed, and the tour flying before put back
+/// after: `diagnose-<n>.png` and `diagnose.txt` in `SOLAR_SHOTS_DIR`.
+#[test]
+#[ignore = "writes screenshots; needs a working GPU adapter"]
+fn diagnostic_run() {
+    let dir = std::env::var("SOLAR_SHOTS_DIR").unwrap_or_else(|_| "target/solar-shots".into());
+    std::fs::create_dir_all(&dir).expect("a screenshot directory");
+    let gpu = crate::gpu::headless().expect("a GPU adapter");
+    let mut solar = Solar::with_seed(&gpu, 5);
+    wait_for_models(&mut solar, &gpu);
+    let star = solar.tour.system.star.name.clone();
+    let mut notes = String::new();
+    let mut k = 0;
+    while let Some((label, t)) = solar.diagnose(k) {
+        let begun = std::time::Instant::now();
+        settle(&mut solar, &gpu, t);
+        let loaded = begun.elapsed().as_secs_f32();
+        let begun = std::time::Instant::now();
+        crate::visuals::Visual::render(&mut solar, &gpu, t, 0, 0).expect("a frame");
+        let pixels = read_texture(&gpu, &solar.frames[0].texture);
+        let drawn = begun.elapsed().as_secs_f32();
+        image::save_buffer(
+            std::path::Path::new(&dir).join(format!("diagnose-{k:03}.png")),
+            &pixels,
+            SIZE,
+            SIZE,
+            image::ExtendedColorType::Rgba8,
+        )
+        .expect("a screenshot");
+        notes.push_str(&format!("{k:03} {label} t={t:.1} load {loaded:.2}s frame {drawn:.3}s\n"));
+        k += 1;
+    }
+    solar.end_diagnosis();
+    assert!(k > 40, "{k} steps");
+    assert_eq!(solar.tour.system.star.name, star, "the tour put back");
+    assert!(!solar.fixed);
+    std::fs::write(std::path::Path::new(&dir).join("diagnose.txt"), notes).expect("notes");
+}
+
 /// A starbase visit from the approach to the climb out, at every moment
 /// `moments` names for it: a system whose ship holds for priority traffic
 /// and one whose does not (the first seeds with each, or `SOLAR_SEED` for

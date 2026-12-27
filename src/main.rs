@@ -3,6 +3,7 @@ mod artwork;
 mod browser;
 mod cli;
 mod config;
+mod diagnostics;
 mod dive3d;
 mod etc;
 mod format;

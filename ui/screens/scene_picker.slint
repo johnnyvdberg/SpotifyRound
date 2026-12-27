@@ -177,4 +177,15 @@ export component ScenePicker inherits Rectangle {
             App.show-visualizer(-1);
         }
     }
+
+    PillButton {
+        x: (parent.width - self.width) / 2;
+        y: 950px;
+        label: "Run diagnostics";
+        primary: false;
+        clicked => {
+            App.choosing = false;
+            App.run-diagnostics();
+        }
+    }
 }

@@ -3413,6 +3413,18 @@ impl Visual for Nautilus {
         self.voyage.travel(legs, self.seconds);
     }
 
+    /// Every sea of the circuit in turn, sailed on to the next at each step.
+    fn diagnose(&mut self, step: usize) -> Option<(String, Option<f64>)> {
+        if step >= self.seabed.order.len() {
+            return None;
+        }
+        if step > 0 {
+            self.voyage.travel(1, self.seconds);
+        }
+        let name = self.seas().map_or("the sea", |(names, here)| names[here]);
+        Some((format!("sea {} · {name}", step + 1), None))
+    }
+
     fn seas(&self) -> Option<(Vec<&'static str>, usize)> {
         self.visit?;
         let order = &self.seabed.order;

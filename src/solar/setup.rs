@@ -1361,6 +1361,8 @@ impl Solar {
             dust: [0.0; 3],
             dust_at: None,
             view_override: None,
+            diagnosis: None,
+            fixed: false,
             showcase: None,
             #[cfg(test)]
             drawn: Default::default(),

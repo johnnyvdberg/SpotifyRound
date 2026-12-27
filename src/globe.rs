@@ -1241,6 +1241,15 @@ impl Visual for Globe {
     fn texture(&self, frame: usize) -> wgpu::Texture {
         Globe::texture(self, frame)
     }
+
+    /// Six moments a minute and a half apart: the Earth round a good part
+    /// of a turn, day side and night.
+    fn diagnose(&mut self, step: usize) -> Option<(String, Option<f64>)> {
+        (step < 6).then(|| {
+            let t = step as f64 * 90.0;
+            (format!("earth · {t:.0} s"), Some(t))
+        })
+    }
 }
 
 #[cfg(test)]

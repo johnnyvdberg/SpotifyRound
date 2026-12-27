@@ -310,6 +310,9 @@ export global App {
     // which shows the scene picked: 0 the Earth, 1 the Nautilus, 2 the solar tour, -1 any.
     in-out property <bool> choosing: false;
     callback show-visualizer(int);
+    // Run every scene through everything it shows, timing each, and write
+    // a report (`diagnostics.rs`).
+    callback run-diagnostics();
     // The device pill on the player opens the picker of castable devices.
     callback open-devices();
     callback close-devices();

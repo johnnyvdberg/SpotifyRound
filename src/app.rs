@@ -115,6 +115,7 @@ pub fn run(settings: Settings) -> Result<()> {
         shared.idle_scenes.clone(),
         shared.idle_travel.clone(),
         shared.idle_orders.clone(),
+        shared.diagnose.clone(),
     );
 
     runtime.block_on(shared.bootstrap());
@@ -161,6 +162,8 @@ struct Shared {
     /// Orders from the solar tour's terminal, as page and row code, for the
     /// visualizer to hand its scene.
     idle_orders: Arc<std::sync::Mutex<Vec<(i32, i32)>>>,
+    /// A diagnostic run asked for, for the visualizer to take up.
+    diagnose: Arc<std::sync::Mutex<Option<crate::diagnostics::Request>>>,
 
     initial_auth: i32,
     poll_started: AtomicBool,
@@ -973,6 +976,7 @@ impl Shared {
             idle_scenes: Arc::new(AtomicU64::new(0)),
             idle_travel: Arc::new(AtomicI64::new(0)),
             idle_orders: Arc::new(std::sync::Mutex::new(Vec::new())),
+            diagnose: Arc::new(std::sync::Mutex::new(None)),
             initial_auth,
             poll_started: AtomicBool::new(false),
             auth_running: AtomicBool::new(false),
@@ -1084,6 +1088,10 @@ impl Shared {
         {
             let this = self.clone();
             app.on_show_visualizer(move |scene| this.show_visualizer(scene));
+        }
+        {
+            let this = self.clone();
+            app.on_run_diagnostics(move || this.run_diagnostics());
         }
         {
             let this = self.clone();
@@ -2377,6 +2385,16 @@ impl Shared {
             )));
         model.idle.manual = true;
         model.idle.dismissed = false;
+    }
+
+    /// "Run diagnostics" in the screensaver chooser: the visualizer shown,
+    /// and asked to run every scene through (`crate::diagnostics`), its
+    /// report beside the config file.
+    fn run_diagnostics(self: &Arc<Self>) {
+        let dir = crate::diagnostics::folder_for(&self.settings.config_file());
+        *self.diagnose.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(crate::diagnostics::Request { dir });
+        self.show_visualizer(0);
     }
 
     /// A tap on the visuals: back to the player, and stay there until playback

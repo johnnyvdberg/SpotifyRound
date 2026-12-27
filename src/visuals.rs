@@ -238,6 +238,23 @@ pub(crate) trait Visual: Send {
     /// An order from that terminal: the page it was given on and the code
     /// of the row chosen.
     fn order(&mut self, _page: i32, _code: i32) {}
+
+    /// A diagnostic run (`crate::diagnostics`): make ready step `step` of a
+    /// way through everything the scene shows, and say what it is and the
+    /// clock to draw it from (None: carry on from where it is). None past
+    /// the last step. Step 0 follows at least one frame drawn.
+    fn diagnose(&mut self, _step: usize) -> Option<(String, Option<f64>)> {
+        None
+    }
+
+    /// The run over: back to what the scene was showing.
+    fn end_diagnosis(&mut self) {}
+
+    /// Whether the scene is still making what it shows (maps, starfields):
+    /// a diagnostic step waits for it before it measures.
+    fn loading(&self) -> bool {
+        false
+    }
 }
 
 /// Render the selected scene while the visualizer is visible.
@@ -254,6 +271,7 @@ pub fn spawn(
     available: Arc<AtomicU64>,
     travel: Arc<AtomicI64>,
     orders: Arc<Mutex<Vec<(i32, i32)>>>,
+    diagnose: Arc<Mutex<Option<crate::diagnostics::Request>>>,
 ) {
     let spawned = std::thread::Builder::new()
         .name("visualizer".into())
@@ -368,6 +386,8 @@ pub fn spawn(
             let mut shown_hud = Hud::default();
             let mut shown_labels: Vec<BodyLabel> = Vec::new();
             let mut shown_console: Option<Console> = None;
+            // Until when a diagnostic run's result holds the HUD.
+            let mut notice: Option<Instant> = None;
 
             loop {
                 if !take_built(&mut renderers, &mut mask, &mut building, &mut slots) {
@@ -389,6 +409,37 @@ pub fn spawn(
                     deadline = last;
                     active = usize::MAX;
                     continue;
+                }
+                // A diagnostic run, once every scene that will build has.
+                let request = if building {
+                    None
+                } else {
+                    diagnose.lock().unwrap_or_else(|e| e.into_inner()).take()
+                };
+                if let Some(request) = request {
+                    if !run_diagnosis(&request, &ui, &gpu, &mut renderers, &mut sequences, &mut gpu_load) {
+                        return;
+                    }
+                    shown_hud = Hud::default();
+                    notice = Some(Instant::now() + Duration::from_secs(20));
+                    active = usize::MAX;
+                    last = Instant::now();
+                    deadline = last;
+                    continue;
+                }
+                // The run's result stays up a while before the scene's own
+                // HUD comes back.
+                if let Some(until) = notice
+                    && Instant::now() > until
+                {
+                    notice = None;
+                    let cleared = Hud::default();
+                    if ui
+                        .upgrade_in_event_loop(move |ui| ui.set_idle_hud(&cleared))
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
 
                 let now = Instant::now();
@@ -416,9 +467,12 @@ pub fn spawn(
                         return;
                     }
                     let cleared = Hud::default();
+                    let keep = notice.is_some();
                     if ui
                         .upgrade_in_event_loop(move |ui| {
-                            ui.set_idle_hud(&cleared);
+                            if !keep {
+                                ui.set_idle_hud(&cleared);
+                            }
                             ui.set_idle_labels(&[]);
                         })
                         .is_err()
@@ -470,6 +524,7 @@ pub fn spawn(
                 }
                 busy += begun.elapsed();
                 if let Some(hud) = renderer.hud()
+                    && notice.is_none()
                     && hud != shown_hud
                 {
                     shown_hud = hud.clone();
@@ -630,6 +685,144 @@ pub fn spawn(
     if let Err(err) = spawned {
         tracing::warn!(%err, "cannot start the visualizer thread");
     }
+}
+
+/// A diagnostic run (`crate::diagnostics`): every scene built, each through
+/// its steps (`Visual::diagnose`), each step loaded, warmed and then timed
+/// frame by frame; the frames shown as they go, the HUD saying where the
+/// run is. The report written where `request` says. False once the window
+/// has gone.
+fn run_diagnosis(
+    request: &crate::diagnostics::Request,
+    ui: &slint::Weak<AppWindow>,
+    gpu: &Graphics,
+    renderers: &mut [Option<Box<dyn Visual>>],
+    sequences: &mut [usize],
+    gpu_load: &mut crate::gpu::GpuLoad,
+) -> bool {
+    use crate::diagnostics::{self as d, Machine, Report, Spread};
+    let begun = Instant::now();
+    let mut report = Report {
+        started_unix: d::unix_now(),
+        before: Machine::now(&gpu.adapter),
+        ..Report::default()
+    };
+    tracing::info!(dir = %request.dir.display(), "diagnostic run started");
+    let seed = world_seed();
+    let hud = |title: &str, lines: Vec<(String, String)>| {
+        let hud = Hud {
+            title: title.to_owned(),
+            lines,
+            ..Hud::default()
+        };
+        ui.upgrade_in_event_loop(move |ui| ui.set_idle_hud(&hud)).is_ok()
+    };
+    for (index, scene) in Scene::ALL.iter().enumerate() {
+        let Some(renderer) = renderers[index].as_mut() else {
+            continue;
+        };
+        let name = format!("{scene:?}");
+        let mut clock = 0.0f64;
+        // Draw a frame and show it; its time on the thread.
+        let mut draw = |renderer: &mut Box<dyn Visual>, clock: f64| -> Option<Duration> {
+            let current = sequences[index];
+            let started = Instant::now();
+            if let Err(err) = renderer.render(gpu, clock, seed, current) {
+                tracing::warn!(%err, "drawing a diagnostic frame failed");
+            }
+            let took = started.elapsed();
+            let slot = index * SLOTS + current;
+            ui.upgrade_in_event_loop(move |ui| ui.show_idle_frame(slot)).ok()?;
+            sequences[index] = (current + 1) % SLOTS;
+            Some(took)
+        };
+        if draw(renderer, clock).is_none() {
+            return false;
+        }
+        let mut k = 0;
+        while let Some((label, at)) = renderer.diagnose(k) {
+            if let Some(at) = at {
+                clock = at;
+            }
+            tracing::info!(scene = %name, step = k, %label, "diagnostic step");
+            if !hud(
+                "DIAGNOSTICS",
+                vec![
+                    ("Scene".into(), name.clone()),
+                    ("Step".into(), format!("{}", k + 1)),
+                    ("Showing".into(), label.clone()),
+                ],
+            ) {
+                return false;
+            }
+            // Loaded, and warm.
+            let loading = Instant::now();
+            let mut load_frames = 0;
+            loop {
+                if draw(renderer, clock).is_none() {
+                    return false;
+                }
+                let _ = gpu.wait(GPU_TIMEOUT);
+                load_frames += 1;
+                let warm = load_frames >= d::WARM_FRAMES && !renderer.loading();
+                if warm || loading.elapsed() > d::LOAD_LIMIT {
+                    break;
+                }
+            }
+            let load_ms = loading.elapsed().as_secs_f32() * 1e3;
+            // The counters' baseline, then the timed frames, one at a time.
+            let _ = gpu_load.per_frame(0);
+            let mut cpu = Vec::with_capacity(d::FRAMES);
+            let mut whole = Vec::with_capacity(d::FRAMES);
+            for _ in 0..d::FRAMES {
+                clock += 1.0 / FPS as f64;
+                let started = Instant::now();
+                let Some(took) = draw(renderer, clock) else {
+                    return false;
+                };
+                let _ = gpu.wait(GPU_TIMEOUT);
+                cpu.push(took.as_secs_f32() * 1e3);
+                whole.push(started.elapsed().as_secs_f32() * 1e3);
+            }
+            let gpu_ms = gpu_load.per_frame(d::FRAMES as u32).or_else(|| gpu.gpu_ms());
+            report.steps.push(d::Step {
+                scene: name.clone(),
+                label,
+                load_ms,
+                load_frames,
+                frames: d::FRAMES,
+                cpu_ms: Spread::of(&cpu),
+                frame_ms: Spread::of(&whole),
+                gpu_ms,
+                over_budget: whole.iter().filter(|&&t| t > d::BUDGET_MS).count(),
+                over_double: whole.iter().filter(|&&t| t > 2.0 * d::BUDGET_MS).count(),
+                place: renderer.whereabouts().unwrap_or_default(),
+            });
+            k += 1;
+        }
+        renderer.end_diagnosis();
+    }
+    report.after = Machine::now(&gpu.adapter);
+    report.seconds = begun.elapsed().as_secs_f32();
+    report.summarise();
+    let (title, line) = match report.write(&request.dir) {
+        Ok(path) => {
+            tracing::info!(path = %path.display(), steps = report.steps.len(), "diagnostic run written");
+            ("DIAGNOSTICS DONE", path.display().to_string())
+        }
+        Err(err) => {
+            tracing::warn!(%err, "the diagnostic report could not be written");
+            ("DIAGNOSTICS FAILED", format!("{err:#}"))
+        }
+    };
+    let mut lines = vec![("Report".to_owned(), line)];
+    for s in &report.scenes {
+        lines.push((
+            s.scene.clone(),
+            format!("{:.1} ms mean · worst p95 {:.1} ms ({})", s.frame_ms_mean, s.frame_ms_worst_p95, s.worst_step),
+        ));
+    }
+    hud(title, lines)
 }
 
 /// How long to wait for the GPU, and the UI thread that submits for this one,

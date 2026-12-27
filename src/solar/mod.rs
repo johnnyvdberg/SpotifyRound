@@ -19,6 +19,7 @@
 mod bake;
 mod base_mesh;
 mod bodies;
+mod diagnose;
 pub mod console;
 mod encounters;
 mod frame;
@@ -397,6 +398,10 @@ pub(crate) struct Solar {
     dust_at: Option<f64>,
     /// A camera to use instead of the tour's, for the screenshots.
     view_override: Option<View>,
+    /// A diagnostic run under way (`diagnose`), and whether the scene's
+    /// clock is the tour's own time (no visits passing) while it is.
+    diagnosis: Option<diagnose::Diagnosis>,
+    fixed: bool,
     /// A battle's one ship to show alone, for the screenshots: its fleet's
     /// design and which ship (0 a capital, 1 an escort).
     showcase: Option<(u32, u32)>,
@@ -817,6 +822,13 @@ impl Solar {
     }
 
     fn render(&mut self, gpu: &Graphics, seconds: f64, frame: usize) -> Result<()> {
+        if self.fixed {
+            self.stream(seconds);
+            self.draw(gpu, seconds, frame);
+            self.update_hud(seconds);
+            self.update_labels(seconds);
+            return Ok(());
+        }
         let mut t = self.catch_up(seconds);
         if !self.pending.is_empty() {
             for order in std::mem::take(&mut self.pending) {
@@ -852,6 +864,18 @@ impl Visual for Solar {
 
     fn console(&self) -> Option<console::Console> {
         Some(self.console.clone())
+    }
+
+    fn diagnose(&mut self, step: usize) -> Option<(String, Option<f64>)> {
+        Solar::diagnose(self, step).map(|(label, t)| (label, Some(t)))
+    }
+
+    fn end_diagnosis(&mut self) {
+        Solar::end_diagnosis(self);
+    }
+
+    fn loading(&self) -> bool {
+        Solar::loading(self)
     }
 
     fn order(&mut self, page: i32, code: i32) {
