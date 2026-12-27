@@ -26,7 +26,7 @@ the frame spends its time is in [pipeline-optimization.md](perf/pipeline-optimiz
 - The same seed always gives the same world: a rock stands in the same place every time the boat
   passes it, and `places.rs` can name any moment of any visit.
 - A **swipe left** carries the boat on to the next leg, a **swipe right** back to the last, as a
-  short fast-forwarded passage behind a rush of bubbles; a **tap** fades back to the player.
+  short fast-forwarded passage, the drifting snow streaking past; a **tap** fades back to the player.
 - The course **weaves at every boundary**, so each sea gives way to the next in the middle of a turn
   rather than at an invisible line.
 - Each biome keeps its id in every per-biome table (the original eight first, the six newer seas
@@ -347,7 +347,7 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
 | The hull's motion and clearances | `dive3d::helm::survey::the_hull_moves_like_a_heavy_boat`; `HELM_LOG_DIR=<dir> cargo test --release survey -- --ignored` logs the voyages |
 | No pop-in from the scenery cache | `dive3d::world::tests::the_static_cache_never_lags_the_window` |
 | Biome shapes wrap with the heightmap | `dive3d::world::tests::the_biome_shapes_wrap`, `dive3d::heightmap::tests::the_seabed_has_relief_and_wraps` |
-| No bubble on the glass | `bubbles_keep_off_the_glass`, `bubbles_never_pop` |
+| No bubble on the glass | kept by the sprite shader (`vs_sprite`); `bubble_constants_match_the_shader`, `bubbles_never_pop` |
 | Sister submarines move like hulls | `dive3d::world::tests::submarines` |
 | Frame time per place on the Pi | `hotspots` (below) |
 | What each part and effect costs | `PI=<user>@<pi> deploy/bench-pi.sh features TAG`; the table is `docs/perf/feature-costs.md` |

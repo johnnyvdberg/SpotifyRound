@@ -106,7 +106,7 @@ pub fn all() -> Vec<Place> {
     }
     // How the Nautilus moves: setting itself across the cave's tunnel at its
     // mouth, well inside it and leaving it, and part way through a swipe's
-    // passage, the rush of bubbles at its height.
+    // passage, at its height.
     let cave = leg_of(super::world::CAVE, seed) as f64;
     for (name, at) in [("mouth", -0.05), ("deep", 0.4), ("far-mouth", 0.8)] {
         places.push(Place::new(format!("helm-cave-{name}"), cave + at, seed));

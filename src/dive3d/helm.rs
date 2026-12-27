@@ -19,7 +19,7 @@
 //!
 //! A swipe's passage is the voyage fast-forwarded: the climbs and dives run
 //! on the voyage's own clock, so the boat rides over the ground as it would
-//! have at cruising speed, only quicker, behind the rush of bubbles, while
+//! have at cruising speed, only quicker, the water's snow streaking past, while
 //! its attitude still turns no faster than a few times its cruising rate.
 //!
 //! In the lava cave, at dead slow, the helmsman sets the boat a little across
@@ -794,8 +794,8 @@ mod tests {
             if let Some(p) = last {
                 // No jumps from one frame to the next: gentle when cruising,
                 // quicker but still smooth in a swipe's fast passage.
-                // In a fast passage the rush of bubbles past the glass hides
-                // the boat following the seabed's steepest shelves.
+                // In a fast passage the boat follows the seabed's steepest
+                // shelves quicker.
                 let fast = pose.vel[0].abs() > 0.3;
                 let most = if fast { 0.08 } else { 0.01 };
                 assert!(
