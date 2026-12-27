@@ -165,24 +165,68 @@ fn default_config_dir() -> Option<PathBuf> {
         .map(|dirs| dirs.config_dir().to_path_buf())
 }
 
-/// Restrict a token file to the current user on Unix.
+/// Write a file only the current user can read (tokens, the client id).
+///
+/// On Unix the contents go to a new file created with mode 0600 from the
+/// start, so they are never readable by anyone else even for a moment, and
+/// that file is renamed over the old one: a crash leaves the old file or the
+/// new one, never half of one, and an old file with looser permissions is
+/// replaced rather than rewritten in place.
 pub fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
-    fs::write(path, contents).with_context(|| format!("writing {}", path.display()))?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("securing {}", path.display()))?;
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".{}.tmp", std::process::id()));
+        let staged = path.with_file_name(name);
+        // Left by a crash of a process with the same id: never reuse it.
+        let _ = fs::remove_file(&staged);
+        let written = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&staged)
+            .and_then(|mut file| {
+                file.write_all(contents)?;
+                file.sync_all()
+            })
+            .and_then(|()| fs::rename(&staged, path));
+        if let Err(err) = written {
+            let _ = fs::remove_file(&staged);
+            return Err(err).with_context(|| format!("writing {}", path.display()));
+        }
     }
+    #[cfg(not(unix))]
+    fs::write(path, contents).with_context(|| format!("writing {}", path.display()))?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn private_files_are_never_readable_by_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("spotify-round-private-{}", std::process::id()));
+        let path = dir.join("nested").join("tokens.json");
+        write_private(&path, b"first").unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        // An old file left world-readable is replaced, not rewritten in place.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, b"second").unwrap();
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        // Nothing staged is left behind.
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn parses_partial_configuration() {
