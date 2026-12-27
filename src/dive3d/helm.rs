@@ -80,7 +80,29 @@ pub struct Pose {
     pub indoors: bool,
     /// How far shut each window's iron shutters are, port, bow and stern.
     pub shutters: [f32; 3],
+    /// The window a moment ahead, for the static scenery to be placed for
+    /// before it is needed ([`Ahead`]).
+    pub ahead: Ahead,
 }
+
+/// Where the eye will be and how it will look [`LEAD`] seconds on at
+/// cruising pace, or, while the shutters are all shut, as they open: what
+/// the static scenery is placed for on its own thread, ready before the
+/// window gets there (`world::StaticCache`).
+#[derive(Clone, Copy, Debug)]
+pub struct Ahead {
+    pub pos: [f32; 3],
+    pub basis: [[f32; 3]; 3],
+    pub view: f32,
+    pub indoors: bool,
+    pub abeam: [f32; 2],
+    pub lane: bool,
+}
+
+/// How far ahead, in seconds, [`Ahead`] looks while cruising: well inside
+/// the time the static cache serves (`world::CACHE_CELL` at cruising speed,
+/// about three and a half seconds), and long enough for its build.
+const LEAD: f64 = 1.5;
 
 impl Pose {
     /// Whether all three shutters are shut: then nothing outside the salon
@@ -108,6 +130,14 @@ impl Pose {
             ],
             indoors: false,
             shutters: [0.0; 3],
+            ahead: Ahead {
+                pos: [x, y, corridor(x)],
+                basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                view: super::world::VIEW,
+                indoors: false,
+                abeam: [0.0, 1.0],
+                lane: false,
+            },
         }
     }
 }
@@ -665,17 +695,21 @@ impl Helm {
             roll,
         );
         // The eye's look turned round from port toward the bow, and up or
-        // down.
-        let (st, ct) = eye.turn.sin_cos();
-        let (se, ce) = (eye.tilt + shot_tilt()).sin_cos();
-        let level = [0, 1, 2].map(|i| ct * port[i] + st * nose[i]);
-        let right = [0, 1, 2].map(|i| ct * nose[i] - st * port[i]);
-        let out = [0, 1, 2].map(|i| ce * level[i] + se * up[i]);
-        let looking_up = [0, 1, 2].map(|i| ce * up[i] - se * level[i]);
-        let basis = [right, looking_up, out];
+        // down, and where it stands in the hull.
+        let sight = |eye: &windows::Eye, middle: [f32; 3]| {
+            let (st, ct) = eye.turn.sin_cos();
+            let (se, ce) = (eye.tilt + shot_tilt()).sin_cos();
+            let level = [0, 1, 2].map(|i| ct * port[i] + st * nose[i]);
+            let right = [0, 1, 2].map(|i| ct * nose[i] - st * port[i]);
+            let out = [0, 1, 2].map(|i| ce * level[i] + se * up[i]);
+            let looking_up = [0, 1, 2].map(|i| ce * up[i] - se * level[i]);
+            let [along, across, rise] = eye.at;
+            let pos =
+                [0, 1, 2].map(|i| middle[i] + along * nose[i] + across * port[i] + rise * up[i]);
+            (pos, [right, looking_up, out])
+        };
         let middle = [x, self.height.value + heave, z];
-        let [along, across, rise] = eye.at;
-        let pos = [0, 1, 2].map(|i| middle[i] + along * nose[i] + across * port[i] + rise * up[i]);
+        let (pos, basis) = sight(&eye, middle);
         let vel = if dt > 0.0 {
             [
                 (pos[0] - self.last_pos[0]) / dt,
@@ -692,18 +726,49 @@ impl Helm {
         // of, not the eye's turn: across the salon it changes once, behind
         // the shutters, rather than turning with the eye and the scenery
         // near the track coming and going as it does.
-        let (sk, ck) = look.keeping().turn().sin_cos();
+        let keep = |look: &windows::Look| {
+            let (sk, ck) = look.keeping().turn().sin_cos();
+            ([ck * sa + sk * ca, ck * ca - sk * sa], ck < 0.7)
+        };
+        let (abeam, lane) = keep(&look);
+        // A moment on, the hull further along its way at cruising pace.
+        // Settled at a window, the voyage says whether a crossing is about
+        // to begin; under way, the crossing goes on at its own pace.
+        let (later, lead) = if look.settled() {
+            let x = voyage.x + SPEED * LEAD;
+            (windows::look(seabed.seed, x), LEAD)
+        } else {
+            windows::ahead(&look, LEAD)
+        };
+        let eye_later = windows::eye(&later);
+        let way = nose[0].hypot(nose[2]).max(1e-6);
+        let gone = (SPEED * lead) as f32 / way;
+        let middle_later = [
+            middle[0] + nose[0] * gone,
+            middle[1],
+            middle[2] + nose[2] * gone,
+        ];
+        let (pos_later, basis_later) = sight(&eye_later, middle_later);
+        let (abeam_later, lane_later) = keep(&later);
         Pose {
             pos,
             basis,
             vel,
-            abeam: [ck * sa + sk * ca, ck * ca - sk * sa],
+            abeam,
             depth: depth_reading(pos[1]),
-            lane: ck < 0.7,
+            lane,
             view: eye.view,
             hull: [middle, nose, up, port],
             indoors: eye.indoors,
             shutters: windows::Window::ALL.map(|w| look.shut(w)),
+            ahead: Ahead {
+                pos: pos_later,
+                basis: basis_later,
+                view: eye_later.view,
+                indoors: eye_later.indoors,
+                abeam: abeam_later,
+                lane: lane_later,
+            },
         }
     }
 

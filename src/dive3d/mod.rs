@@ -564,7 +564,8 @@ pub(crate) struct Nautilus {
     voyage: Voyage,
     helm: Helm,
     /// The seabed of the current visit, and the visit it was made for.
-    seabed: Seabed,
+    /// Shared with the thread the still scenery is placed on.
+    seabed: std::sync::Arc<Seabed>,
     visit: Option<u64>,
     frame: Frame,
     seconds: f64,
@@ -2421,7 +2422,7 @@ impl Nautilus {
             ice_visit: None,
             voyage: Voyage::default(),
             helm: Helm::default(),
-            seabed: Seabed::blank(),
+            seabed: std::sync::Arc::new(Seabed::blank()),
             visit: None,
             underwater,
             lowpoly,
@@ -2487,7 +2488,14 @@ impl Nautilus {
         let seed = seed_of(visit);
         if self.visit != Some(visit) {
             // A new visit: a new seabed, and the boat settles onto it afresh.
-            self.seabed = Seabed::new(visit, seed);
+            self.seabed = std::sync::Arc::new(Seabed::new(visit, seed));
+            // Its still scenery placed ahead on a thread of its own; the
+            // tests' frames place it in step, the same whatever the timing.
+            self.static_cache = if cfg!(test) {
+                StaticCache::default()
+            } else {
+                StaticCache::background(self.seabed.clone())
+            };
             self.helm = Helm::default();
             self.terrain.clear();
             self.frame.forget_tunnel();

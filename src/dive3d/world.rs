@@ -2763,12 +2763,38 @@ fn cells_within(w: &World, size: f32, near: f32, far: f32, salt: u32) -> Cells {
 /// The static decor's placements, rebuilt only when the camera crosses a
 /// 0.5-unit cell: the smallest cell the static placers use. The frame copies
 /// the cached visible set, which is what the placers culled for the cell.
+#[derive(Default)]
 pub struct StaticCache {
     frame: Frame,
-    /// Where the window was and which way it looked when the cache was
-    /// built: a turn brings new things into view before the boat has moved
-    /// far, and the cached set must follow.
-    built: Option<([f32; 3], [f32; 3])>,
+    /// What it was placed for; none before it is first built.
+    placed: Option<Placed>,
+    /// Placed for the window exactly, with no margin: a test's reference
+    /// for what should be in view.
+    #[cfg(test)]
+    exact: bool,
+    /// The seabed it is placed over on its own thread, for the window a
+    /// moment ahead ([`Pose::ahead`]); without it (the tests and previews,
+    /// which must place the same whatever the timing) it is placed in the
+    /// frame that needs it.
+    worker: Option<std::sync::Arc<Seabed>>,
+    /// The build under way on that thread.
+    pending: Option<std::thread::JoinHandle<(Placed, Frame)>>,
+    /// A finished build not yet in use: placed for the window ahead, it
+    /// takes over once it covers the window as it is.
+    next: Option<(Placed, Frame)>,
+    /// How many times it was placed in the frame that needed it.
+    #[cfg(test)]
+    in_step: usize,
+}
+
+/// What a static frame was placed for.
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    /// Where the window was and which way it looked: a turn brings new
+    /// things into view before the boat has moved far, and the cached set
+    /// must follow.
+    at: [f32; 3],
+    out: [f32; 3],
     seed: f32,
     /// The distance it was placed out to ([`World::cull`]): the sight
     /// changes across a border, and a benchmark may turn the cull off.
@@ -2776,29 +2802,165 @@ pub struct StaticCache {
     /// The parts left out when it was placed ([`SKIPPED`]): some static
     /// placers read it, so a benchmark turning one off must build again.
     skipped: u64,
-    /// Placed for the window exactly, with no margin: a test's reference
-    /// for what should be in view.
-    #[cfg(test)]
-    exact: bool,
-    /// The view's half-width and lane it was placed for ([`Pose::view`],
-    /// [`Pose::lane`]).
+    /// The view's half-width ([`cached_view`]) and lane ([`Pose::lane`]).
     view: f32,
     lane: bool,
+    /// How far round the window may turn before it is no longer covered:
+    /// the cone was placed that much wider ([`World::slack`]).
+    turn: f32,
 }
 
-impl Default for StaticCache {
-    fn default() -> Self {
+impl Placed {
+    /// What `pose` needs the static frame placed for.
+    fn wanted(world: &World, pose: &Pose) -> Self {
         Self {
-            frame: Frame::new(),
-            built: None,
-            seed: f32::NAN,
-            cull: f32::NAN,
-            skipped: 0,
-            #[cfg(test)]
-            exact: false,
-            view: VIEW,
-            lane: false,
+            at: pose.pos,
+            out: pose.basis[2],
+            seed: world.seabed.seed,
+            cull: world.cull(),
+            skipped: SKIPPED.load(std::sync::atomic::Ordering::Relaxed),
+            view: cached_view(pose),
+            lane: pose.lane,
+            turn: if pose.indoors {
+                CACHE_TURN_INDOORS
+            } else {
+                CACHE_TURN
+            },
         }
+    }
+
+    /// Whether a frame placed for `self` serves one that `want`s: the same
+    /// seabed, parts and lane, a view at least as wide, and, by no more than
+    /// `share` of each margin, the window moved less than a cell, turned
+    /// less than the slack, and the sight longer by less than [`CACHE_SIGHT`]
+    /// (or shorter by less than a unit: placed further out is only a little
+    /// more to draw). Across a border the sight changes by a margin's worth
+    /// every second or so, as fast as the window turns.
+    fn covers(&self, want: &Placed, share: f32) -> bool {
+        let (a, b) = (self.at, want.at);
+        let moved = (a[0] - b[0]).hypot(a[2] - b[2]);
+        let turned = (0..3).map(|k| self.out[k] * want.out[k]).sum::<f32>();
+        self.seed == want.seed
+            && self.skipped == want.skipped
+            && want.cull - self.cull < CACHE_SIGHT * share
+            && self.cull - want.cull < 1.0 * share
+            && self.view >= want.view
+            && self.lane == want.lane
+            && moved <= CACHE_CELL * share
+            && turned >= (self.turn * share).cos()
+    }
+}
+
+impl StaticCache {
+    /// A cache placed on its own thread over `seabed`, the one the frames
+    /// will be built over.
+    pub fn background(seabed: std::sync::Arc<Seabed>) -> Self {
+        Self {
+            worker: Some(seabed),
+            ..Self::default()
+        }
+    }
+
+    /// Keep it placed for the window `world` looks out of: take up a build
+    /// finished on its own thread once it covers the window, and start the
+    /// next for the window ahead before this one runs out. Only if neither
+    /// covers the window is it placed here and now (the first frame, a new
+    /// visit, a swipe's jump), or, while the sea is hidden, not at all.
+    fn keep(&mut self, world: &World) {
+        let now = Placed::wanted(world, &world.pose);
+        if self.pending.as_ref().is_some_and(|p| p.is_finished()) {
+            self.collect();
+        }
+        self.take_next(&now);
+        let covered = |p: &Option<Placed>| p.is_some_and(|p| p.covers(&now, 1.0));
+        if !world.pose.blind() && !covered(&self.placed) {
+            if self.pending.is_some() {
+                let _span = tracing::trace_span!("static scenery wait").entered();
+                self.collect();
+                self.take_next(&now);
+            }
+            if !covered(&self.placed) {
+                #[cfg(test)]
+                let exact = {
+                    self.in_step += 1;
+                    self.exact
+                };
+                #[cfg(not(test))]
+                let exact = false;
+                let frame = std::mem::take(&mut self.frame);
+                let (placed, frame) = place_static(world, &world.pose, exact, frame);
+                (self.placed, self.frame) = (Some(placed), frame);
+            }
+        }
+        // The next, on the worker, once this one is half used: placed for
+        // the window as it is, or, where it is about to change in a way no
+        // margin covers (into the salon, as the shutters open), as it will
+        // be then.
+        let Some(seabed) = &self.worker else {
+            return;
+        };
+        if self.pending.is_some() || !std::ptr::eq(&**seabed, world.seabed) {
+            return;
+        }
+        let pose = &world.pose;
+        let ahead = ahead_pose(pose);
+        let changing = pose.blind() || ahead.indoors != pose.indoors || ahead.lane != pose.lane;
+        let target = if changing { ahead } else { *pose };
+        let want = Placed::wanted(world, &target);
+        let ready = |p: Option<&Placed>| p.is_some_and(|p| p.covers(&want, 0.5));
+        if ready(self.placed.as_ref()) || ready(self.next.as_ref().map(|(p, _)| p)) {
+            return;
+        }
+        let seabed = seabed.clone();
+        let t = world.t;
+        let spare = self.next.take().map(|(_, f)| f).unwrap_or_default();
+        self.pending = std::thread::Builder::new()
+            .name("dive3d scenery".into())
+            .spawn(move || {
+                let world = World {
+                    seabed: &seabed,
+                    pose: target,
+                    t,
+                    slack: 0.0,
+                };
+                place_static(&world, &target, false, spare)
+            })
+            .ok();
+    }
+
+    /// Put the next build in use if it covers the window as it is.
+    fn take_next(&mut self, now: &Placed) {
+        if self.next.as_ref().is_some_and(|(p, _)| p.covers(now, 1.0)) {
+            let (placed, frame) = self.next.take().expect("just seen");
+            (self.placed, self.frame) = (Some(placed), frame);
+        }
+    }
+
+    /// Wait for the build under way, and keep it as the next.
+    fn collect(&mut self) {
+        if let Some(done) = self.pending.take().and_then(|p| p.join().ok()) {
+            self.next = Some(done);
+        }
+    }
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The pose a moment ahead ([`Pose::ahead`]), whole.
+fn ahead_pose(pose: &Pose) -> Pose {
+    let a = pose.ahead;
+    Pose {
+        pos: a.pos,
+        basis: a.basis,
+        view: a.view,
+        indoors: a.indoors,
+        abeam: a.abeam,
+        lane: a.lane,
+        ..*pose
     }
 }
 
@@ -2807,6 +2969,8 @@ impl Default for StaticCache {
 /// cone), before the static cache is built again.
 const CACHE_CELL: f32 = 0.2;
 const CACHE_TURN: f32 = 0.04;
+/// How much further out the sight may reach before it is built again.
+const CACHE_SIGHT: f32 = 0.25;
 /// How far round it turns while the eye crosses the salon: it sweeps up to
 /// half a turn in a crossing, and at [`CACHE_TURN`] the cache would be built
 /// again every few frames; placed for a cone this much wider it is built a
@@ -2815,11 +2979,11 @@ const CACHE_TURN_INDOORS: f32 = 0.25;
 
 /// The view the static cache is placed for: the salon's widest while the
 /// eye is off the glass.
-fn cached_view(world: &World) -> f32 {
-    if world.pose.indoors {
-        crate::dive3d::helm::windows::WIDE.max(world.pose.view)
+fn cached_view(pose: &Pose) -> f32 {
+    if pose.indoors {
+        crate::dive3d::helm::windows::WIDE.max(pose.view)
     } else {
-        world.pose.view
+        pose.view
     }
 }
 
@@ -2874,37 +3038,31 @@ pub fn pack_slope(gx: f32, gz: f32) -> f32 {
     q(gx) * 1025.0 + q(gz)
 }
 
-pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
-    #[cfg(test)]
-    let begun = std::time::Instant::now();
-    frame.clear();
-    // With the salon's shutters all shut nothing of the sea shows: the
-    // salon alone, and the cache kept for when they open.
-    if world.pose.blind() {
-        salon(world, frame);
-        return;
-    }
+/// Each placer in a span of its own name, for Tracy (`profiling`).
+macro_rules! placer {
+    ($f:ident) => {
+        (|w: &World, f: &mut Frame| {
+            let _span = tracing::trace_span!(stringify!($f)).entered();
+            $f(w, f)
+        }) as Placer
+    };
+}
+
+/// The still scenery, placed into `frame` (cleared first) for `pose` with
+/// the cache's margin (none if `exact`) and bedded on the seabed: what it
+/// was placed for, and it.
+fn place_static(world: &World, pose: &Pose, exact: bool, mut frame: Frame) -> (Placed, Frame) {
+    let _span = tracing::trace_span!("static scenery").entered();
+    let placed = Placed::wanted(world, pose);
     let wood = carried(Surface::Wood, 1.5);
     let marble = fixed(Surface::Marble, 3.0);
     let rock = fixed(Surface::Rock, 3.0);
-    let basalt = fixed(Surface::Basalt, 3.0);
     let algae = carried(Surface::Kelp, 2.0);
-    let copper = carried(Surface::Copper, 1.0);
-    let skin = carried(Surface::Skin, 3.0);
-    // Each placer in a span of its own name, for Tracy (`profiling`).
-    macro_rules! placer {
-        ($f:ident) => {
-            (|w: &World, f: &mut Frame| {
-                let _span = tracing::trace_span!(stringify!($f)).entered();
-                $f(w, f)
-            }) as Placer
-        };
-    }
     // The placers whose every placement-time and sprite-time motion is now
     // the shader's: the shell hinge, the tube worms' sway, the crinoid wave,
     // the penguin flap, the narwhal body, the jellyfish's swimming and the
     // four sprite kinds.
-    let static_steps: [(Placer, Option<[f32; 4]>); 21] = [
+    let steps: [(Placer, Option<[f32; 4]>); 21] = [
         (placer!(rocks), None),
         (placer!(gardens), None),
         (placer!(reef), None),
@@ -2927,6 +3085,48 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
         (placer!(near_detail), None),
         (placer!(abyss_glow), None),
     ];
+    // Placed for a cone `turn` wider, and the cell the window may move,
+    // what comes into view before it is placed again is already there
+    // rather than appearing at the rim. While the eye crosses the salon its
+    // view widens and narrows: placed for the widest once.
+    let wide = World {
+        slack: if exact { 0.0 } else { placed.turn },
+        pose: Pose {
+            view: placed.view,
+            ..*pose
+        },
+        ..*world
+    };
+    frame.clear();
+    for (step, skin) in steps {
+        frame.style(skin);
+        step(&wide, &mut frame);
+    }
+    for (m, list) in frame
+        .solid
+        .iter_mut()
+        .chain(frame.glass.iter_mut())
+        .enumerate()
+    {
+        ground_all(&wide, m % mesh::Model::ALL.len(), list);
+    }
+    (placed, frame)
+}
+
+pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
+    #[cfg(test)]
+    let begun = std::time::Instant::now();
+    frame.clear();
+    // With the salon's shutters all shut nothing of the sea shows: the
+    // salon alone, and the cache kept for when they open.
+    cache.keep(world);
+    if world.pose.blind() {
+        salon(world, frame);
+        return;
+    }
+    let basalt = fixed(Surface::Basalt, 3.0);
+    let copper = carried(Surface::Copper, 1.0);
+    let skin = carried(Surface::Skin, 3.0);
     let steps: [(Placer, Option<[f32; 4]>); 20] = [
         // The salon rides with the hull, so it is placed afresh each frame.
         (placer!(salon), None),
@@ -2951,65 +3151,6 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
         (placer!(shafts), None),
         (placer!(particles), None),
     ];
-    let seed = world.seabed.seed;
-    let (at, out) = (world.pose.pos, world.pose.basis[2]);
-    let cull = world.cull();
-    let skipped = SKIPPED.load(std::sync::atomic::Ordering::Relaxed);
-    let view = cached_view(world);
-    let turn = if world.pose.indoors {
-        CACHE_TURN_INDOORS
-    } else {
-        CACHE_TURN
-    };
-    let stale = !cache.seed.eq(&seed)
-        || cache.skipped != skipped
-        || (cull - cache.cull).abs().partial_cmp(&0.25) != Some(std::cmp::Ordering::Less)
-        || cache.built.is_none_or(|(was, looked)| {
-            let moved = (at[0] - was[0]).hypot(at[2] - was[2]);
-            let turned = out[0] * looked[0] + out[1] * looked[1] + out[2] * looked[2];
-            moved > CACHE_CELL || turned < turn.cos()
-        })
-        || cache.view != view
-        || cache.lane != world.pose.lane;
-    if stale {
-        cache.frame.clear();
-        // The cache stands until the window has moved a cell or turned
-        // `turn`: placed for a cone that much wider, what comes into view in
-        // between is already there rather than appearing at the rim.
-        #[cfg(test)]
-        let slack = if cache.exact { 0.0 } else { turn };
-        #[cfg(not(test))]
-        let slack = turn;
-        // While the eye crosses the salon its view widens and narrows: the
-        // cache is placed for the widest once, rather than again each frame.
-        let pose = Pose { view, ..world.pose };
-        let wide = World {
-            slack,
-            pose,
-            ..*world
-        };
-        let world = &wide;
-        let _span = tracing::trace_span!("static scenery").entered();
-        for (step, skin) in static_steps {
-            cache.frame.style(skin);
-            step(world, &mut cache.frame);
-        }
-        let frame = &mut cache.frame;
-        for (m, list) in frame
-            .solid
-            .iter_mut()
-            .chain(frame.glass.iter_mut())
-            .enumerate()
-        {
-            ground_all(world, m % mesh::Model::ALL.len(), list);
-        }
-        cache.built = Some((at, out));
-        cache.view = view;
-        cache.lane = world.pose.lane;
-        cache.seed = seed;
-        cache.cull = cull;
-        cache.skipped = skipped;
-    }
     for (m, src) in cache.frame.solid.iter().enumerate() {
         frame.solid[m].extend_from_slice(src);
     }
@@ -13500,6 +13641,45 @@ fn abyss_glow(w: &World, f: &mut Frame) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With the still scenery placed ahead on its own thread, the frames
+    /// never place it themselves after the first, cruising or crossing the
+    /// salon: a worker that keeps up (here each build is waited for before
+    /// the next frame) leaves the frame no spike.
+    #[test]
+    fn the_scenery_is_placed_ahead() {
+        use super::super::helm::Helm;
+        use crate::voyage::Voyage;
+        super::super::helm::windows::FORCED.set(Some((
+            super::super::helm::windows::Window::Port,
+            super::super::helm::windows::Window::Bow,
+        )));
+        let seed = super::super::seed_of(0);
+        let seabed = std::sync::Arc::new(Seabed::new(0, seed));
+        let (mut voyage, mut helm) = (Voyage::default(), Helm::default());
+        let mut frame = Frame::new();
+        let mut cache = StaticCache::background(seabed.clone());
+        // From the middle of the coral to past the crossing into the next sea.
+        let from = crate::voyage::leg_seconds(1, 0.5);
+        let mut crossed = false;
+        for k in 0..(170 * 20) {
+            let seconds = from + f64::from(k) / 20.0;
+            let pose = helm.steer(&seabed, voyage.advance(seconds, seed), seconds);
+            crossed |= pose.blind();
+            let world = World {
+                seabed: &seabed,
+                pose,
+                t: seconds as f32,
+                slack: 0.0,
+            };
+            build(&world, &mut frame, &mut cache);
+            if cache.pending.is_some() {
+                cache.collect();
+            }
+        }
+        assert!(crossed, "the run never crossed the salon");
+        assert_eq!(cache.in_step, 1, "placed in step after the first frame");
+    }
 
     /// A plank lying on the seabed is bedded a little of its thickness; a
     /// stone, or a plank stood on end, the full few centimetres.

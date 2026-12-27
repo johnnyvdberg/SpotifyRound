@@ -2722,3 +2722,39 @@ dive3d frame: mean 8.693 ms
 leaving at **14.59 ms**; the next are the trench leaving (14.02) and Atlantis
 leaving (13.12). Every leg still fits inside the 16.67 ms 60 Hz budget.
 `DIVE3D_HOTSPOT_FRAMES=3 hotspots` was the source of the per-place numbers.
+
+## 73. The static cache placed ahead, on its own thread
+
+Measured over five minutes of the voyage around a crossing of the salon, the
+static cache's rebuilds were the frame's spikes. The CPU build was 0.4-0.6 ms
+median, but a rebuild took 3-4 ms when cruising (every ~3.6 s, on the cell)
+and 5-8 ms in the salon. In the salon the wide view and the turning eye
+rebuilt it about every second. At a border the sight changes by a margin
+every second or so too, and every crossing is at a border. `rocks` is about a
+third of a rebuild; the rest is spread over the other twenty placers.
+
+The cache is now placed on a thread of its own (`StaticCache::background`).
+When half of any margin (cell, turn or sight) is used, a worker places the
+next frame for the window as it is. Where the window is about to change in a
+way no margin covers, it places for the window as it will be: into the salon,
+the shutters opening, or what is kept off the glass switching. The helm gives
+that ahead (`Pose::ahead`, 1.5 s on or as the shutters open). The frame takes
+the new set up as soon as it covers the window, and only places it itself if
+nothing does: the first frame, a new visit, a swipe's jump. Tests and
+previews keep placing it in step, so their pixels do not depend on timing.
+
+The same five minutes, this container (4 cores), CPU build per frame:
+
+| | in step | ahead |
+|---|---|---|
+| frames over 3 ms | 37-101 | 1-4 |
+| p99.9 | 4.1-6.0 ms | 1.9-2.3 ms |
+| max | 10.4-11.0 ms | 3.2-5.3 ms |
+| frames placed in step | every rebuild | the first |
+
+What is left in the tail is the per-frame placers (shoals, divers, the salon).
+The worker's own cost is a build every ~1.4 s on a spare core. On the Pi this
+moves the rebuild (about 1.5-2 times these figures) off the frame. To be
+confirmed there with `deploy/bench-pi.sh run`; the salon's steps are in the
+benchmark.
+
