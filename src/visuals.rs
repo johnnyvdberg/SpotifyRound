@@ -436,7 +436,7 @@ pub fn spawn(
                     diagnose.lock().unwrap_or_else(|e| e.into_inner()).take()
                 };
                 if let Some(request) = request {
-                    if !run_diagnosis(&request, &ui, &gpu, &mut renderers, &mut sequences, &mut gpu_load) {
+                    if !run_diagnosis(&request, &ui, &gpu, &running, &mut renderers, &mut sequences) {
                         return;
                     }
                     shown_hud = Hud::default();
@@ -706,28 +706,33 @@ pub fn spawn(
     }
 }
 
-/// A diagnostic run (`crate::diagnostics`): every scene built, each through
-/// its steps (`Visual::diagnose`), each step loaded, warmed and then timed
-/// frame by frame; the frames shown as they go, the HUD saying where the
-/// run is. The report written where `request` says. False once the window
-/// has gone.
+/// A benchmark (`crate::diagnostics`, which says how each step is timed):
+/// every scene built, each through its steps (`Visual::diagnose`) on the
+/// benchmark's own seed. The report written where `request` says, also when
+/// the run is cut short by the visualizer closing (`running`). False once
+/// the window has gone.
 fn run_diagnosis(
     request: &crate::diagnostics::Request,
     ui: &slint::Weak<AppWindow>,
     gpu: &Graphics,
+    running: &AtomicBool,
     renderers: &mut [Option<Box<dyn Visual>>],
     sequences: &mut [usize],
-    gpu_load: &mut crate::gpu::GpuLoad,
 ) -> bool {
-    use crate::diagnostics::{self as d, Machine, Report, Spread};
+    use crate::diagnostics::{self as d, Baseline, Clocks, Machine, Report, Spread};
     let begun = Instant::now();
+    let seed = d::SEED;
     let mut report = Report {
+        format: d::FORMAT,
         started_unix: d::unix_now(),
-        before: Machine::now(&gpu.adapter),
+        seed,
+        frames_per_step: d::FRAMES,
+        warm_frames: d::WARM_FRAMES,
+        machine: Machine::now(&gpu.adapter, gpu.profiling()),
+        before: Clocks::now(),
         ..Report::default()
     };
-    tracing::info!(dir = %request.dir.display(), "diagnostic run started");
-    let seed = world_seed();
+    tracing::info!(dir = %request.dir.display(), "benchmark started");
     let hud = |title: &str, lines: Vec<(String, String)>| {
         let hud = Hud {
             title: title.to_owned(),
@@ -736,109 +741,178 @@ fn run_diagnosis(
         };
         ui.upgrade_in_event_loop(move |ui| ui.set_idle_hud(&hud)).is_ok()
     };
-    for (index, scene) in Scene::ALL.iter().enumerate() {
+    // The UI's own share of the GPU: a second with nothing drawn, the HUD
+    // cleared so nothing on it animates.
+    if !hud("", Vec::new()) {
+        return false;
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let busy = crate::gpu::engine_busy();
+    std::thread::sleep(Duration::from_secs(1));
+    if let (Some((bin0, render0)), Some((bin1, render1))) = (busy, crate::gpu::engine_busy()) {
+        report.idle = Baseline {
+            bin_ms_per_s: Some(bin1.saturating_sub(bin0) as f32 / 1e6),
+            render_ms_per_s: Some(render1.saturating_sub(render0) as f32 / 1e6),
+        };
+    }
+    let total = Scene::ALL.len();
+    'scenes: for (index, scene) in Scene::ALL.iter().enumerate() {
         let Some(renderer) = renderers[index].as_mut() else {
             continue;
         };
         let name = format!("{scene:?}");
         let mut clock = 0.0f64;
-        // Draw a frame and show it; its time on the thread.
-        let mut draw = |renderer: &mut Box<dyn Visual>, clock: f64| -> Option<Duration> {
+        // Draw a frame, shown or not; its time on the thread.
+        let mut draw = |renderer: &mut Box<dyn Visual>, clock: f64, show: bool| -> Option<Duration> {
             let current = sequences[index];
             let started = Instant::now();
             if let Err(err) = renderer.render(gpu, clock, seed, current) {
-                tracing::warn!(%err, "drawing a diagnostic frame failed");
+                tracing::warn!(%err, "drawing a benchmark frame failed");
             }
             let took = started.elapsed();
-            let slot = index * SLOTS + current;
-            ui.upgrade_in_event_loop(move |ui| ui.show_idle_frame(slot)).ok()?;
+            if show {
+                let slot = index * SLOTS + current;
+                ui.upgrade_in_event_loop(move |ui| ui.show_idle_frame(slot)).ok()?;
+            }
             sequences[index] = (current + 1) % SLOTS;
             Some(took)
         };
-        if draw(renderer, clock).is_none() {
+        // A frame on the benchmark's seed before the first step, so the
+        // scene's visit is the benchmark's.
+        if draw(renderer, clock, true).is_none() {
             return false;
         }
+        let _ = gpu.wait(GPU_TIMEOUT);
         let mut k = 0;
         while let Some((label, at)) = renderer.diagnose(k) {
+            if !running.load(Ordering::Relaxed) {
+                report.aborted = true;
+                renderer.end_diagnosis();
+                break 'scenes;
+            }
             if let Some(at) = at {
                 clock = at;
             }
-            tracing::info!(scene = %name, step = k, %label, "diagnostic step");
+            tracing::info!(scene = %name, step = k, %label, "benchmark step");
             if !hud(
-                "DIAGNOSTICS",
+                "BENCHMARK",
                 vec![
-                    ("Scene".into(), name.clone()),
+                    ("Scene".into(), format!("{name} ({}/{total})", index + 1)),
                     ("Step".into(), format!("{}", k + 1)),
                     ("Showing".into(), label.clone()),
                 ],
             ) {
                 return false;
             }
-            // Loaded, and warm.
+            // Loaded and warm, shown as it goes.
             let loading = Instant::now();
             let mut load_frames = 0;
+            let mut load_timed_out = false;
             loop {
-                if draw(renderer, clock).is_none() {
+                if draw(renderer, clock, true).is_none() {
                     return false;
                 }
                 let _ = gpu.wait(GPU_TIMEOUT);
                 load_frames += 1;
-                let warm = load_frames >= d::WARM_FRAMES && !renderer.loading();
-                if warm || loading.elapsed() > d::LOAD_LIMIT {
+                if load_frames >= d::WARM_FRAMES && !renderer.loading() {
+                    break;
+                }
+                if loading.elapsed() > d::LOAD_LIMIT {
+                    load_timed_out = true;
+                    tracing::warn!(scene = %name, %label, "still loading; timed as it is");
                     break;
                 }
             }
             let load_ms = loading.elapsed().as_secs_f32() * 1e3;
-            // The counters' baseline, then the timed frames, one at a time.
-            let _ = gpu_load.per_frame(0);
+            // Quiet: the HUD cleared and nothing shown, so the UI is not
+            // redrawing while the step is timed.
+            if !hud("", Vec::new()) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            let machine = Clocks::now();
+            let first = clock + 1.0 / FPS as f64;
+            let before = crate::gpu::engine_busy();
             let mut cpu = Vec::with_capacity(d::FRAMES);
+            let mut done = Vec::with_capacity(d::FRAMES);
             let mut whole = Vec::with_capacity(d::FRAMES);
+            let mut timeouts = 0;
             for _ in 0..d::FRAMES {
                 clock += 1.0 / FPS as f64;
                 let started = Instant::now();
-                let Some(took) = draw(renderer, clock) else {
+                let Some(took) = draw(renderer, clock, false) else {
                     return false;
                 };
-                let _ = gpu.wait(GPU_TIMEOUT);
+                let mark = gpu.mark();
+                let finished = gpu.wait_for(&mark, GPU_TIMEOUT);
+                if finished.is_none() {
+                    timeouts += 1;
+                }
                 cpu.push(took.as_secs_f32() * 1e3);
+                done.push(finished.unwrap_or(GPU_TIMEOUT).as_secs_f32() * 1e3);
                 whole.push(started.elapsed().as_secs_f32() * 1e3);
             }
-            let gpu_ms = gpu_load.per_frame(d::FRAMES as u32).or_else(|| gpu.gpu_ms());
+            let engines = match (before, crate::gpu::engine_busy()) {
+                (Some((bin0, render0)), Some((bin1, render1))) => (
+                    Some(bin1.saturating_sub(bin0) as f32 / 1e6 / d::FRAMES as f32),
+                    Some(render1.saturating_sub(render0) as f32 / 1e6 / d::FRAMES as f32),
+                ),
+                _ => (None, None),
+            };
             report.steps.push(d::Step {
                 scene: name.clone(),
+                index: k,
                 label,
+                clock: first,
                 load_ms,
                 load_frames,
+                load_timed_out,
                 frames: d::FRAMES,
                 cpu_ms: Spread::of(&cpu),
+                gpu_done_ms: Spread::of(&done),
                 frame_ms: Spread::of(&whole),
-                gpu_ms,
+                gpu_timeouts: timeouts,
+                gpu_bin_ms: engines.0,
+                gpu_render_ms: engines.1,
+                gpu_timer_ms: gpu.gpu_ms(),
                 over_budget: whole.iter().filter(|&&t| t > d::BUDGET_MS).count(),
                 over_double: whole.iter().filter(|&&t| t > 2.0 * d::BUDGET_MS).count(),
                 place: renderer.whereabouts().unwrap_or_default(),
+                machine,
+                raw_cpu_ms: cpu,
+                raw_gpu_done_ms: done,
+                raw_frame_ms: whole,
             });
+            // The step's last frame, for whoever is watching.
+            if draw(renderer, clock, true).is_none() {
+                return false;
+            }
             k += 1;
         }
         renderer.end_diagnosis();
     }
-    report.after = Machine::now(&gpu.adapter);
+    report.after = Clocks::now();
     report.seconds = begun.elapsed().as_secs_f32();
     report.summarise();
     let (title, line) = match report.write(&request.dir) {
         Ok(path) => {
-            tracing::info!(path = %path.display(), steps = report.steps.len(), "diagnostic run written");
-            ("DIAGNOSTICS DONE", path.display().to_string())
+            tracing::info!(path = %path.display(), steps = report.steps.len(), aborted = report.aborted, "benchmark written");
+            let title = if report.aborted { "BENCHMARK STOPPED" } else { "BENCHMARK DONE" };
+            (title, path.display().to_string())
         }
         Err(err) => {
-            tracing::warn!(%err, "the diagnostic report could not be written");
-            ("DIAGNOSTICS FAILED", format!("{err:#}"))
+            tracing::warn!(%err, "the benchmark report could not be written");
+            ("BENCHMARK FAILED", format!("{err:#}"))
         }
     };
     let mut lines = vec![("Report".to_owned(), line)];
     for s in &report.scenes {
         lines.push((
             s.scene.clone(),
-            format!("{:.1} ms mean · worst p95 {:.1} ms ({})", s.frame_ms_mean, s.frame_ms_worst_p95, s.worst_step),
+            format!(
+                "{:.1} ms mean · worst p95 {:.1} ms ({})",
+                s.frame_ms_mean, s.frame_ms_worst_p95, s.worst_step
+            ),
         ));
     }
     hud(title, lines)
@@ -885,6 +959,126 @@ fn pace(deadline: Instant) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every scene's benchmark plan, walked headless: each step made ready
+    /// and a frame drawn at its moment, the scene where it said, the plan
+    /// the same both times through, and the scene back to itself after.
+    /// Each step's label and frame time to `bench-plan.txt` in
+    /// `SOLAR_SHOTS_DIR`, with a frame of every tenth step.
+    #[test]
+    #[ignore = "builds every scene; needs a working GPU adapter"]
+    fn benchmark_plans() {
+        let dir = std::env::var("SOLAR_SHOTS_DIR").unwrap_or_else(|_| "target/solar-shots".into());
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let only = std::env::var("BENCH_SCENES").ok();
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let seed = crate::diagnostics::SEED;
+        let mut notes = String::new();
+        for scene in Scene::ALL {
+            if only.as_ref().is_some_and(|o| !o.split(',').any(|s| s.eq_ignore_ascii_case(&format!("{scene:?}")))) {
+                continue;
+            }
+            let mut visual = scene.build(&gpu).expect("the scene");
+            let mut labels = Vec::new();
+            for pass in 0..2 {
+                visual.render(&gpu, 0.0, seed, 0).expect("a frame");
+                let mut clock = 0.0;
+                let mut k = 0;
+                while let Some((label, at)) = visual.diagnose(k) {
+                    clock = at.unwrap_or(clock);
+                    if pass == 0 {
+                        // Every tenth step is loaded as the runner loads it
+                        // (`Visual::loading`), and saved.
+                        let loaded = if k % 10 == 0 {
+                            let begun = Instant::now();
+                            loop {
+                                visual.render(&gpu, clock, seed, 0).expect("a frame");
+                                let _ = gpu.wait(GPU_TIMEOUT);
+                                if !visual.loading() {
+                                    break format!("loaded in {:.1} s", begun.elapsed().as_secs_f32());
+                                }
+                                assert!(
+                                    begun.elapsed() < crate::diagnostics::LOAD_LIMIT * 3,
+                                    "{scene:?} step {k}: never done loading"
+                                );
+                            }
+                        } else {
+                            String::new()
+                        };
+                        let begun = Instant::now();
+                        for _ in 0..3 {
+                            visual.render(&gpu, clock, seed, 0).expect("a frame");
+                            let _ = gpu.wait(GPU_TIMEOUT);
+                        }
+                        let ms = begun.elapsed().as_secs_f32() * 1e3 / 3.0;
+                        let place = visual.whereabouts().unwrap_or_default();
+                        // A lens scene's step names what it shows.
+                        if matches!(scene, Scene::Observatory | Scene::Microscope) {
+                            assert!(label.starts_with(&place), "{scene:?} step {k}: {label} shows {place}");
+                        }
+                        notes.push_str(&format!("{scene:?} {k:03} {label} | {place} | {ms:.1} ms {loaded}\n"));
+                        if k % 10 == 0 {
+                            let pixels = read_back(&gpu, &visual.texture(0));
+                            let size = visual.texture(0).width();
+                            image::save_buffer(
+                                std::path::Path::new(&dir).join(format!("bench-{scene:?}-{k:03}.png")),
+                                &pixels,
+                                size,
+                                size,
+                                image::ExtendedColorType::Rgba8,
+                            )
+                            .expect("a frame");
+                        }
+                        labels.push(label);
+                    } else {
+                        assert_eq!(labels.get(k), Some(&label), "{scene:?} step {k} differs");
+                    }
+                    k += 1;
+                }
+                assert_eq!(k, labels.len(), "{scene:?}");
+                assert!(k > 0, "{scene:?} has no steps");
+                visual.end_diagnosis();
+            }
+            notes.push_str(&format!("{scene:?}: {} steps\n", labels.len()));
+        }
+        std::fs::write(std::path::Path::new(&dir).join("bench-plan.txt"), notes).expect("notes");
+    }
+
+    /// A texture's RGBA8 pixels.
+    fn read_back(gpu: &Graphics, texture: &wgpu::Texture) -> Vec<u8> {
+        let (w, h) = (texture.width(), texture.height());
+        let row = (w * 4).div_ceil(256) * 256;
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bench read back"),
+            size: u64::from(row * h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        gpu.queue.submit(Some(encoder.finish()));
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let data = slice.get_mapped_range().expect("mapped");
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            let start = (y * row) as usize;
+            out.extend_from_slice(&data[start..start + (w * 4) as usize]);
+        }
+        out
+    }
 
     /// A minute of the display and the producer in virtual time, to see what
     /// each pacing does to the frames. The UI shows a new image at each refresh

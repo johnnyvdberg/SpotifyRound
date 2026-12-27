@@ -30,7 +30,7 @@ pub const GM_SUN: f64 = 1.327_124e11;
 
 /// What a body is made of, which decides how its maps are painted. The
 /// numbers are the shader's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Terran = 0,
     Desert = 1,

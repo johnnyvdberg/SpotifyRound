@@ -1468,3 +1468,78 @@ fn jump_costs() {
         }
     }
 }
+
+/// Each kind of structure in orbit round a starbase's world, the camera
+/// brought up to the first of it in view on the way in:
+/// `starbase-orbit-<kind>.png` in `SOLAR_SHOTS_DIR`.
+#[test]
+#[ignore = "writes screenshots; needs a working GPU adapter"]
+fn starbase_orbiters() {
+    use super::starbase::mesh::piece;
+    let dir = std::env::var("SOLAR_SHOTS_DIR").unwrap_or_else(|_| "target/solar-shots".into());
+    std::fs::create_dir_all(&dir).expect("a screenshot directory");
+    let gpu = crate::gpu::headless().expect("a GPU adapter");
+    let seed = (0..600u64)
+        .find(|&s| Tour::new(System::generate(s), System::generate(s + 1)).base.is_some())
+        .expect("a tour with a starbase");
+    let mut solar = Solar::with_seed(&gpu, seed);
+    wait_for_models(&mut solar, &gpu);
+    let approach = solar
+        .tour
+        .segments
+        .iter()
+        .find(|s| matches!(s.phase, Phase::Base(_, tour::BaseStage::Approach)))
+        .copied()
+        .expect("an approach");
+    let t = approach.start + approach.duration * 0.2;
+    settle(&mut solar, &gpu, t);
+    let view = solar.tour.view(t);
+    let base = view.base.expect("the base in view");
+    assert!(!base.inside, "the approach starts outside");
+    let metre = 1.0 / (system::KM * 1000.0);
+    let world = |d: [f64; 3]| {
+        let b = base.basis;
+        add(add(scale(b[0], d[0]), scale(b[1], d[1])), scale(b[2], d[2]))
+    };
+    let orbiters = super::starbase::orbit::orbiters(&base);
+    for (kind, name, reach) in [
+        (piece::ORBIT_STATION, "station", 9000.0),
+        (piece::ORBIT_SPIRE, "spire", 8000.0),
+        (piece::ORBIT_PLATFORM, "platform", 4500.0),
+        (piece::ORBIT_ARRAY, "array", 1300.0),
+    ] {
+        let Some(o) = orbiters.iter().find(|o| o.piece == kind) else {
+            println!("no {name} in view");
+            continue;
+        };
+        let at = [o.at.x as f64, o.at.y as f64, o.at.z as f64];
+        // From the world's side of it, a little round and above, lit by
+        // the star behind the camera.
+        let sun = normalize(base.sun);
+        let from = normalize(add(sun, [0.3, 0.4, 0.0]));
+        let eye = add(at, scale(from, reach * o.size as f64));
+        let mut b = base;
+        b.ship = eye;
+        let forward = normalize(sub(at, eye));
+        b.heading = forward;
+        let mut v = view;
+        v.position = add(view.position, scale(world(sub(eye, base.ship)), metre));
+        v.forward = normalize(world(forward));
+        let side = normalize(tour::cross_of(v.forward, view.up));
+        v.up = normalize(tour::cross_of(side, v.forward));
+        v.base = Some(b);
+        solar.view_override = Some(v);
+        settle(&mut solar, &gpu, t);
+        solar.draw(&gpu, t, 0);
+        let pixels = read_texture(&gpu, &solar.frames[0].texture);
+        image::save_buffer(
+            std::path::Path::new(&dir).join(format!("starbase-orbit-{name}.png")),
+            &pixels,
+            SIZE,
+            SIZE,
+            image::ExtendedColorType::Rgba8,
+        )
+        .expect("a screenshot");
+    }
+    solar.view_override = None;
+}

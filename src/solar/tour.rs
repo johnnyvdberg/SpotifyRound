@@ -640,6 +640,12 @@ pub(crate) fn scale(a: [f64; 3], s: f64) -> [f64; 3] {
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
+/// `cross`, for the tests.
+#[cfg(test)]
+pub(crate) fn cross_of(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    cross(a, b)
+}
+
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],

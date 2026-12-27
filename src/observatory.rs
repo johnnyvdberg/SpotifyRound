@@ -821,6 +821,17 @@ impl Visual for Observatory {
         Some(TARGETS[self.shown].name.to_string())
     }
 
+    /// Every target of the visit, in its order, settled a quarter of a
+    /// minute into its hold.
+    fn diagnose(&mut self, step: usize) -> Option<(String, Option<f64>)> {
+        self.seed?;
+        let index = *self.order.get(step)?;
+        let clock = 10_000.0 + step as f64 * 1_000.0;
+        (self.origin, self.offset, self.pending) = (step as i64, step as i64, 0);
+        self.since = clock - (SLEW + 15.0);
+        Some((TARGETS[index].name.to_string(), Some(clock)))
+    }
+
     fn hud(&self) -> Option<Hud> {
         let target = &TARGETS[self.shown];
         let mut lines = vec![(target.name.to_string(), target.what.to_string())];

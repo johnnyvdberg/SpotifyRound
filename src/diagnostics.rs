@@ -1,13 +1,35 @@
-//! The diagnostic run: a tap on "Run diagnostics" in the screensaver
-//! chooser sends the visualizer thread through every scene, and in each
-//! through everything it shows (`Visual::diagnose`: the Earth round its
-//! turn, every sea of the Nautilus' circuit, every stretch of a solar tour,
-//! every encounter, a starbase visit, a world of each kind). At each step
-//! it waits for the scene to finish loading, then draws a run of frames one
-//! at a time, each waited for on the GPU, and keeps their timings. The
-//! report goes to `diagnostics/` beside the config file: a JSON file with
-//! the machine's state and every step's figures, and a CSV of the steps to
-//! sort and chart.
+//! The benchmark: "Run benchmark" in the screensaver chooser sends the
+//! visualizer thread through every scene, and in each through everything it
+//! shows (`Visual::diagnose`): the Earth round its turn, every sea of the
+//! Nautilus' circuit, every stretch of a solar tour and every stage of a
+//! starbase visit, every encounter, a world of each kind, every target of
+//! the observatory and every slide under each of the microscope's
+//! objectives. Every step is a fixed moment of a fixed seed, so two runs
+//! draw the same frames and their figures can be set side by side.
+//!
+//! How a step is timed, so its figures are the scene's own:
+//!
+//! - It is loaded first (maps, starfields, meshes: `Visual::loading`) and
+//!   warmed (`WARM_FRAMES`, new pipelines and uploads), those frames shown so
+//!   the run can be watched; how long that took is its `load_ms`.
+//! - Then the HUD is cleared and nothing more is shown until the step is
+//!   done, so the UI does not redraw over it; `FRAMES` frames are drawn one at
+//!   a time, each waited for on the GPU before the next is begun, so nothing
+//!   of one frame overlaps another.
+//! - Each frame: the thread's time recording it (`cpu_ms`), the time from
+//!   its submission to the GPU being done (`gpu_done_ms`, which on the Pi
+//!   includes the queue's handover to the UI thread), and the two together
+//!   (`frame_ms`); every frame's raw figures are kept.
+//! - The V3D's own engine counters over the step (`gpu_stats`): binning
+//!   (geometry) and render (pixels) busy time a frame. Timer queries where
+//!   the adapter has them instead (`gpu_timer_ms`).
+//! - The SoC's temperature, clocks and throttling at each step, to tell a
+//!   slow step from a hot or throttled machine.
+//! - A baseline before the first step: the GPU busy time a second with no
+//!   scene drawing, the UI's own share, to subtract.
+//!
+//! The report goes to `diagnostics/` beside the config file: a JSON file of
+//! everything and a CSV of the steps.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -15,14 +37,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use serde::Serialize;
 
-/// Frames drawn and timed at each step, and frames drawn first, untimed,
-/// so the step's first frames (new pipelines, uploads) are not its figures.
-pub const FRAMES: usize = 120;
-pub const WARM_FRAMES: usize = 10;
+/// Frames timed at each step, and drawn untimed first.
+pub const FRAMES: usize = 60;
+pub const WARM_FRAMES: usize = 8;
 /// Longest a step waits for its scene to finish loading.
 pub const LOAD_LIMIT: Duration = Duration::from_secs(90);
 /// A frame's budget at the display's 60 Hz, in ms.
 pub const BUDGET_MS: f32 = 1000.0 / 60.0;
+/// The seed every scene is drawn with: the same visit every run.
+pub const SEED: u64 = 0x5eed_2026;
+/// The report's layout, raised when a field changes meaning.
+pub const FORMAT: u32 = 2;
 
 /// What started a run: where its report goes.
 #[derive(Clone, Debug)]
@@ -37,10 +62,11 @@ pub fn folder_for(config: &Path) -> PathBuf {
         .map_or_else(|| PathBuf::from("diagnostics"), |dir| dir.join("diagnostics"))
 }
 
-/// Figures over a run of frame times, ms.
+/// Figures over a run of times, ms.
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Spread {
     pub mean: f32,
+    pub min: f32,
     pub p50: f32,
     pub p95: f32,
     pub p99: f32,
@@ -57,6 +83,7 @@ impl Spread {
         let at = |q: f32| sorted[((sorted.len() - 1) as f32 * q).round() as usize];
         Self {
             mean: sorted.iter().sum::<f32>() / sorted.len() as f32,
+            min: sorted[0],
             p50: at(0.5),
             p95: at(0.95),
             p99: at(0.99),
@@ -69,41 +96,100 @@ impl Spread {
 #[derive(Clone, Debug, Serialize)]
 pub struct Step {
     pub scene: String,
+    /// Its place among the scene's steps, and what it shows.
+    pub index: usize,
     pub label: String,
-    /// How long it took to load (maps, starfields) before the timed frames,
-    /// and how many frames were drawn meanwhile.
+    /// The scene's clock at its first timed frame.
+    pub clock: f64,
     pub load_ms: f32,
     pub load_frames: usize,
+    /// Whether it was still loading when `LOAD_LIMIT` ran out.
+    pub load_timed_out: bool,
     pub frames: usize,
-    /// The thread's time recording and submitting a frame.
     pub cpu_ms: Spread,
-    /// A frame from the start of its recording until the GPU is done with
-    /// it: drawn one at a time, the most a frame can take.
+    pub gpu_done_ms: Spread,
     pub frame_ms: Spread,
-    /// The GPU's own time a frame, where the adapter reports it (the V3D's
-    /// busy counters, or timer queries).
-    pub gpu_ms: Option<f32>,
-    /// Frames over the 60 Hz budget, and over two of it.
+    /// Frames the GPU had not finished within its timeout.
+    pub gpu_timeouts: usize,
+    /// The V3D's binning and render engines' busy time a frame.
+    pub gpu_bin_ms: Option<f32>,
+    pub gpu_render_ms: Option<f32>,
+    /// Timer queries' GPU time, the last frame's, where the adapter has them.
+    pub gpu_timer_ms: Option<f32>,
     pub over_budget: usize,
     pub over_double: usize,
-    /// Where the scene was, in its own words.
     pub place: String,
+    pub machine: Clocks,
+    /// Every timed frame's figures, in order.
+    pub raw_cpu_ms: Vec<f32>,
+    pub raw_gpu_done_ms: Vec<f32>,
+    pub raw_frame_ms: Vec<f32>,
 }
 
-/// The machine while the run went on.
+/// The SoC's state, where the machine shows it (a Pi does).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Clocks {
+    pub temperature_c: Option<f32>,
+    pub cpu_mhz: Option<f32>,
+    pub v3d_mhz: Option<f32>,
+    pub core_mhz: Option<f32>,
+    /// The firmware's throttling flags (`vcgencmd get_throttled`).
+    pub throttled: Option<String>,
+}
+
+fn read(path: &str) -> Option<String> {
+    std::fs::read_to_string(path).ok().map(|s| s.trim().to_owned())
+}
+
+/// `vcgencmd`'s answer, where it is installed.
+fn vcgencmd(args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("vcgencmd").args(args).output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// `frequency(46)=960000000` in MHz.
+fn hertz(answer: Option<String>) -> Option<f32> {
+    let value: f32 = answer?.rsplit('=').next()?.parse().ok()?;
+    Some(value / 1e6)
+}
+
+impl Clocks {
+    pub fn now() -> Self {
+        Self {
+            temperature_c: read("/sys/class/thermal/thermal_zone0/temp")
+                .and_then(|t| t.parse::<f32>().ok())
+                .map(|t| t / 1000.0),
+            cpu_mhz: read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")
+                .and_then(|f| f.parse::<f32>().ok())
+                .map(|f| f / 1000.0),
+            v3d_mhz: hertz(vcgencmd(&["measure_clock", "v3d"])),
+            core_mhz: hertz(vcgencmd(&["measure_clock", "core"])),
+            throttled: vcgencmd(&["get_throttled"])
+                .and_then(|t| t.rsplit('=').next().map(str::to_owned)),
+        }
+    }
+}
+
+/// The machine the run went on.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Machine {
     pub adapter: String,
     pub cpu: String,
     pub kernel: String,
-    pub temperature_c: Option<f32>,
-    pub cpu_mhz: Option<f32>,
-    pub throttled: Option<String>,
+    pub cpu_governor: Option<String>,
+    pub app_version: String,
+    /// Whether the binary had debug assertions (a debug build's figures
+    /// are not the app's).
+    pub debug_build: bool,
+    /// Whether the V3D's engine counters were readable.
+    pub gpu_stats: bool,
+    pub timer_queries: bool,
 }
 
 impl Machine {
-    pub fn now(adapter: &str) -> Self {
-        let read = |path: &str| std::fs::read_to_string(path).ok().map(|s| s.trim().to_owned());
+    pub fn now(adapter: &str, timer_queries: bool) -> Self {
         let cpu = read("/proc/cpuinfo")
             .and_then(|info| {
                 info.lines()
@@ -116,37 +202,51 @@ impl Machine {
             adapter: adapter.to_owned(),
             cpu,
             kernel: read("/proc/sys/kernel/osrelease").unwrap_or_default(),
-            temperature_c: read("/sys/class/thermal/thermal_zone0/temp")
-                .and_then(|t| t.parse::<f32>().ok())
-                .map(|t| t / 1000.0),
-            cpu_mhz: read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")
-                .and_then(|f| f.parse::<f32>().ok())
-                .map(|f| f / 1000.0),
-            // The firmware's throttling flags, where the Pi exposes them.
-            throttled: read("/sys/devices/platform/soc/soc:firmware/get_throttled"),
+            cpu_governor: read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            debug_build: cfg!(debug_assertions),
+            gpu_stats: crate::gpu::engine_busy().is_some(),
+            timer_queries,
         }
     }
+}
+
+/// The GPU's busy time a second with no scene drawing: the UI's own share
+/// of what the counters read during a step.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Baseline {
+    pub bin_ms_per_s: Option<f32>,
+    pub render_ms_per_s: Option<f32>,
 }
 
 /// A whole run.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Report {
+    pub format: u32,
     pub started_unix: u64,
     pub seconds: f32,
-    pub before: Machine,
-    pub after: Machine,
-    pub steps: Vec<Step>,
-    /// Each scene over all its steps: the mean frame and its worst.
+    pub seed: u64,
+    pub frames_per_step: usize,
+    pub warm_frames: usize,
+    /// Whether the run was stopped before its end (the visualizer closed).
+    pub aborted: bool,
+    pub machine: Machine,
+    pub before: Clocks,
+    pub after: Clocks,
+    pub idle: Baseline,
     pub scenes: Vec<SceneSummary>,
+    pub steps: Vec<Step>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SceneSummary {
     pub scene: String,
     pub steps: usize,
+    pub load_ms_total: f32,
     pub frame_ms_mean: f32,
     pub frame_ms_worst_p95: f32,
     pub worst_step: String,
+    pub over_budget_share: f32,
 }
 
 pub fn unix_now() -> u64 {
@@ -172,13 +272,17 @@ impl Report {
                     .iter()
                     .max_by(|a, b| a.frame_ms.p95.total_cmp(&b.frame_ms.p95))
                     .copied();
+                let frames: usize = steps.iter().map(|s| s.frames).sum();
                 SceneSummary {
                     scene,
                     steps: steps.len(),
+                    load_ms_total: steps.iter().map(|s| s.load_ms).sum(),
                     frame_ms_mean: steps.iter().map(|s| s.frame_ms.mean).sum::<f32>()
                         / steps.len().max(1) as f32,
                     frame_ms_worst_p95: worst.map_or(0.0, |s| s.frame_ms.p95),
                     worst_step: worst.map_or_else(String::new, |s| s.label.clone()),
+                    over_budget_share: steps.iter().map(|s| s.over_budget).sum::<usize>() as f32
+                        / frames.max(1) as f32,
                 }
             })
             .collect();
@@ -187,38 +291,49 @@ impl Report {
     /// The steps as CSV, a row each.
     pub fn csv(&self) -> String {
         let mut out = String::from(
-            "scene,label,load_ms,load_frames,frames,cpu_mean,cpu_p95,cpu_max,frame_mean,frame_p50,frame_p95,frame_p99,frame_max,gpu_ms,over_budget,over_double,place\n",
+            "scene,index,label,clock,load_ms,load_timed_out,frames,cpu_mean,cpu_p95,gpu_done_mean,gpu_done_p95,frame_mean,frame_p50,frame_p95,frame_p99,frame_max,gpu_bin_ms,gpu_render_ms,gpu_timer_ms,over_budget,over_double,gpu_timeouts,temperature_c,cpu_mhz,v3d_mhz,throttled,place\n",
         );
         let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+        let opt = |v: Option<f32>| v.map_or_else(String::new, |v| format!("{v:.2}"));
         for s in &self.steps {
             out.push_str(&format!(
-                "{},{},{:.1},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{},{}\n",
+                "{},{},{},{:.2},{:.1},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{},{},{},{},{},{},{},{},{}\n",
                 quote(&s.scene),
+                s.index,
                 quote(&s.label),
+                s.clock,
                 s.load_ms,
-                s.load_frames,
+                s.load_timed_out,
                 s.frames,
                 s.cpu_ms.mean,
                 s.cpu_ms.p95,
-                s.cpu_ms.max,
+                s.gpu_done_ms.mean,
+                s.gpu_done_ms.p95,
                 s.frame_ms.mean,
                 s.frame_ms.p50,
                 s.frame_ms.p95,
                 s.frame_ms.p99,
                 s.frame_ms.max,
-                s.gpu_ms.map_or_else(String::new, |g| format!("{g:.2}")),
+                opt(s.gpu_bin_ms),
+                opt(s.gpu_render_ms),
+                opt(s.gpu_timer_ms),
                 s.over_budget,
                 s.over_double,
+                s.gpu_timeouts,
+                opt(s.machine.temperature_c),
+                opt(s.machine.cpu_mhz),
+                opt(s.machine.v3d_mhz),
+                quote(s.machine.throttled.as_deref().unwrap_or("")),
                 quote(&s.place),
             ));
         }
         out
     }
 
-    /// Write `diag-<unix>.json` and `.csv` into `dir`; the JSON's path.
+    /// Write `bench-<unix>.json` and `.csv` into `dir`; the JSON's path.
     pub fn write(&self, dir: &Path) -> Result<PathBuf> {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        let stem = dir.join(format!("diag-{}", self.started_unix));
+        let stem = dir.join(format!("bench-{}", self.started_unix));
         let json = stem.with_extension("json");
         std::fs::write(&json, serde_json::to_string_pretty(self)?)
             .with_context(|| format!("writing {}", json.display()))?;
@@ -237,30 +352,48 @@ mod tests {
         let times: Vec<f32> = (1..=100).map(|t| t as f32).collect();
         let s = Spread::of(&times);
         assert_eq!(s.mean, 50.5);
-        assert_eq!(s.max, 100.0);
+        assert_eq!((s.min, s.max), (1.0, 100.0));
         assert!((s.p50 - 50.5).abs() <= 1.0);
         assert!((s.p95 - 95.0).abs() <= 1.0);
         assert_eq!(Spread::of(&[]), Spread::default());
     }
 
     #[test]
+    fn clock_answers_read_as_megahertz() {
+        assert_eq!(hertz(Some("frequency(46)=960000000".into())), Some(960.0));
+        assert_eq!(hertz(Some("nonsense".into())), None);
+        assert_eq!(hertz(None), None);
+    }
+
+    #[test]
     fn a_report_summarises_and_writes() {
         let step = |scene: &str, label: &str, p95: f32| Step {
             scene: scene.into(),
+            index: 0,
             label: label.into(),
+            clock: 0.0,
             load_ms: 1.0,
             load_frames: 1,
+            load_timed_out: false,
             frames: 2,
             cpu_ms: Spread::default(),
+            gpu_done_ms: Spread::default(),
             frame_ms: Spread {
                 mean: p95 / 2.0,
                 p95,
                 ..Spread::default()
             },
-            gpu_ms: None,
-            over_budget: 0,
+            gpu_timeouts: 0,
+            gpu_bin_ms: None,
+            gpu_render_ms: Some(3.0),
+            gpu_timer_ms: None,
+            over_budget: 1,
             over_double: 0,
             place: "a \"quoted\" place".into(),
+            machine: Clocks::default(),
+            raw_cpu_ms: vec![1.0, 2.0],
+            raw_gpu_done_ms: vec![1.0, 2.0],
+            raw_frame_ms: vec![2.0, 4.0],
         };
         let mut report = Report {
             started_unix: 7,
@@ -270,10 +403,11 @@ mod tests {
         report.summarise();
         assert_eq!(report.scenes.len(), 2);
         assert_eq!(report.scenes[0].worst_step, "b");
+        assert_eq!(report.scenes[0].over_budget_share, 0.5);
         let csv = report.csv();
         assert_eq!(csv.lines().count(), 4);
         assert!(csv.contains("\"a \"\"quoted\"\" place\""));
-        let dir = std::env::temp_dir().join(format!("spotify-round-diag-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("spotify-round-bench-{}", std::process::id()));
         let json = report.write(&dir).expect("written");
         assert!(json.is_file() && json.with_extension("csv").is_file());
         std::fs::remove_dir_all(&dir).ok();

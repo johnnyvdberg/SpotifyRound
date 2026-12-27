@@ -720,6 +720,24 @@ impl Visual for Microscope {
         Some(SLIDES[self.shown].name.to_string())
     }
 
+    /// Every slide of the visit, in its order, under each objective: a
+    /// third of a minute into its hold, and settled after the nosepiece.
+    fn diagnose(&mut self, step: usize) -> Option<(String, Option<f64>)> {
+        self.seed?;
+        let (slide, objective) = (step / 2, step % 2);
+        let index = *self.order.get(slide)?;
+        let held = if objective == 0 {
+            20.0
+        } else {
+            f64::from(NOSEPIECE + REFOCUS) + 8.0
+        };
+        let clock = 10_000.0 + step as f64 * 1_000.0;
+        (self.origin, self.offset, self.pending) = (slide as i64, slide as i64, 0);
+        self.since = clock - (CHANGE + held);
+        let s = &SLIDES[index];
+        Some((format!("{} · {}", s.name, s.objectives[objective].0), Some(clock)))
+    }
+
     fn hud(&self) -> Option<Hud> {
         let slide = &SLIDES[self.shown];
         let mut lines = vec![(slide.name.to_string(), slide.light.word().to_string())];
