@@ -11,7 +11,7 @@
 //! is seen. Which, and when, is the visit's own: a pure function of the
 //! seed and the way travelled, so the same voyage is always seen the same.
 
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use super::super::world::{VIEW, hash, salon};
 use crate::voyage::LEG;
@@ -313,8 +313,8 @@ pub fn eye(look: &Look) -> Eye {
     // past the starboard wall, the organ and the books, rather than back
     // out of the port window.
     let mut sweep = to.turn() - from.turn();
-    if sweep.abs() > 3.0 {
-        sweep = if from == Window::Bow { PI } else { -PI };
+    if from != Window::Port && to != Window::Port {
+        sweep -= TAU * sweep.signum();
     }
     Eye {
         at,
@@ -328,6 +328,22 @@ pub fn eye(look: &Look) -> Eye {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Between the end windows the eye turns past the starboard wall, and
+    /// ends square on the other window.
+    #[test]
+    fn end_to_end_turns_the_long_way() {
+        for (from, to) in [(Window::Bow, Window::Stern), (Window::Stern, Window::Bow)] {
+            let mid = eye(&Look { from, to, s: 0.5 }).turn;
+            assert!(mid.cos() < -0.9, "{from:?} to {to:?} looks at {mid}");
+            let end = eye(&Look { from, to, s: 0.8 }).turn;
+            let off = (end - to.turn()).rem_euclid(TAU);
+            assert!(
+                off.min(TAU - off) < 1e-4,
+                "{from:?} to {to:?} ends at {end}"
+            );
+        }
+    }
 
     /// The window changes at some borders and not others, every window is
     /// used, and the eye is continuous across a crossing's two ends.

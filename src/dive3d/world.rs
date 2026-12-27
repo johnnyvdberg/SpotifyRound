@@ -2563,7 +2563,9 @@ fn footprint(w: &World, near: f32, far: f32) -> ([f32; 4], [f32; 2], [f32; 2]) {
     };
     let (o, r) = (flat(out), flat(right));
     let c = w.pose.pos;
-    let spread = w.pose.view * 1.3;
+    // As wide as the cone turned by the cache's slack, which the crossing's
+    // makes a quarter of a radian.
+    let spread = (w.pose.view + w.slack) * 1.3;
     let mut bounds = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
     for d in [near, far] {
         for side in [-1.0, 1.0] {
@@ -2748,7 +2750,7 @@ fn cells_within(w: &World, size: f32, near: f32, far: f32, salt: u32) -> Cells {
             if !kept {
                 continue;
             }
-            if (dx * r[0] + dz * r[1]).abs() > depth * w.pose.view * 1.3 + size + 0.6 {
+            if (dx * r[0] + dz * r[1]).abs() > depth * (w.pose.view + w.slack) * 1.3 + size + 0.6 {
                 continue;
             }
             out.push((ix, iz, x, z));

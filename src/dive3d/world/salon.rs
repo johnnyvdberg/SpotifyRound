@@ -548,7 +548,7 @@ fn bookcase(r: &Room, f: &mut Frame, from: f32, to: f32, wall: f32) {
         let mut a = from + 0.006;
         let mut k = 0;
         while a < to - 0.012 {
-            let h = hash(k, row as i32, 1950 + salt as u32);
+            let h = hash(k, row as i32, 1950u32.wrapping_add(salt as u32));
             let wide = 0.004 + 0.004 * hash(k, row as i32, 1951);
             let tall = room * (0.72 + 0.26 * hash(k, row as i32, 1952));
             let colour = SPINES[(h * SPINES.len() as f32) as usize % SPINES.len()];

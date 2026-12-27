@@ -177,7 +177,8 @@ pub fn sail(trip: &Voyaging, mut log: Option<&mut String>) -> Summary {
         d -= TAU * (d / TAU).round();
         d * 60.0 / (j - i) as f32
     };
-    // Derivatives over a second either side, so f32 positions do not swamp them.
+    // Derivatives over a second either side, so f32 positions do not swamp
+    // them; of the hull's middle, not the eye, which walks about the salon.
     let w = 30;
     let mut previous_spin: Option<[f32; 3]> = None;
     for i in w..frames.saturating_sub(w) {
@@ -189,14 +190,15 @@ pub fn sail(trip: &Voyaging, mut log: Option<&mut String>) -> Summary {
         let passage = (i.saturating_sub(360)..(i + 360).min(frames)).any(near);
         let (a, b) = (&poses[i - w], &poses[i + w]);
         let v = [
-            (b.pos[0] - a.pos[0]) * 60.0 / (2 * w) as f32,
-            (b.pos[1] - a.pos[1]) * 60.0 / (2 * w) as f32,
-            (b.pos[2] - a.pos[2]) * 60.0 / (2 * w) as f32,
+            (b.hull[0][0] - a.hull[0][0]) * 60.0 / (2 * w) as f32,
+            (b.hull[0][1] - a.hull[0][1]) * 60.0 / (2 * w) as f32,
+            (b.hull[0][2] - a.hull[0][2]) * 60.0 / (2 * w) as f32,
         ];
         let horizontal = v[0].hypot(v[2]);
         let knots = horizontal * METRES / KNOT;
-        let accel =
-            |k: usize| (b.pos[k] - 2.0 * pose.pos[k] + a.pos[k]) * (60.0 / w as f32).powi(2);
+        let accel = |k: usize| {
+            (b.hull[0][k] - 2.0 * pose.hull[0][k] + a.hull[0][k]) * (60.0 / w as f32).powi(2)
+        };
         // Along the track: the surge.
         let along = (accel(0) * v[0] + accel(2) * v[2]) / horizontal.max(1e-6);
         let yaw_rate = angle_rate(i - w, i + w, 0);
