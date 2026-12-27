@@ -2494,6 +2494,9 @@ impl Nautilus {
             self.static_cache = if cfg!(test) {
                 StaticCache::default()
             } else {
+                // This thread builds the frames, and leaves the seabed's
+                // baking to the scenery's.
+                world::leave_baking();
                 StaticCache::background(self.seabed.clone())
             };
             self.helm = Helm::default();

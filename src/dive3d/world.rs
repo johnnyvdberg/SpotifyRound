@@ -20,6 +20,7 @@ use super::textures::Surface;
 use crate::voyage::{BIOMES, Biome};
 
 mod baked;
+pub use baked::leave_baking;
 mod museum;
 pub mod salon;
 pub use museum::{Tour, museum_ahead, museum_reach, tour};
@@ -2870,10 +2871,9 @@ impl Placed {
 
 impl StaticCache {
     /// A cache placed on its own thread over `seabed`, the one the frames
-    /// will be built over by the thread making it, which from now on leaves
-    /// the seabed's baking to that one ([`baked::leave_baking`]).
+    /// will be built over. The thread building the frames had best leave
+    /// the seabed's baking to that one ([`leave_baking`]).
     pub fn background(seabed: std::sync::Arc<Seabed>) -> Self {
-        baked::leave_baking();
         Self {
             worker: Some(seabed),
             ..Self::default()
@@ -2958,8 +2958,12 @@ impl StaticCache {
             });
         match built {
             Ok(handle) => self.pending = Some((want, handle)),
-            // With no thread to be had, it is placed in step from now on.
-            Err(_) => self.worker = None,
+            // With no thread to be had, it is placed in step from now on,
+            // and the seabed baked here.
+            Err(_) => {
+                self.worker = None;
+                baked::bake_here(true);
+            }
         }
     }
 
@@ -5544,7 +5548,7 @@ fn volcano(w: &World, f: &mut Frame) {
             ix as f32 + 0.5,
         );
         // The ash plume, drifting away down-current.
-        for k in 0..100_000 {
+        for k in 0..10 {
             let rise = (w.t * 0.035 + k as f32 / 10.0 + hash(ix, iz, 93)).fract();
             let drift = rise * 1.6 + 0.18 * (rise * 7.0 + k as f32).sin();
             let p = [
@@ -13666,10 +13670,6 @@ fn abyss_glow(w: &World, f: &mut Frame) {
 mod tests {
     use super::*;
 
-    /// With the still scenery placed ahead on its own thread, the frames
-    /// never place it themselves after the first, cruising or crossing the
-    /// salon: a worker that keeps up (here each build is waited for before
-    /// the next frame) leaves the frame no spike.
     /// The baked seabed is the exact one at the lattice's samples, the
     /// drawn seabed's vertices, and close to it between them where the
     /// seabed is not a cliff, across the
@@ -13710,6 +13710,10 @@ mod tests {
         .unwrap();
     }
 
+    /// With the still scenery placed ahead on its own thread, the frames
+    /// never place it themselves after the first, cruising or crossing the
+    /// salon: a worker that keeps up (here each build is waited for before
+    /// the next frame) leaves the frame no spike.
     #[test]
     fn the_scenery_is_placed_ahead() {
         use super::super::helm::Helm;

@@ -280,11 +280,17 @@ pub fn sample(map: &[[f32; 4]], x: f32, z: f32) -> [f32; 4] {
     let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1));
     let mut out = [0.0; 4];
     for k in 0..4 {
-        let top = a[k] + (b[k] - a[k]) * tu;
-        let bottom = c[k] + (d[k] - c[k]) * tu;
-        out[k] = top + (bottom - top) * tv;
+        out[k] = bilerp([a[k], b[k], c[k], d[k]], tu, tv);
     }
     out
+}
+
+/// The blend at (tu, tv) of four samples at the corners of a cell, the
+/// first two along its near edge.
+pub fn bilerp([a, b, c, d]: [f32; 4], tu: f32, tv: f32) -> f32 {
+    let top = a + (b - a) * tu;
+    let bottom = c + (d - c) * tu;
+    top + (bottom - top) * tv
 }
 #[cfg(test)]
 mod tests {

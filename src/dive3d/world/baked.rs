@@ -36,8 +36,11 @@ pub const TEXEL: f32 = 0.06;
 const CELLS: usize = 32;
 const SIDE: usize = CELLS + 1;
 /// The most chunks kept, about three megabytes: the widest view's reach
-/// around the window, twice over. Past it the farthest go.
+/// around the window, twice over. Past it, those more than [`REACH`]
+/// chunks from the one baked go: about 23 units, past the farthest sight,
+/// and fewer than `KEPT` in all.
 const KEPT: usize = 640;
+const REACH: i32 = 12;
 
 /// How many chunks each thread keeps at hand: a placer's cells run across
 /// the view a row at a time, and a row crosses three or four chunks.
@@ -77,7 +80,12 @@ thread_local! {
 /// Leave the baking to another thread from now on: a chunk this one reads
 /// that is not baked yet is worked out exactly.
 pub fn leave_baking() {
-    BAKES.set(false);
+    bake_here(false);
+}
+
+/// Whether this thread bakes the chunks it reads that are not baked yet.
+pub fn bake_here(bakes: bool) {
+    BAKES.set(bakes);
 }
 
 impl Baked {
@@ -89,9 +97,8 @@ impl Baked {
         let (tu, tv) = (u - fu, v - fv);
         let (iu, iv) = (fu as i32, fv as i32);
         let blend = |chunk: &[f32], n: usize| {
-            let top = chunk[n] + (chunk[n + 1] - chunk[n]) * tu;
-            let bottom = chunk[n + SIDE] + (chunk[n + SIDE + 1] - chunk[n + SIDE]) * tu;
-            top + (bottom - top) * tv
+            let corners = [chunk[n], chunk[n + 1], chunk[n + SIDE], chunk[n + SIDE + 1]];
+            super::super::heightmap::bilerp(corners, tu, tv)
         };
         let n = CELLS as i32;
         let key = (iu.div_euclid(n), iv.div_euclid(n));
@@ -104,7 +111,12 @@ impl Baked {
         if let Some(value) = last {
             return value;
         }
-        let kept = self.chunks.read().ok().and_then(|c| c.get(&key).cloned());
+        let kept = self
+            .chunks
+            .read()
+            .expect("a bake panicked")
+            .get(&key)
+            .cloned();
         let chunk = match kept {
             Some(chunk) => chunk,
             None if BAKES.get() => self.bake(key, exact),
@@ -130,16 +142,9 @@ impl Baked {
                 exact((x0 + i) as f32 * TEXEL, (z0 + j) as f32 * TEXEL)
             })
             .collect();
-        let Ok(mut chunks) = self.chunks.write() else {
-            return chunk;
-        };
+        let mut chunks = self.chunks.write().expect("a bake panicked");
         if chunks.len() >= KEPT {
-            let far = |k: &Key| (k.0 - key.0).pow(2) + (k.1 - key.1).pow(2);
-            let mut keys: Vec<Key> = chunks.keys().copied().collect();
-            keys.sort_by_key(far);
-            for k in &keys[KEPT * 3 / 4..] {
-                chunks.remove(k);
-            }
+            chunks.retain(|k, _| (k.0 - key.0).pow(2) + (k.1 - key.1).pow(2) <= REACH * REACH);
         }
         chunks.entry(key).or_insert(chunk).clone()
     }
