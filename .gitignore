@@ -6,3 +6,4 @@
 .claude/
 .worktrees/
 /tools/decimate/target
+__pycache__/
