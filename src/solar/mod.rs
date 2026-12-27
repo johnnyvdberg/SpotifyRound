@@ -17,13 +17,12 @@
 //! quad per body, far to near, so a pixel only pays for the bodies over it.
 
 mod bake;
-mod base_mesh;
+
 mod bodies;
 mod diagnose;
 pub mod console;
 mod encounters;
 mod frame;
-mod interior;
 pub mod labels;
 pub mod layout;
 pub mod models;
@@ -32,6 +31,7 @@ mod pipe;
 pub mod rocks;
 pub mod scan;
 mod setup;
+mod starbase;
 pub mod stream;
 pub mod system;
 pub mod tour;
@@ -137,7 +137,7 @@ struct ModelScratch {
 type ModelDraw = (u32, (u32, u32, i32), std::ops::Range<u32>);
 
 /// The most model placings drawn in a frame.
-const MODEL_INSTANCES: usize = 1024;
+const MODEL_INSTANCES: usize = 4096;
 
 /// Rocks or debris drawn round the ship in a stopover (`vs_rock`).
 const ROCKS: u32 = 260;
@@ -359,6 +359,8 @@ pub(crate) struct Solar {
     crater_layout: wgpu::BindGroupLayout,
     /// The nebula's gas and the plasma storm's (`bake_gas`, `bake_storm`).
     gas: [(wgpu::Texture, wgpu::BindGroup); 2],
+    /// The starbase's city, seen through its tunnel's windows (`bake_city`).
+    city: (wgpu::Texture, wgpu::BindGroup),
     bound: (u64, usize, usize),
     /// The baked starfields (galaxy and stars, cube maps), for this system
     /// and the next, and whose they are: seed and rows done. Beside each,
@@ -377,10 +379,10 @@ pub(crate) struct Solar {
     tour: Tour,
     /// Orders from the ship's terminal, carried out on the next frame.
     pending: Vec<console::Order>,
-    /// What the terminal shows, and the next stars' rows, for the visit they
-    /// were listed from.
+    /// What the terminal shows, and the next stars' rows and the nearest
+    /// star with a starbase, for the visit they were listed from.
     console: console::Console,
-    stars: (u64, Vec<(u64, console::Row)>),
+    stars: (u64, Vec<(u64, console::Row)>, Option<BaseAhead>),
     /// The incidents this visit has by themselves (`console::schedule`),
     /// for the visit and tour seed they were drawn for; one raised from the
     /// terminal, when (in the scene's seconds) and which; and the visit
@@ -408,6 +410,15 @@ pub(crate) struct Solar {
     /// The last frame's background and draws, for the benchmarks.
     #[cfg(test)]
     drawn: std::cell::RefCell<String>,
+}
+
+/// The nearest star ahead whose visit docks at a starbase: how many visits
+/// on, its name, and how far the ship has to go to reach it.
+#[derive(Clone, Debug)]
+struct BaseAhead {
+    visits: u64,
+    star: String,
+    ly: f64,
 }
 
 fn system_for(base: u64, visit: u64) -> System {

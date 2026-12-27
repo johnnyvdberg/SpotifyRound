@@ -95,26 +95,20 @@ fn moments(tour: &Tour) -> Vec<(String, f64)> {
                             segment.start + (start + next) / 2.0,
                         ));
                     }
-                    // The dock filling the view, and the doors opening.
-                    for (what, before) in [("dock", 3.0), ("doors", 1.0)] {
-                        out.push((
-                            format!("base-{name}-{what}"),
-                            segment.start + segment.duration - before,
-                        ));
-                    }
                 } else {
                     // Each stage at the moments worth a look: the funnel and
                     // the tunnel's windows, the clamps closing, the service
-                    // through its steps, the turn about, the way out and
-                    // out of the mouth.
+                    // through its steps, the lift out of the cradle, the crossing
+                    // of the world, the far lock and out of the far mouth.
                     let points: &[(&str, f64)] = match stage {
+                        tour::BaseStage::Airlock => {
+                            &[("entrance", 0.2), ("sealed", 0.7), ("opening", 0.9)]
+                        }
                         tour::BaseStage::Tunnel => &[
-                            ("airlock", 0.06),
-                            ("inner-doors", 0.13),
-                            ("habitat", 0.24),
-                            ("city", 0.45),
-                            ("downtown", 0.65),
-                            ("bay-ahead", 0.93),
+                            ("funnel", 0.08),
+                            ("windows", 0.45),
+                            ("bend", 0.75),
+                            ("bay-ahead", 0.97),
                         ],
                         tour::BaseStage::Berth => &[("hall", 0.3), ("clamps", 0.93)],
                         tour::BaseStage::Service => &[
@@ -124,13 +118,22 @@ fn moments(tour: &Tour) -> Vec<(String, f64)> {
                             ("scan", 0.7),
                             ("ready", 0.95),
                         ],
-                        tour::BaseStage::Undock => &[("back", 0.3), ("turn", 0.8)],
-                        tour::BaseStage::Outbound => &[
-                            ("bay", 0.08),
-                            ("rolling", 0.3),
-                            ("city", 0.5),
-                            ("airlock", 0.9),
-                            ("doors", 0.97),
+                        tour::BaseStage::Undock => &[("lift", 0.3), ("on", 0.9)],
+                        tour::BaseStage::Crossing => &[
+                            ("port", 0.02),
+                            ("bulkheads", 0.045),
+                            ("speeding", 0.1),
+                            ("cruise", 0.3),
+                            ("deep", 0.62),
+                            ("slowing", 0.93),
+                            ("wall", 0.97),
+                        ],
+                        tour::BaseStage::Egress => &[
+                            ("lock", 0.2),
+                            ("sealed", 0.39),
+                            ("opening", 0.5),
+                            ("entrance", 0.75),
+                            ("mouth", 0.97),
                         ],
                         _ => &[("out", 0.15), ("orbit", 0.8)],
                     };
@@ -553,46 +556,6 @@ fn shoot(
     }
 }
 
-/// The diagnostic run's way through the tour (`diagnose`), every step
-/// loaded and a frame drawn, timed, and the tour flying before put back
-/// after: `diagnose-<n>.png` and `diagnose.txt` in `SOLAR_SHOTS_DIR`.
-#[test]
-#[ignore = "writes screenshots; needs a working GPU adapter"]
-fn diagnostic_run() {
-    let dir = std::env::var("SOLAR_SHOTS_DIR").unwrap_or_else(|_| "target/solar-shots".into());
-    std::fs::create_dir_all(&dir).expect("a screenshot directory");
-    let gpu = crate::gpu::headless().expect("a GPU adapter");
-    let mut solar = Solar::with_seed(&gpu, 5);
-    wait_for_models(&mut solar, &gpu);
-    let star = solar.tour.system.star.name.clone();
-    let mut notes = String::new();
-    let mut k = 0;
-    while let Some((label, t)) = solar.diagnose(k) {
-        let begun = std::time::Instant::now();
-        settle(&mut solar, &gpu, t);
-        let loaded = begun.elapsed().as_secs_f32();
-        let begun = std::time::Instant::now();
-        crate::visuals::Visual::render(&mut solar, &gpu, t, 0, 0).expect("a frame");
-        let pixels = read_texture(&gpu, &solar.frames[0].texture);
-        let drawn = begun.elapsed().as_secs_f32();
-        image::save_buffer(
-            std::path::Path::new(&dir).join(format!("diagnose-{k:03}.png")),
-            &pixels,
-            SIZE,
-            SIZE,
-            image::ExtendedColorType::Rgba8,
-        )
-        .expect("a screenshot");
-        notes.push_str(&format!("{k:03} {label} t={t:.1} load {loaded:.2}s frame {drawn:.3}s\n"));
-        k += 1;
-    }
-    solar.end_diagnosis();
-    assert!(k > 40, "{k} steps");
-    assert_eq!(solar.tour.system.star.name, star, "the tour put back");
-    assert!(!solar.fixed);
-    std::fs::write(std::path::Path::new(&dir).join("diagnose.txt"), notes).expect("notes");
-}
-
 /// A starbase visit from the approach to the climb out, at every moment
 /// `moments` names for it: a system whose ship holds for priority traffic
 /// and one whose does not (the first seeds with each, or `SOLAR_SEED` for
@@ -659,100 +622,6 @@ fn starbase() {
                 thumbs.push(image::imageops::thumbnail(&image, cell, cell));
             }
         }
-        // The base's globe by day, whole and three-quarters lit, then low
-        // over it: its seas, cloud and cities, at the approach's moment.
-        let stop = solar.tour.base.as_ref().expect("a starbase").stop;
-        let t = moments(&solar.tour)
-            .into_iter()
-            .find(|(l, _)| l.starts_with("base-approach"))
-            .map(|(_, t)| t)
-            .expect("an approach");
-        settle(&mut solar, &gpu, t);
-        let centre = solar.tour.system.centre(stop, t);
-        let radius = solar.tour.world(stop).radius;
-        let sun = normalize(scale(centre, -1.0));
-        let up = [0.0, 1.0, 0.0];
-        let side = normalize(cross(sun, up));
-        let from = normalize(add(scale(sun, 0.8), scale(side, 0.6)));
-        let ground = normalize(add(scale(sun, 0.75), add(scale(side, 0.45), scale(up, 0.45))));
-        let along = normalize(sub(scale(side, -1.0), scale(ground, dot(scale(side, -1.0), ground))));
-        for (label, position, forward, up) in [
-            ("globe", add(centre, scale(from, radius * 2.9)), scale(from, -1.0), up),
-            (
-                "low",
-                add(centre, scale(ground, radius * 1.18)),
-                normalize(add(along, scale(ground, -0.42))),
-                ground,
-            ),
-        ] {
-            let mut view = tour::View {
-                position,
-                forward,
-                up,
-                ..solar.tour.view(t)
-            };
-            view.up = normalize(cross(normalize(cross(view.forward, view.up)), view.forward));
-            (view.warp, view.reveal, view.target_shown, view.spool_light) = (0.0, 1.0, 0.0, 0.0);
-            solar.view_override = Some(view);
-            settle(&mut solar, &gpu, t);
-            solar.draw(&gpu, t, 0);
-            let pixels = read_texture(&gpu, &solar.frames[0].texture);
-            let path = std::path::Path::new(&dir).join(format!("starbase-seed{seed}-{label}.png"));
-            image::save_buffer(&path, &pixels, SIZE, SIZE, image::ExtendedColorType::Rgba8)
-                .expect("a screenshot");
-            if let Some(image) = image::RgbaImage::from_raw(SIZE, SIZE, pixels) {
-                thumbs.push(image::imageops::thumbnail(&image, cell, cell));
-            }
-        }
-        // Close by each kind of orbiter, from outside it, the globe
-        // behind.
-        let view = solar.tour.view(t);
-        if let Some(scene) = view.base {
-            let orbs = super::interior::orbiters(&scene);
-            let centre = glam::Vec3::new(0.0, 0.0, scene.radius as f32);
-            let metre = 1.0 / (system::KM * 1000.0);
-            let world = |d: glam::Vec3| {
-                let b = scene.basis;
-                [0, 1, 2].map(|i| b[0][i] * d.x as f64 + b[1][i] * d.y as f64 + b[2][i] * d.z as f64)
-            };
-            use super::base_mesh::piece;
-            for (label, kind, away) in [
-                ("station", piece::STATION, 11_000.0f32),
-                ("spire", piece::SPIRE, 9_000.0),
-                ("platform", piece::PLATFORM, 5_500.0),
-                ("array", piece::ARRAY, 1_600.0),
-            ] {
-                let Some(o) = orbs.iter().find(|o| o.piece == kind) else {
-                    continue;
-                };
-                let out = (o.at - centre).normalize();
-                let side = out.cross(glam::Vec3::Y).normalize_or(glam::Vec3::X);
-                let cam = o.at + (out * 0.55 + side * 0.85).normalize() * away * o.size;
-                let ship = glam::Vec3::from(scene.ship.map(|v| v as f32));
-                let mut moved = scene;
-                moved.ship = cam.to_array().map(f64::from);
-                let mut v = tour::View {
-                    position: add(view.position, scale(world(cam - ship), metre)),
-                    forward: normalize(world((o.at - cam).normalize())),
-                    up: normalize(world(out)),
-                    base: Some(moved),
-                    ..view
-                };
-                v.up = normalize(cross(normalize(cross(v.forward, v.up)), v.forward));
-                (v.warp, v.reveal, v.target_shown, v.spool_light) = (0.0, 1.0, 0.0, 0.0);
-                solar.view_override = Some(v);
-                settle(&mut solar, &gpu, t);
-                solar.draw(&gpu, t, 0);
-                let pixels = read_texture(&gpu, &solar.frames[0].texture);
-                let path = std::path::Path::new(&dir).join(format!("starbase-seed{seed}-orbit-{label}.png"));
-                image::save_buffer(&path, &pixels, SIZE, SIZE, image::ExtendedColorType::Rgba8)
-                    .expect("a screenshot");
-                if let Some(image) = image::RgbaImage::from_raw(SIZE, SIZE, pixels) {
-                    thumbs.push(image::imageops::thumbnail(&image, cell, cell));
-                }
-            }
-        }
-        solar.view_override = None;
         rows.push(thumbs);
     }
     let across = rows.iter().map(|r| r.len()).max().unwrap_or(0) as u32;
@@ -1264,6 +1133,35 @@ pub(crate) fn render_console(
         solar.hud.clone(),
         solar.console.clone(),
     )
+}
+
+/// The terminal's STARBASE row: always listed, and the ship docks at one,
+/// this system's or the nearest star's that has one.
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn the_terminal_takes_the_ship_to_a_starbase() {
+    let gpu = crate::gpu::headless().expect("a GPU adapter");
+    let mut solar = Solar::with_seed(&gpu, 11);
+    let seconds = 5.0;
+    let _ = solar.catch_up(seconds);
+    solar.update_hud(seconds);
+    assert_eq!(solar.console.destinations[0].code, console::BASE);
+    let mut seconds = seconds;
+    solar.obey(console::Order::Base, seconds);
+    if solar.tour.base.is_none() {
+        // Off to the nearest star with one.
+        let t = seconds - solar.visit_start;
+        assert_eq!(solar.tour.segment(t).0.phase, Phase::Spool);
+        seconds = solar.visit_start + solar.tour.total + 0.5;
+        let _ = solar.catch_up(seconds);
+        solar.update_hud(seconds - solar.visit_start);
+        assert_eq!(solar.console.destinations[0].code, console::BASE);
+        solar.obey(console::Order::Base, seconds);
+    }
+    // In this system, on course for it.
+    let base = solar.tour.base.clone().expect("a starbase");
+    let t = seconds - solar.visit_start;
+    assert_eq!(solar.tour.current(t), Some(base.stop));
 }
 
 /// Orders from the terminal: a world ahead sets the tour on to its

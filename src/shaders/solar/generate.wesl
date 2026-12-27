@@ -68,7 +68,6 @@ const GEYSER: i32 = 16;
 const TWO_FACED: i32 = 17;
 const NITROGEN: i32 = 18;
 const RUSTY: i32 = 19;
-const STARBASE: i32 = 20;
 
 fn kind() -> i32 {
     return i32(gen.size.w + 0.5);
@@ -307,282 +306,6 @@ fn living(k: i32) -> bool {
     return k == TERRAN || k == OCEAN || k == JUNGLE || k == EYEBALL;
 }
 
-// A starbase's hull, in its own frame (the mouth at +z, `MOUTH`; its
-// "latitude" round +y). Decks: bands of latitude, each its own width, with
-// trenches between them lit in stretches, crossed by ribs of each deck's
-// own count; each deck plated in courses like brickwork, plates of their
-// own tone and height, some of them dark arrays or pale radiators;
-// districts where the plating is built up and lit, more on one side;
-// regions stripped to the frame; three great dishes and a great trench
-// where the seed puts them; the north pole capped in rings, the south a
-// hub of spokes; round the mouth an apron, ringed and spoked like the dock
-// that sits in it. Nothing mirrored, so no two bases alike. Shared by its height, day and night
-// maps.
-const MOUTH: vec3<f32> = vec3<f32>(0.0, 0.0, 1.0);
-// The dock's radius (under its mesh, so plain) and the apron's, radians.
-const MOUTH_ANGLE: f32 = 0.0028;
-const APRON_ANGLE: f32 = 0.024;
-// Decks (radians of latitude each, before their widths are varied), and
-// the trenches' and ribs' half widths.
-const DECK: f32 = 0.1309;
-const TRENCH: f32 = 0.0045;
-const RIB: f32 = 0.0026;
-
-struct Hull {
-    // How far into the trench (1 in it, 0 clear), whether that stretch of
-    // it is lit, and onto a rib.
-    trench: f32,
-    trench_lit: f32,
-    rib: f32,
-    // The plate's own value, its kind (0 plain, 1 array, 2 radiator), how
-    // far in from its edge (radians), and its stripes' phase.
-    value: f32,
-    kind: f32,
-    edge: f32,
-    stripes: f32,
-    // How built up the district is, 0..1; how much of the plating is
-    // missing (the bare frame showing), and the region's tone.
-    district: f32,
-    bare: f32,
-    tone: f32,
-    // One of the great dishes: how far into it (0 off, 1 its middle) and
-    // its terraces' rings; the great trench above the equator.
-    dish: f32,
-    dish_ring: f32,
-    belt: f32,
-    // Off the mouth (radians), and the north pole's rings and the south
-    // pole's spokes (0 off the caps).
-    off: f32,
-    cap: f32,
-    // Open water (1), and how near the coast (1 on it).
-    sea: f32,
-    coast: f32,
-};
-
-// Where the great dishes are, from the seed: three, none on the mouth.
-fn dish_centre(k: i32) -> vec4<f32> {
-    let o = gen.offsets[k + 1];
-    let r = vec3<f32>(hashf(o.xyz * 3.1), hashf(o.yzx * 2.7), hashf(o.zxy * 1.9)) * 2.0 - 1.0;
-    var c = normalize(r + vec3<f32>(0.0, 0.0, -0.4));
-    // A third the size to twice: the first the largest.
-    let size = select(0.06 + 0.06 * hashf(o.xyz * 5.3), 0.17, k == 0);
-    return vec4<f32>(c, size);
-}
-
-fn hull_at(p: vec3<f32>) -> Hull {
-    var h: Hull;
-    let o = gen.offsets;
-    let lat = asin(clamp(p.y, -1.0, 1.0));
-    let lon = atan2(p.x, p.z);
-    // Decks of uneven widths: latitude warped (always increasing), so no
-    // two alike and the equator no axis of symmetry.
-    let warped = lat + 0.09 * sin(lat * 3.0 + o[2].x * 6.0) + 0.04 * sin(lat * 7.0 + o[2].y * 6.0);
-    let deck = warped / DECK;
-    let row = floor(deck);
-    let into = (deck - row) * DECK;
-    let to_trench = min(into, DECK - into);
-    h.trench = 1.0 - smoothstep(TRENCH * 0.6, TRENCH, to_trench);
-    // Each stretch of trench lit or dark on its own.
-    let near_row = floor(deck + 0.5);
-    let stretch = floor(lon * 9.0 / TAU + hashf(vec3<f32>(near_row, 4.0, 1.0)) * 9.0);
-    h.trench_lit = step(hashf(vec3<f32>(near_row, stretch, 2.0)), 0.3);
-    // Ribs: each deck its own count and phase, some decks none.
-    let ribs = 12.0 + 6.0 * floor(hashf(vec3<f32>(row, 1.0, 7.0)) * 4.0);
-    let rib_lon = lon * ribs / TAU + hashf(vec3<f32>(row, 2.0, 7.0));
-    let to_rib = abs(rib_lon - floor(rib_lon + 0.5)) * TAU / ribs * cos(lat);
-    let ribbed = step(0.25, hashf(vec3<f32>(row, 3.0, 7.0)));
-    h.rib = (1.0 - smoothstep(RIB * 0.6, RIB, to_rib)) * (1.0 - h.trench) * ribbed;
-    // Plates: courses along the deck, each offset half a plate from the
-    // last, about square on the sphere.
-    let courses = 6.0;
-    let course_h = DECK / courses;
-    let course = floor(lat / course_h);
-    let along = lon * cos(lat) / (course_h * 1.6) + 0.5 * (course - 2.0 * floor(course * 0.5));
-    let plate = floor(along);
-    let pf = vec2<f32>((along - plate) * course_h * 1.6, (lat / course_h - course) * course_h);
-    h.edge = min(min(pf.x, course_h * 1.6 - pf.x), min(pf.y, course_h - pf.y));
-    let id = vec3<f32>(plate, course, 3.0);
-    h.value = hashf(id);
-    let kind_roll = hashf(id + vec3<f32>(17.0, 5.0, 1.0));
-    h.kind = select(select(0.0, 2.0, kind_roll > 0.9), 1.0, kind_roll > 0.78 && kind_roll <= 0.9);
-    h.stripes = pf.x / (course_h * 0.08);
-    // Districts: broad and ragged, thicker on one side than the other.
-    let broad = fbm(p * 3.0 + o[0].xyz, 4);
-    let fine = fbm(p * 14.0 + o[1].xyz, 3);
-    let lean = dot(p, normalize(o[3].xyz + vec3<f32>(0.1)));
-    h.district = smoothstep(0.05, 0.4, broad + 0.25 * fine - 0.2 * abs(p.y) + 0.15 * lean);
-    // Unfinished, or stripped: a few ragged regions of bare frame.
-    let wild = fbm(p * 1.7 + o[3].xyz * 1.3, 3) + 0.3 * fine;
-    h.bare = smoothstep(0.42, 0.5, wild);
-    h.tone = fbm(p * 1.1 + o[2].zxy, 2);
-    // The great dishes: terraced bowls, rings stepping down to the middle.
-    for (var k = 0; k < 3; k++) {
-        let c = dish_centre(k);
-        let d = acos(clamp(dot(p, c.xyz), -1.0, 1.0)) / c.w;
-        if (d < 1.0) {
-            h.dish = 1.0 - d;
-            h.dish_ring = step(0.82, fract(d * 7.0));
-        }
-    }
-    h.bare *= 1.0 - step(0.001, h.dish);
-    // The great trench: wide, deep, lit all along, off the equator.
-    let belt_lat = 0.22 + 0.15 * o[2].z;
-    h.belt = 1.0 - smoothstep(0.009, 0.012, abs(lat - belt_lat));
-    h.off = acos(clamp(dot(p, MOUTH), -1.0, 1.0));
-    h.bare *= smoothstep(APRON_ANGLE, APRON_ANGLE * 3.0, h.off);
-    // Seas: broad, ragged, near half the surface, none round the mouth or
-    // in the dishes; the bare frame and the great trench stop at them.
-    let water = fbm(p * 1.4 + o[0].zxy * 1.7, 4) + 0.12 * fine;
-    let level = -0.07 + 0.4 * (1.0 - smoothstep(APRON_ANGLE * 1.5, APRON_ANGLE * 5.0, h.off));
-    h.sea = smoothstep(level, level + 0.015, water) * (1.0 - step(0.001, h.dish));
-    h.coast = 1.0 - smoothstep(0.0, 0.03, abs(water - level - 0.0075));
-    h.bare *= 1.0 - h.sea;
-    h.district *= 1.0 - h.sea;
-    // The poles: the north capped in rings, the south a hub of spokes.
-    let pole = acos(abs(p.y));
-    if (p.y > 0.0) {
-        h.cap = (1.0 - smoothstep(0.24, 0.26, pole)) * step(0.5, fract(pole / 0.022));
-    } else {
-        h.cap = (1.0 - smoothstep(0.09, 0.1, pole)) * step(0.7, fract(lon * 6.0 / TAU + 0.15));
-    }
-    return h;
-}
-
-// The starbase's height at `p`: plates stepped up and down, trenches sunk
-// between the decks, ribs standing along them, bare frame sunk under the
-// plating, dishes stepping down, the apron flat round the dock.
-fn station_height(p: vec3<f32>) -> f32 {
-    let h = hull_at(p);
-    var height = floor(h.value * 3.0) * 0.002 + h.district * 0.003;
-    height -= 0.0015 * (1.0 - smoothstep(0.0, 0.004, h.edge));
-    height = mix(height, -0.008, h.trench);
-    height += 0.005 * h.rib;
-    height += 0.003 * h.cap;
-    height = mix(height, -0.006 + 0.004 * step(0.85, fract(p.x * 300.0)) * step(0.85, fract(p.z * 300.0)), h.bare);
-    if (h.dish > 0.0) {
-        height = -0.012 * floor(h.dish * 7.0) / 7.0 + 0.002 * h.dish_ring;
-    }
-    height = mix(height, -0.014, h.belt);
-    height = mix(height, -0.005, h.sea);
-    let apron = 1.0 - smoothstep(APRON_ANGLE * 0.85, APRON_ANGLE, h.off);
-    height = mix(height, 0.001 + 0.001 * step(0.5, fract(h.off / APRON_ANGLE * 6.0)), apron);
-    height -= 0.004 * (1.0 - smoothstep(MOUTH_ANGLE * 0.8, MOUTH_ANGLE, h.off));
-    return height;
-}
-
-// The starbase's lights at `p`: their brightness, and their colour (0 warm
-// white, 0.5 cyan, 1 magenta). The districts' windows, a speckle of warm
-// points as dense as the district is built up; some stretches of the
-// trenches lit, beaded, with cyan beacons; the great trench lit all
-// along; the dishes' rings; work lights scattered over the bare frame;
-// the apron's rings and spokes leading in to the dock.
-fn station_lights(p: vec3<f32>) -> vec2<f32> {
-    let h = hull_at(p);
-    // A speckle of lit windows a texel or so apart, denser in districts.
-    let grain = hashf(floor(p * 2600.0));
-    let shade = hashf(floor(p * 2600.0) + vec3<f32>(3.0, 7.0, 1.0));
-    var light = step(1.0 - (0.02 + 0.6 * h.district * h.district), grain) * (0.35 + 0.65 * shade);
-    light *= (1.0 - h.trench) * (1.0 - h.rib) * step(0.0008, h.edge) * select(1.0, 0.3, h.kind > 0.5);
-    light *= 1.0 - h.bare;
-    var hue = 0.0;
-    if (h.trench > 0.5 && h.trench_lit > 0.5) {
-        let bead = fract(atan2(p.x, p.z) * 360.0 / TAU * 2.0);
-        light = max(light, 0.25 * step(0.6, bead));
-        if (bead < 0.08) {
-            light = 1.0;
-            hue = 0.5;
-        }
-    }
-    if (h.rib > 0.5) {
-        light = max(light, 0.35 * step(0.7, fract(p.y * 900.0)));
-    }
-    light = max(light, h.cap * 0.2);
-    // Work lights on the bare frame, sparse.
-    if (h.bare > 0.5 && grain > 0.985) {
-        light = 0.8;
-        hue = select(0.0, 1.0, shade > 0.6);
-    }
-    if (h.dish > 0.0) {
-        light = max(light * 0.5, h.dish_ring * 0.7);
-        if (h.dish > 0.93) {
-            light = 1.0;
-            hue = 0.5;
-        }
-    }
-    if (h.belt > 0.0) {
-        let bead = step(0.4, fract(atan2(p.x, p.z) * 720.0 / TAU));
-        light = max(light, h.belt * (0.5 + 0.5 * bead) * (1.0 - h.sea));
-    }
-    // Over the seas: dark, but for a platform here and there; the coasts
-    // lit, dense with the city's edge.
-    light *= 1.0 - h.sea;
-    if (h.sea > 0.5 && grain > 0.9985) {
-        light = 0.9;
-    }
-    light = max(light, h.coast * (1.0 - h.sea) * 0.6 * step(0.5, grain));
-    // The apron: rings of light, spokes running in, the dock's glow.
-    if (h.off < APRON_ANGLE) {
-        let side = normalize(cross(MOUTH, vec3<f32>(0.0, 1.0, 0.0)));
-        let up = cross(side, MOUTH);
-        let around = atan2(dot(p, up), dot(p, side));
-        let spoke = 1.0 - smoothstep(0.0, 0.03, abs(fract(around / TAU * 8.0) - 0.5));
-        let beads = step(0.5, fract(h.off / APRON_ANGLE * 14.0));
-        let ring = 1.0 - smoothstep(0.0, 0.0006, abs(fract(h.off / APRON_ANGLE * 4.0 + 0.5) - 0.5) * APRON_ANGLE / 4.0);
-        let dock = 1.0 - smoothstep(MOUTH_ANGLE * 0.6, MOUTH_ANGLE * 1.6, h.off);
-        let apron = max(max(spoke * beads * 0.9, ring * 0.6), dock);
-        if (apron > light) {
-            light = apron;
-            hue = select(0.0, 0.5, spoke * beads > ring);
-        }
-    }
-    return vec2<f32>(clamp(light, 0.0, 1.0), hue);
-}
-
-// The starbase's day colour: plates in the palette's greys, each its own
-// tone and the regions lighter or darker, arrays dark blue-black and
-// striped, radiators pale and striped, here and there a patched plate;
-// districts built up darker; trenches near black, ribs pale; bare frame a
-// dark lattice of girders; the dishes pale, ringed; the apron marked out
-// round the dock.
-fn station_day(p: vec3<f32>) -> vec3<f32> {
-    let h = hull_at(p);
-    var hull = mix(pal(1), pal(0), 0.5 + 0.5 * h.value);
-    hull *= (0.92 + 0.16 * fbm(p * 60.0 + gen.offsets[2].xyz, 3)) * (0.75 + 0.5 * h.tone);
-    let stripe = 0.75 + 0.25 * step(0.5, fract(h.stripes));
-    if (h.kind > 1.5) {
-        hull = mix(pal(3), pal(0), 0.3) * stripe;
-    } else if (h.kind > 0.5) {
-        hull = vec3<f32>(0.025, 0.035, 0.055) * (0.8 + 0.4 * stripe);
-    } else if (h.value > 0.96) {
-        // A patch, newer or rusting.
-        hull = select(pal(3), srgb(120.0, 80.0, 60.0), h.tone > 0.5);
-    }
-    hull = mix(hull, pal(1) * 0.55, h.district * 0.6);
-    hull = mix(hull, pal(2), 1.0 - smoothstep(0.0, 0.0012, h.edge));
-    hull = mix(hull, pal(2), h.trench);
-    hull = mix(hull, pal(3), h.rib);
-    hull = mix(hull, pal(3) * 0.8, h.cap * 0.5);
-    if (h.bare > 0.0) {
-        let girder = max(step(0.8, fract(p.x * 300.0 + p.y * 120.0)), step(0.8, fract(p.z * 300.0 - p.y * 90.0)));
-        hull = mix(hull, mix(pal(2) * 0.5, pal(1) * 0.8, girder), h.bare);
-    }
-    if (h.dish > 0.0) {
-        hull = mix(pal(0) * 1.1, pal(2), h.dish_ring * 0.8) * (0.8 + 0.2 * h.dish);
-    }
-    hull = mix(hull, pal(2) * 0.6, h.belt);
-    // Water: deep blue, paler over the shelf by the coast.
-    let deep = srgb(8.0, 22.0, 44.0);
-    let shelf = srgb(24.0, 70.0, 88.0);
-    hull = mix(hull, mix(deep, shelf, h.coast), h.sea);
-    if (h.off < APRON_ANGLE) {
-        let rings = step(0.86, fract(h.off / APRON_ANGLE * 6.0));
-        var apron = mix(pal(1) * 0.7, srgb(220.0, 170.0, 40.0), rings * 0.7);
-        apron = mix(apron, pal(2), 1.0 - smoothstep(MOUTH_ANGLE * 0.8, MOUTH_ANGLE, h.off));
-        hull = mix(hull, apron, 1.0 - smoothstep(APRON_ANGLE * 0.85, APRON_ANGLE, h.off));
-    }
-    return hull + vec3<f32>(0.03, 0.035, 0.04) * station_lights(p).x;
-}
-
 struct Shape {
     q: vec3<f32>,
     boundary: f32,
@@ -629,9 +352,6 @@ fn fs_height(in: Varying) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let p = sphere_at(in.position.xy / gen.size.xy);
-    if (k == STARBASE) {
-        return vec4<f32>(station_height(p), 0.0, 0.0, 1.0);
-    }
     let o = gen.offsets;
     let s = shape(p);
     let landish = smoothstep(-0.15, 0.25, s.base);
@@ -646,7 +366,7 @@ fn fs_height(in: Varying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_erosion(in: Varying) -> @location(0) vec4<f32> {
     let k = kind();
-    if (!has_ground(k) || k == STARBASE) {
+    if (!has_ground(k)) {
         return vec4<f32>(0.0);
     }
     let s = shape(sphere_at(in.position.xy / gen.size.xy));
@@ -1054,10 +774,6 @@ fn fs_relief(in: Varying) -> @location(0) vec4<f32> {
         bump *= 0.4;
     } else if (k == ICY_MOON) {
         bump *= 0.6;
-    } else if (k == STARBASE) {
-        let sea = hull_at(sphere_at(in.position.xy / gen.size.xy)).sea;
-        bump *= 1.0 - sea;
-        water = sea;
     }
     return vec4<f32>(vec2<f32>(0.5) + bump, water, 1.0);
 }
@@ -1256,9 +972,6 @@ fn fs_day(in: Varying) -> @location(0) vec4<f32> {
     if (GROUP == 3) {
         return vec4<f32>(living_day(c, steep), 1.0);
     }
-    if (GROUP == 13) {
-        return vec4<f32>(station_day(p), 1.0);
-    }
     return vec4<f32>(rocky_day(rocky_kind(), c, steep, features(in.position.xy)), 1.0);
 }
 
@@ -1285,6 +998,11 @@ fn fs_lights(in: Varying) -> @location(0) vec4<f32> {
         let live = liveable(in.position.xy);
         if (live > 0.01) {
             light = live * settlements(p, 120.0, 0.7, 11) * 1.8;
+            if (gen.flags.y > 1.5) {
+                // Megacities: the cities run together across whole coasts
+                // and plains, brighter and broader.
+                light = light * 1.6 + live * settlements(p, 38.0, 0.85, 23) * 2.4;
+            }
         }
     } else if (GROUP == 1 || GROUP == 4) {
         // Molten seas and cracks: the broad cracks and the seas here, the fine
@@ -1312,11 +1030,6 @@ fn fs_lights(in: Varying) -> @location(0) vec4<f32> {
         light = molten * (0.75 + 0.25 * fbm(p * 30.0, 3));
     } else if (GROUP == 2) {
         light = giant(p, k).night;
-    } else if (GROUP == 5) {
-        // A starbase's lights (`station_lights`): warm ones up to 0.9,
-        // cyan ones above (the green channel is its clouds).
-        let l = station_lights(p);
-        return vec4<f32>(select(l.x * 0.9, 0.93 + 0.07 * l.x, l.y > 0.25 && l.x > 0.5), 0.0, 0.0, 0.0);
     }
     return vec4<f32>(clamp(light, 0.0, 1.0), 0.0, 0.0, 0.0);
 }
@@ -1376,18 +1089,6 @@ fn fs_clouds(in: Varying) -> @location(0) vec4<f32> {
         cloud = smoothstep(0.35, 0.6, fbm(vec3<f32>(p.x, p.y * 2.0, p.z) * 4.0 + o[3].xyz, 5)) * 0.25;
     } else if (k == ICE) {
         cloud = smoothstep(0.25, 0.6, fbm(vec3<f32>(p.x, p.y * 1.6, p.z) * 3.5 + o[3].xyz, 6)) * 0.5;
-    } else if (k == STARBASE) {
-        // Weather under its held air: fronts drawn out round the axis, and
-        // fair-weather cloud broken up over the city; more over the seas.
-        let stretched = vec3<f32>(p.x, p.y * 1.7, p.z);
-        let warp = vec3<f32>(fbm(stretched * 2.0 + o[1].xyz, 3), fbm(stretched * 2.0 + o[2].xyz, 3), 0.0);
-        let sheet = fbm(stretched * 3.2 + warp * 0.9 + o[0].xyz, 7);
-        let sea = hull_at(p).sea;
-        let cover = sheet - 0.12 + 0.12 * sea;
-        cloud = smoothstep(0.0, 0.4, cover);
-        cloud *= smoothstep(-0.45, 0.25, fbm(p * 24.0 + o[3].yzx, 4) + cloud * 0.6);
-        let billow = 1.0 - 2.0 * abs(fbm(p * 28.0 + o[0].zxy, 4));
-        cloud *= mix(1.0, 0.78 + 0.22 * billow, smoothstep(0.3, 0.9, cloud));
     }
     return vec4<f32>(0.0, clamp(cloud, 0.0, 1.0), 0.0, 0.0);
 }

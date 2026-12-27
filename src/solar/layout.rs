@@ -38,12 +38,13 @@ pub const EV_STATE: usize = 10;
 pub const EV_HIT: usize = 11;
 /// A battle's ships this frame, two rows each.
 pub const EV_FLEET: usize = 12;
-/// A starbase's interior (`interior.rs`), four rows: whether it is drawn
-/// (0 not, 1 seen from outside, 2 inside), seconds into the visit, the
-/// city's seed and the green of the bay's lights once serviced; the
-/// funnel's depth, the tunnel's length, its bend and its bore; a segment's
-/// length, the first segment with panes drawn, how many, and where the bay
-/// begins; where the arc light is and how bright.
+/// A starbase (`starbase::scene`), four rows: whether it is drawn (0 not,
+/// 1 over the world it stands on, 2 alone, 3 alone with the ship's own bow
+/// in the frame), seconds into the visit, its maps' seed and the green of
+/// the dock's lights once serviced; the entrance's depth, the tunnel's
+/// length, its bend and its bore; a segment's length, the first segment
+/// with panes drawn, how many, and where the port begins; the way to the
+/// star in the base's frame, and how far its depth resolves well.
 pub const EV_BASE: usize = EV_FLEET + 2 * BATTLE_SHIPS;
 /// Every row.
 pub const EV_ROWS: usize = EV_BASE + 4;
@@ -75,24 +76,6 @@ pub const HIT_SIDES: u32 = 32;
 /// How many times coarser than the frame the plasma storm and the remnant
 /// are drawn (`fs_coarse`).
 pub const COARSE: u32 = 2;
-
-/// A starbase's way in and its habitat, metres in its own frame
-/// (`tour::starbase`, `base_mesh`): the outer doors' depth, the inner
-/// doors', the airlock's half width; where the habitat begins and ends and
-/// its radius; the bay's radius; the city's blocks round and along and
-/// their streets' widths; half a light trough's width.
-pub const BASE_DOOR: i64 = 450;
-pub const BASE_LOCK: i64 = 1050;
-pub const BASE_THROAT: i64 = 220;
-pub const BASE_HAB_START: i64 = 1200;
-pub const BASE_HAB_END: i64 = 7200;
-pub const BASE_HAB_RADIUS: i64 = 1400;
-pub const BASE_BAY_RADIUS: i64 = 300;
-pub const BASE_BLOCK_ROUND: i64 = 110;
-pub const BASE_BLOCK_ALONG: i64 = 125;
-pub const BASE_STREET_ROUND: i64 = 16;
-pub const BASE_STREET_ALONG: i64 = 20;
-pub const BASE_TROUGH: i64 = 100;
 
 /// Every constant above, by the name the shaders import it as (read by
 /// `build.rs` and the shader tests).
@@ -126,18 +109,6 @@ pub const WESL: &[(&str, i64)] = &[
     ("GATE_SIDES", GATE_SIDES as i64),
     ("HIT_SIDES", HIT_SIDES as i64),
     ("COARSE", COARSE as i64),
-    ("BASE_DOOR", BASE_DOOR),
-    ("BASE_LOCK", BASE_LOCK),
-    ("BASE_THROAT", BASE_THROAT),
-    ("BASE_HAB_START", BASE_HAB_START),
-    ("BASE_HAB_END", BASE_HAB_END),
-    ("BASE_HAB_RADIUS", BASE_HAB_RADIUS),
-    ("BASE_BAY_RADIUS", BASE_BAY_RADIUS),
-    ("BASE_BLOCK_ROUND", BASE_BLOCK_ROUND),
-    ("BASE_BLOCK_ALONG", BASE_BLOCK_ALONG),
-    ("BASE_STREET_ROUND", BASE_STREET_ROUND),
-    ("BASE_STREET_ALONG", BASE_STREET_ALONG),
-    ("BASE_TROUGH", BASE_TROUGH),
 ];
 
 #[cfg(test)]

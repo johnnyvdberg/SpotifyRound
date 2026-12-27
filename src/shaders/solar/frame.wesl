@@ -2024,17 +2024,15 @@ fn globe_ring_shadow(in: Globe) -> f32 {
 // Molten rock's light by how hot it is, 0..1: along a blackbody's colours,
 // a dull deep red where it has nearly crusted over, through orange, to
 // yellow-white in the hottest seams.
-// A starbase's lights (`extra`: red warm lights up to 0.9, cyan beacons
-// above; green its clouds, which dim them): bright on the night side,
-// still faintly showing by day.
+// A starbase's lights (`extra`: brightness, colour 0 warm, 0.5 cyan, 1
+// magenta): bright on the night side, still faintly showing by day.
 fn station_lights(extra: vec2<f32>, mu: f32) -> vec3<f32> {
     let warm = vec3<f32>(1.0, 0.82, 0.58);
     let cyan = vec3<f32>(0.35, 0.9, 1.0);
-    let beacon = smoothstep01(0.9, 0.93, extra.x);
-    let tint = mix(warm, cyan, beacon);
-    let level = mix(extra.x / 0.9, 1.0, beacon);
+    let magenta = vec3<f32>(1.0, 0.3, 0.85);
+    let tint = select(mix(cyan, magenta, smoothstep01(0.5, 1.0, extra.y)), mix(warm, cyan, smoothstep01(0.0, 0.5, extra.y)), extra.y < 0.5);
     let darkness = 1.0 - smoothstep01(-0.10, 0.03, mu);
-    return tint * level * level * 1.8 * (0.08 + 0.92 * darkness) * (1.0 - 0.85 * extra.y);
+    return tint * extra.x * extra.x * 1.8 * (0.08 + 0.92 * darkness);
 }
 
 fn molten_heat(night: f32) -> vec3<f32> {
