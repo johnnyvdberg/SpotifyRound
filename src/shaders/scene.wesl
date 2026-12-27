@@ -1056,13 +1056,6 @@ fn vs_model(v: Model, i: Instance) -> Lit {
         let tall = length(vec3<f32>(i.m0.y, i.m1.y, i.m2.y));
         let facing = max(dot(normalize(n).xz, CURRENT), 0.0);
         out.floor_y += min(0.25 * tall, 0.06) * facing * facing;
-        // A thin thing lying on the seabed, a plank, a crust or a mat, is
-        // bedded only to a little of its own height: the sand's colour over
-        // the band a stone takes it to would be all of it. Its height is
-        // its matrix's reach up (the models span -1 to 1), and the band's
-        // top (`fs_model`, 0.05 over the line) is brought down to match.
-        let stands = abs(c0.y) + abs(c1.y) + abs(c2.y);
-        out.floor_y -= max(0.05 - 0.6 * stands, 0.0);
     }
     // The foot of a grounded thing, where it is bedded in the sand, is lit
     // as the sand round it is, from above, and the sand's colour it takes
@@ -1071,8 +1064,13 @@ fn vs_model(v: Model, i: Instance) -> Lit {
     // green, and ringed every stone with a pale brown skirt.
     var light_n = normalize(n);
     if (GROUNDED) {
-        let sunk = 1.0 - smooth01(out.floor_y, out.floor_y + 0.08, world.y);
+        // How deep it is bedded (`world::BEDDING`): a few centimetres, or a
+        // third of a thin thing's height. The fragment reads the bedding's
+        // top from `floor_y`.
+        let bed = i.extra.y - 1.0;
+        let sunk = 1.0 - smooth01(out.floor_y, out.floor_y + 1.6 * bed, world.y);
         light_n = normalize(mix(light_n, vec3<f32>(0.0, 1.0, 0.0), sunk));
+        out.floor_y += bed;
     }
     if (MATERIAL == 6 || MATERIAL == 12) {
         // The ice: the sheet works its colour out per pixel from its bake
@@ -1643,7 +1641,8 @@ fn fs_model(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     }
     // Bedded in the sand: the foot of anything on the seabed takes its colour.
     if (GROUNDED) {
-        let buried = 1.0 - smooth01(in.floor_y + 0.005, in.floor_y + 0.05, p.y);
+        // `floor_y` is the bedding's top here (`vs_model`).
+        let buried = 1.0 - smooth01(in.floor_y - 0.045, in.floor_y, p.y);
         if (buried > 0.0) {
             albedo = mix(albedo, in.floor, buried * 0.85);
         }

@@ -2832,6 +2832,30 @@ type Placer = fn(&World, &mut Frame);
 /// `floor.w` (`unpack_slope` in `scene.wesl`) so the sand line follows the
 /// ground across a wide model instead of lying level through it, and the
 /// sand's colour.
+/// How deep a grounded model's foot is bedded in the sand, as its colour
+/// and its light show it: a few centimetres, or for a thin thing lying on
+/// the seabed (a plank, a crust, a mat) a third of its own height, or the
+/// sand's colour would be all of it. Packed over the 1 that marks it
+/// grounded (`Instance::extra`).
+const BEDDING: f32 = 0.05;
+
+/// How deep a model with `rows` and its own box `[lo, hi]` is bedded: a
+/// third of its height (the reach up of its box, however it is turned), up
+/// to [`BEDDING`].
+fn bedding(rows: &[[f32; 4]; 3], [lo, hi]: [[f32; 3]; 2]) -> f32 {
+    let tall: f32 = (0..3).map(|k| rows[1][k].abs() * (hi[k] - lo[k])).sum();
+    (tall / 3.0).clamp(0.002, BEDDING)
+}
+
+/// The ground under each grounded model of `list`, all of model `model`.
+fn ground_all(world: &World, model: usize, list: &mut [Instance]) {
+    let bounds = mesh::bounds(model);
+    for instance in list.iter_mut().filter(|i| i.extra[1] > 0.5) {
+        instance.extra[1] = 1.0 + bedding(&instance.rows, bounds);
+        ground_under(world, instance);
+    }
+}
+
 fn ground_under(world: &World, instance: &mut Instance) {
     let r = instance.rows;
     let (x, z) = (r[0][3], r[2][3]);
@@ -2970,17 +2994,14 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
             cache.frame.style(skin);
             step(world, &mut cache.frame);
         }
-        for list in cache
-            .frame
+        let frame = &mut cache.frame;
+        for (m, list) in frame
             .solid
             .iter_mut()
-            .chain(cache.frame.glass.iter_mut())
+            .chain(frame.glass.iter_mut())
+            .enumerate()
         {
-            for instance in list.iter_mut() {
-                if instance.extra[1] > 0.5 {
-                    ground_under(world, instance);
-                }
-            }
+            ground_all(world, m % mesh::Model::ALL.len(), list);
         }
         cache.built = Some((at, out));
         cache.view = view;
@@ -3017,17 +3038,14 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
     #[cfg(test)]
     let placed = begun.elapsed();
     let cached = cache.frame.solid.iter().chain(cache.frame.glass.iter());
-    for (list, cached) in frame
+    for (m, (list, cached)) in frame
         .solid
         .iter_mut()
         .chain(frame.glass.iter_mut())
         .zip(cached)
+        .enumerate()
     {
-        for instance in list.iter_mut().skip(cached.len()) {
-            if instance.extra[1] > 0.5 {
-                ground_under(world, instance);
-            }
-        }
+        ground_all(world, m % mesh::Model::ALL.len(), &mut list[cached.len()..]);
     }
     #[cfg(test)]
     if super::stats() {
@@ -13482,6 +13500,37 @@ fn abyss_glow(w: &World, f: &mut Frame) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A plank lying on the seabed is bedded a little of its thickness; a
+    /// stone, or a plank stood on end, the full few centimetres.
+    #[test]
+    fn thin_things_are_bedded_shallow() {
+        let unit = [[-1.0; 3], [1.0; 3]];
+        let lying = [
+            [0.4, 0.0, 0.0, 0.0],
+            [0.0, 0.006, 0.0, 0.0],
+            [0.0, 0.0, 0.1, 0.0],
+        ];
+        assert!((bedding(&lying, unit) - 0.004).abs() < 1e-6);
+        let stood = [
+            [0.4, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.1, 0.0],
+            [0.0, 0.006, 0.0, 0.0],
+        ];
+        assert_eq!(bedding(&stood, unit), BEDDING);
+        let stone = [
+            [0.2, 0.0, 0.0, 0.0],
+            [0.0, 0.15, 0.0, 0.0],
+            [0.0, 0.0, 0.2, 0.0],
+        ];
+        assert_eq!(bedding(&stone, unit), BEDDING);
+        let sheet = [
+            [0.3, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.3, 0.0],
+        ];
+        assert!(bedding(&sheet, unit) > 0.0, "never a band of nothing");
+    }
 
     use crate::voyage::Voyage;
 

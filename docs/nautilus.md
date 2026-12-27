@@ -128,9 +128,12 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
   straddles a hollow; what would is left out (a wreck tries a few berths near its cell first).
 - The **sand line** on a grounded model follows the slope under it, and **silt drifts** up the side
   that faces the bottom current (`CURRENT` in `scene.wesl`), more against a big thing than a small one.
-- The sand's colour is taken up a grounded model's foot over a band of a few centimetres. For a thin
-  thing (a plank, a crust, a mat) the band is no more than a third of its own height, or the sand
-  would colour all of it.
+- The sand's colour (and the sand's light) is taken up a grounded model's foot over a band of a few
+  centimetres. For a thin thing (a plank, a crust, a mat) the band is no more than a third of its
+  own height, or the sand would colour all of it. The height comes from the model's real box (taken
+  as the library is built) turned as the instance is. It is worked out once per instance where
+  its ground is found (`world::bedding`) and packed over the flag that marks it grounded, so the
+  shader does no more than it did.
 - How **stony** each sea's bottom is and how many of its boulders are **bedrock outcrops** (long,
   tilted with their strata, scree below them down the slope) are per-sea tables (`world::STONES`,
   `world::OUTCROPS`): stony in the abyss, the trench and the vents, few stones on the Sargasso's

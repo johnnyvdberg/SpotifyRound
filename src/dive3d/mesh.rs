@@ -95,6 +95,23 @@ pub struct Mesh {
     pub indices: Vec<u32>,
 }
 
+impl Mesh {
+    /// Its box, `[lowest, highest]` corner; -1 to 1 for an empty mesh.
+    fn bounds(&self) -> [[f32; 3]; 2] {
+        if self.vertices.is_empty() {
+            return [[-1.0; 3], [1.0; 3]];
+        }
+        self.vertices
+            .iter()
+            .fold([[f32::MAX; 3], [f32::MIN; 3]], |[lo, hi], v| {
+                [
+                    [0, 1, 2].map(|k| lo[k].min(v.pos[k])),
+                    [0, 1, 2].map(|k| hi[k].max(v.pos[k])),
+                ]
+            })
+    }
+}
+
 /// The nearest point of triangle `t` to `p`, as barycentric weights of its
 /// corners.
 fn closest_on_triangle(p: [f32; 3], t: [[f32; 3]; 3]) -> [f32; 3] {
@@ -6498,11 +6515,13 @@ impl Library {
     }
 
     fn assemble(models: impl Iterator<Item = Built>) -> Self {
+        let mut bounds = Vec::new();
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
         let mut lods = Vec::new();
         let mut sealed = Vec::new();
         for built in models {
+            bounds.push(built.levels[0].bounds());
             sealed.push(built.sealed);
             let mut list = Vec::new();
             for ((mesh, m), &parts) in built.levels.iter().zip(&built.measures).zip(&built.parts) {
@@ -6523,6 +6542,9 @@ impl Library {
             }
             lods.push(list);
         }
+        // Every build of the library is the same: the first to finish sets
+        // them.
+        let _ = BOUNDS.set(bounds);
         Self {
             vertices,
             indices,
@@ -6530,6 +6552,20 @@ impl Library {
             sealed,
         }
     }
+}
+
+/// Each model's box in its own space, `[lowest, highest]` corner, from its
+/// full mesh, as the library builds them ([`bounds`]).
+static BOUNDS: std::sync::OnceLock<Vec<[[f32; 3]; 2]>> = std::sync::OnceLock::new();
+
+/// Model `index`'s box in its own space (of [`Model::ALL`]). Until the
+/// library is built, and for a model built later (the museum's), the box
+/// most models are made in, -1 to 1.
+pub fn bounds(index: usize) -> [[f32; 3]; 2] {
+    BOUNDS
+        .get()
+        .and_then(|b| b.get(index).copied())
+        .unwrap_or([[-1.0; 3], [1.0; 3]])
 }
 
 /// A triangle measured from a vertex in [`Mesh::distance`]: how far, which,
