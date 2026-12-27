@@ -70,6 +70,10 @@ Swipe down on the player to summon the visualiser, swipe left or right on the di
 the next sea or back (on the telescope to the next target, on the microscope to the next slide),
 and tap anywhere to fade back.
 
+**Run benchmark**, at the foot of the screensaver chooser, sends every scene through everything it
+shows, always the same frames, timing each step, and writes a report beside the config file (see
+[docs/benchmarking.md](benchmarking.md#the-in-app-benchmark)).
+
 <p align="center">
   <img src="05-idle.png" width="320" alt="The Earth">
   <img src="09-dive3d.png" width="320" alt="The Nautilus">

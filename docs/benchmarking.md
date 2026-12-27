@@ -32,10 +32,51 @@ driver, which is faster there because it has early-Z (see [architecture.md](arch
 | Did my shader change make anything slower on the Pi? | `deploy/v3d-shaderdb/check.sh` (no Pi needed) |
 | How long will a solar frame take on the Pi? | `deploy/pi-estimate.sh` (no Pi needed) |
 | How long does a frame really take on the Pi? | `deploy/live-pi.sh` (as the kiosk) |
+| How does every scene perform on this Pi, end to end? | **Run benchmark** in the screensaver chooser (below) |
 | Is the Nautilus slower than before, anywhere? | `deploy/bench-pi.sh run` / `compare` (`hotspots`) |
 | What does each Nautilus feature cost? | `deploy/bench-pi.sh features` (`feature_costs::features`) |
 | Where does a solar jump's time go? | `solar::tests::jump_costs` |
 | What did my change do to how it looks? | `deploy/shots.sh run` / `compare`, the solar screenshot tests |
+
+## The in-app benchmark
+
+**Run benchmark**, at the foot of the screensaver chooser (swipe down on the player), runs the app's
+own renderers, on the display, through everything they show, and writes a report: no test binary
+and no SSH needed. It is deterministic: every scene is drawn on one seed (`diagnostics::SEED`) and
+every step at a fixed moment, so two runs, before and after a change or on two Pis, draw the same
+frames and can be compared step by step.
+
+| Scene | Steps |
+| --- | --- |
+| Earth | six moments of its turn |
+| Nautilus | every sea of the circuit, halfway through its leg |
+| Solar | every stretch of the first tour with a starbase; every stage of its visit (the long ones three times); both moments of every encounter; a high orbit of every kind of world any tour orbits, from the four systems that cover them |
+| Observatory | every target, settled |
+| Microscope | every slide, under both objectives |
+
+Each step waits for its scene to finish loading (maps, meshes, starfields: `Visual::loading`) and
+draws 8 frames to warm up, shown as it goes with the step named on the HUD. Then the HUD is cleared
+and nothing is shown, so the UI does not redraw while the step is timed, and 60 frames are drawn
+one at a time, each waited for on the GPU before the next begins. Frames are therefore timed
+without overlap: the figures are each frame's full cost, not the throughput of a pipelined 60 Hz
+loop. Recorded per frame: the thread's time recording it, the time from submission until the GPU is
+done (on the Pi this includes the handover to the UI thread, which submits), and the whole. Per
+step: the V3D's binning and render engine busy time per frame (`gpu_stats`; timer queries on a
+desktop), frames over 16.7 ms and over 33.3 ms, the load time, and the SoC's temperature, CPU,
+V3D and core clocks and throttling flags (`vcgencmd`, if installed). Per run: an idle baseline of
+the GPU's busy time a second with nothing drawn (the UI's own share), the build, and the CPU
+governor.
+
+The report is `diagnostics/bench-<unix time>.json` beside the config file (every frame's raw
+figures, for analysis) and a `.csv` with a row a step. When it finishes, the HUD shows the path and
+each scene's mean and worst step for twenty seconds. Leaving the visualizer stops the run and writes
+what it has, marked `aborted`. A run takes a few minutes, most of it the solar tour's maps being
+painted for each new system. `visuals::tests::benchmark_plans` walks every scene's plan headless and
+checks it is the same twice.
+
+For figures you can trust: run on the release build, with the Pi cool and on its own power supply
+(check `throttled` is `0x0` throughout, and that `temperature_c` does not climb past about 80 °C), and
+compare runs of the same `format`.
 
 ## Before committing a shader change
 

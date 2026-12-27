@@ -426,6 +426,16 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+While iterating, build and test with the `fast` profile: the same optimisation, without the
+whole-program link-time optimisation the release build does, so a one-line change rebuilds in
+seconds rather than minutes (`target/fast/spotify-round`). Build what goes on the Pi, and anything you
+measure, with `--release`.
+
+```bash
+cargo build --profile fast
+cargo test --profile fast --bin spotify-round <filter>
+```
+
 `cargo test` also validates every WGSL shader with naga, so a shader that does not compile fails CI
 without a GPU. The tests that need a GPU (screenshots, reference sheets, cost measurements) are
 `#[ignore]`d; [docs/benchmarking.md](docs/benchmarking.md) lists them and when to run each. **Run
