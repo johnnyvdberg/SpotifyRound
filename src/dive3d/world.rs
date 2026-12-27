@@ -4146,22 +4146,42 @@ fn brine_garden(f: &mut Frame, w: &World, site: GardenSite) {
                 .glowing(0.16)
                 .grounded();
         }
-    } else if roll < 0.85 {
-        // A shallow pan of brine: a dark, still sheet sunk into the crust,
-        // ringed with the seep mussels that live off what wells up in it.
-        let r = 0.10 + 0.12 * hash(ix, iz, 102);
-        let squash = 0.7 + 0.3 * hash(ix, iz, 103);
-        let p = [x, y + 0.004, z];
-        if w.visible(p, r * 1.2) {
-            f.put(
-                Model::Sphere,
-                place(p, yaw, 0.0, 0.0, [r, 0.004, r * squash]),
-                [0.035, 0.10, 0.11],
-            )
-            .grounded();
+    } else if roll < 0.9 {
+        // A pool of brine: a still sheet, darker and denser than the sea
+        // over it, lying in a hollow of the crust with a surface of its
+        // own that catches the light; a pale shore of bacterial mat round
+        // it, and the seep mussels that live off what wells up in it ringing
+        // that. Not bedded in the sand as grounded things are: the bedding
+        // takes the sand's colour over the last few centimetres, which is
+        // all of a sheet lying on the floor.
+        let r = 0.14 + 0.22 * hash(ix, iz, 102) * hash(ix, iz, 106).sqrt();
+        let squash = 0.65 + 0.35 * hash(ix, iz, 103);
+        let ground = w.ground(x, z);
+        if w.visible([x, ground, z], r * 1.3) {
+            let flat = |lift: f32, grow: f32| {
+                place(
+                    [x, ground + lift, z],
+                    yaw,
+                    0.0,
+                    0.0,
+                    [r * grow, 0.003, r * squash * grow],
+                )
+            };
+            f.put(Model::Sphere, flat(0.004, 1.22), [0.80, 0.80, 0.74]);
+            f.put(Model::Sphere, flat(0.007, 1.0), [0.018, 0.055, 0.065]);
+            // Its surface: a sheen of the light above, brightest at a
+            // glance.
+            f.glass(Model::Sphere, flat(0.009, 0.98), [0.10, 0.20, 0.22])
+                .glowing(0.05);
             f.put(
                 Model::Mussels,
-                place([x, y - 0.004, z], yaw, 0.0, 0.0, [r, r * 0.8, r * squash]),
+                place(
+                    [x, ground - 0.004, z],
+                    yaw,
+                    0.0,
+                    0.0,
+                    [r * 1.3, r * 0.8, r * squash * 1.3],
+                ),
                 [0.9, 0.85, 0.8],
             )
             .grounded();
@@ -12581,7 +12601,9 @@ fn sponge_reef(w: &World, f: &mut Frame) {
             continue;
         }
         let mound = sponge_mound(x, z);
-        let here = share * (0.20 + 0.80 * mound);
+        // Thickest on the mounds, but never far between them: a reef,
+        // not islands of it in empty silt.
+        let here = share * (0.35 + 0.65 * mound);
         let needs = hash(ix, iz, 1441) * 0.75 + 0.05;
         if here < needs || (z - corridor(x)).abs() < 0.3 {
             continue;

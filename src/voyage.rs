@@ -126,8 +126,8 @@ const CRUISE: [(f64, f64); BIOMES] = [
     // The meadow: low over the grass, among the mangroves' roots.
     (0.20, 0.50),
     // The glass sponges: low over the mounds, so their lattices stand
-    // against the dark.
-    (0.30, 0.90),
+    // against the dark; any higher and the dim water hides the reef.
+    (0.25, 0.55),
     // The blue hole: low over the bank, then down the shaft along its wall.
     (0.30, 0.80),
     // The museum: at the height of the exhibits' heads, under the galleries.

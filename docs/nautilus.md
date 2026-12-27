@@ -299,7 +299,10 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
 ### Brine flats
 
 - **Salt spires** built up by seeping brine, crusted lumps and broad, shallow **salt terraces**.
-- Dark, still **brine pans** sunk into the crust, with the odd **brine shrimp** glinting over them.
+- Dark, still **brine pools** lying in hollows of the crust, a surface of their own catching the
+  light, a pale shore of bacterial mat round each and seep mussels ringing that; the odd **brine
+  shrimp** glinting over them. They are not bedded in the sand as grounded things are: the bedding
+  takes the sand's colour over the last few centimetres, which is all of a sheet on the floor.
 - Pale, milky water over a pale, almost neutral crust.
 
 ### Lava cave
@@ -339,7 +342,9 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
   as if ghosts of themselves; the dead ones grey, short and fallen on the mounds' flanks, their
   skeletons broken into the silt as pale spicule mats.
 - **Rockfish** hanging still over them, crabs and squat lobsters, siphonophores drifting by.
-- Grey-blue water, little light; no sky.
+- Deep blue water, dim but never black, so the lattices stand in silhouette against it; little
+  sun and no sky. The boat keeps low over the mounds, and the reef runs between them as well,
+  thinner, never empty silt.
 
 ### Blue hole
 

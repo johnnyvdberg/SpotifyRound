@@ -3716,7 +3716,7 @@ fn globals(w: &World, frame: &Frame) -> Globals {
     let water = mix3(water, [0.20, 0.47, 0.40], share(world::MEADOW) * 0.70);
     let water = mix3(
         water,
-        [0.035, 0.075, 0.105],
+        [0.045, 0.105, 0.155],
         share(world::SPONGE_REEF) * 0.75,
     );
     let water = mix3(water, hole, share(world::BLUE_HOLE) * 0.75);
@@ -3730,7 +3730,7 @@ fn globals(w: &World, frame: &Frame) -> Globals {
     let deep = mix3(deep, [0.06, 0.24, 0.20], share(world::MEADOW) * 0.60);
     let deep = mix3(
         deep,
-        [0.006, 0.016, 0.028],
+        [0.012, 0.032, 0.060],
         share(world::SPONGE_REEF) * 0.70,
     );
     let deep = mix3(deep, [0.008, 0.035, 0.16], share(world::BLUE_HOLE) * 0.65);
@@ -3745,7 +3745,7 @@ fn globals(w: &World, frame: &Frame) -> Globals {
         * (1.0 - 0.55 * share(world::VENTS))
         * (1.0 - 0.60 * share(world::CITY))
         * (1.0 + 0.40 * share(world::MEADOW))
-        * (1.0 - 0.50 * share(world::SPONGE_REEF))
+        * (1.0 - 0.25 * share(world::SPONGE_REEF))
         * (1.0 + 0.30 * share(world::BLUE_HOLE))
         * (1.0 - 0.45 * murk);
     let lamp = 0.22 + 0.95 * soft(0.12, 0.70, depth);
