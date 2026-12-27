@@ -13483,58 +13483,65 @@ mod tests {
     /// then, never for long, never in the lava cave, and never lurching.
     #[test]
     fn submarines_are_met_now_and_then() {
-        for visit in [0u64, 500_000] {
-            let seed = (visit % 1_000_003) as f32 / 1_000_003.0;
-            let seabed = Seabed::new(visit, seed);
-            let mut voyage = Voyage::default();
-            let mut helm = super::super::helm::Helm::default();
-            let mut frame = Frame::new();
-            let (mut seen, mut met, mut last) = (0.0f32, 0, None::<f64>);
-            // Where she was seen the last two steps.
-            let mut track: Vec<(f64, [f32; 3])> = Vec::new();
-            let step = 0.25;
-            for i in 0..(1800.0 / step) as i32 {
-                let seconds = 5.0 + i as f64 * step;
-                let at = voyage.advance(seconds, seed);
-                let pose = helm.steer(&seabed, at, seconds);
-                let world = World {
-                    seabed: &seabed,
-                    pose,
-                    t: seconds as f32,
-                    slack: 0.0,
-                };
-                build(&world, &mut frame, &mut StaticCache::default());
-                let Some(hull) = frame.solid[Model::Submarine.index()].first() else {
-                    track.clear();
-                    continue;
-                };
-                seen += step as f32;
-                let here = seabed.biome(pose.pos[0], pose.pos[2]);
-                assert!(
-                    here.weight(CAVE) < 0.5,
-                    "a submarine in the cave at {seconds}"
-                );
-                if last.is_none_or(|l| seconds - l > 20.0) {
-                    met += 1;
-                }
-                last = Some(seconds);
-                // However she turns, rises or stands off, the way she moves
-                // changes gently from one moment to the next.
-                let p = [hull.rows[0][3], hull.rows[1][3], hull.rows[2][3]];
-                track.retain(|&(t, _)| seconds - t < 2.0 * step + 0.01);
-                if let [(_, a), (_, b)] = track[..] {
-                    let jerk = (0..3)
-                        .map(|i| (p[i] - 2.0 * b[i] + a[i]).powi(2))
-                        .sum::<f32>()
-                        .sqrt();
-                    assert!(jerk < 0.02, "she lurched {jerk:.3} at {seconds} s");
-                }
-                track.push((seconds, p));
+        // Each in a thread of its own: they share nothing.
+        std::thread::scope(|scope| {
+            for visit in [0u64, 500_000] {
+                scope.spawn(move || {
+                    let seed = (visit % 1_000_003) as f32 / 1_000_003.0;
+                    let seabed = Seabed::new(visit, seed);
+                    let mut voyage = Voyage::default();
+                    let mut helm = super::super::helm::Helm::default();
+                    let mut frame = Frame::new();
+                    // Kept from step to step, as the scene keeps it.
+                    let mut cache = StaticCache::default();
+                    let (mut seen, mut met, mut last) = (0.0f32, 0, None::<f64>);
+                    // Where she was seen the last two steps.
+                    let mut track: Vec<(f64, [f32; 3])> = Vec::new();
+                    let step = 0.25;
+                    for i in 0..(1800.0 / step) as i32 {
+                        let seconds = 5.0 + i as f64 * step;
+                        let at = voyage.advance(seconds, seed);
+                        let pose = helm.steer(&seabed, at, seconds);
+                        let world = World {
+                            seabed: &seabed,
+                            pose,
+                            t: seconds as f32,
+                            slack: 0.0,
+                        };
+                        build(&world, &mut frame, &mut cache);
+                        let Some(hull) = frame.solid[Model::Submarine.index()].first() else {
+                            track.clear();
+                            continue;
+                        };
+                        seen += step as f32;
+                        let here = seabed.biome(pose.pos[0], pose.pos[2]);
+                        assert!(
+                            here.weight(CAVE) < 0.5,
+                            "a submarine in the cave at {seconds}"
+                        );
+                        if last.is_none_or(|l| seconds - l > 20.0) {
+                            met += 1;
+                        }
+                        last = Some(seconds);
+                        // However she turns, rises or stands off, the way she moves
+                        // changes gently from one moment to the next.
+                        let p = [hull.rows[0][3], hull.rows[1][3], hull.rows[2][3]];
+                        track.retain(|&(t, _)| seconds - t < 2.0 * step + 0.01);
+                        if let [(_, a), (_, b)] = track[..] {
+                            let jerk = (0..3)
+                                .map(|i| (p[i] - 2.0 * b[i] + a[i]).powi(2))
+                                .sum::<f32>()
+                                .sqrt();
+                            assert!(jerk < 0.02, "she lurched {jerk:.3} at {seconds} s");
+                        }
+                        track.push((seconds, p));
+                    }
+                    println!("visit {visit}: {met} submarines, in view {seen:.0} s of 1800");
+                    assert!(met >= 6, "only {met} encounters");
+                    assert!(seen < 700.0, "submarines in view {seen} s of half an hour");
+                });
             }
-            println!("visit {visit}: {met} submarines, in view {seen:.0} s of 1800");
-            assert!(met >= 6, "only {met} encounters");
-            assert!(seen < 700.0, "submarines in view {seen} s of half an hour");
-        }
+        });
     }
 
     /// Mid-way through each leg of the voyage, its signature things are in view.
@@ -13599,7 +13606,7 @@ mod tests {
     #[test]
     fn divers_walk_the_forest_and_atlantis() {
         const PARTY: usize = 3;
-        let library = mesh::Library::build();
+        let library = mesh::Library::shared();
         let tris = |model: Model| library.lods[model.index()][0].count as usize / 3;
         let verts = |model: Model| {
             let levels = &library.lods[model.index()];
@@ -13732,9 +13739,10 @@ mod tests {
             Model::Rock2,
             Model::Tree,
         ];
-        let (mut divers, mut clipped) = (0, Vec::new());
         let start = Voyage::default().advance(0.0, 0.0).x;
-        for visit in [0, 3, 7] {
+        // A visit a thread; their counts summed after.
+        let walk = |visit: u64| {
+            let (mut divers, mut clipped) = (0, Vec::new());
             let seabed = Seabed::new(visit, 0.0);
             // Each party's slot as its leader comes level with the boat, and
             // the seconds either side as it walks past what stands there.
@@ -13774,7 +13782,19 @@ mod tests {
                     }
                 }
             }
-        }
+            (divers, clipped)
+        };
+        let (mut divers, mut clipped) = (0, Vec::new());
+        std::thread::scope(|scope| {
+            let walks: Vec<_> = [0, 3, 7]
+                .map(|visit| scope.spawn(move || walk(visit)))
+                .into();
+            for w in walks {
+                let (d, c) = w.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+                divers += d;
+                clipped.extend(c);
+            }
+        });
         println!("{divers} divers, {} clipping", clipped.len());
         for c in clipped.iter().take(10) {
             println!("{c:?}");
@@ -14142,9 +14162,6 @@ mod tests {
     fn bubbles_keep_off_the_glass() {
         let seed = 0.0f32;
         let seabed = Seabed::new(0, seed);
-        let mut voyage = Voyage::default();
-        let mut helm = super::super::helm::Helm::default();
-        let mut frame = Frame::new();
         let span = crate::voyage::LEG / crate::voyage::SPEED;
         // Every sprite's own drift is under a hundredth of a unit between
         // these frames, so the 0.03 pop threshold still holds.
@@ -14153,82 +14170,124 @@ mod tests {
         let sail = span * crate::voyage::BIOMES as f64;
         let swipe = ((sail - 5.0) / step) as i32;
         let frames = ((sail + 8.0 - 5.0) / step) as i32;
-        let mut last: Vec<([f32; 3], f32)> = Vec::new();
-        let (mut seen, mut nearest, mut pops) = (0usize, f32::MAX, 0usize);
-        let mut worst = 0.0f32;
-        for i in 0..frames {
-            let seconds = 5.0 + f64::from(i) * step;
-            if i == swipe {
-                voyage.travel(2, seconds);
-            }
-            let at = voyage.advance(seconds, seed);
-            let pose = helm.steer(&seabed, at, seconds);
-            let speed = (pose.vel[0].powi(2) + pose.vel[1].powi(2) + pose.vel[2].powi(2)).sqrt();
-            let world = World {
-                seabed: &seabed,
-                pose,
-                t: seconds as f32,
-                slack: 0.0,
-            };
-            build(&world, &mut frame, &mut StaticCache::default());
-            let now: Vec<([f32; 3], f32)> = frame
-                .sprites
-                .iter()
-                .filter(|s| (s.tint[3] - BUBBLE).abs() < 0.5)
-                .map(|s| {
-                    (
-                        [s.place[0], s.place[1], s.place[2]],
-                        s.tint[0].max(s.tint[1]).max(s.tint[2]),
-                    )
-                })
-                .collect();
-            seen += now.len();
-            for &(p, _) in &now {
-                let d = ((p[0] - pose.pos[0]).powi(2)
-                    + (p[1] - pose.pos[1]).powi(2)
-                    + (p[2] - pose.pos[2]).powi(2))
-                .sqrt();
-                nearest = nearest.min(d);
-                assert!(
-                    d >= BUBBLE_CLEAR - 0.03,
-                    "a bubble {d:.3} from the window at {seconds:.1} s"
-                );
-            }
-            // A swipe runs the voyage's clock fast, so the whole sea moves
-            // under the window; only the cruise is held to a bubble's drift.
-            if i > 0 && speed < 0.2 {
-                for &(p, _) in now.iter().filter(|(_, bright)| *bright > 0.15) {
-                    let cam = ((p[0] - pose.pos[0]).powi(2)
+        // The voyage in stretches, one a thread. Each steers the boat from
+        // the start (cheap) so its pose is exactly the one sailed straight
+        // through, then builds its stretch, from the frame before it so the
+        // first frame has one to compare with.
+        let threads = std::thread::available_parallelism()
+            .map_or(4, usize::from)
+            .max(2) as i32;
+        let stretch = (frames + threads - 1) / threads;
+        let sail_stretch = |from: i32, to: i32| {
+            let mut voyage = Voyage::default();
+            let mut helm = super::super::helm::Helm::default();
+            let mut frame = Frame::new();
+            // One cache for the stretch, as the scene keeps one: a fresh one
+            // a frame placed everything that stands still all over again.
+            let mut cache = StaticCache::default();
+            let mut last: Vec<([f32; 3], f32)> = Vec::new();
+            let (mut seen, mut nearest, mut pops) = (0usize, f32::MAX, 0usize);
+            let mut worst = 0.0f32;
+            let built_from = (from - 1).max(0);
+            for i in 0..to {
+                let seconds = 5.0 + f64::from(i) * step;
+                if i == swipe {
+                    voyage.travel(2, seconds);
+                }
+                let at = voyage.advance(seconds, seed);
+                let pose = helm.steer(&seabed, at, seconds);
+                if i < built_from {
+                    continue;
+                }
+                let speed =
+                    (pose.vel[0].powi(2) + pose.vel[1].powi(2) + pose.vel[2].powi(2)).sqrt();
+                let world = World {
+                    seabed: &seabed,
+                    pose,
+                    t: seconds as f32,
+                    slack: 0.0,
+                };
+                build(&world, &mut frame, &mut cache);
+                let now: Vec<([f32; 3], f32)> = frame
+                    .sprites
+                    .iter()
+                    .filter(|s| (s.tint[3] - BUBBLE).abs() < 0.5)
+                    .map(|s| {
+                        (
+                            [s.place[0], s.place[1], s.place[2]],
+                            s.tint[0].max(s.tint[1]).max(s.tint[2]),
+                        )
+                    })
+                    .collect();
+                if i < from {
+                    // The frame before the stretch: only to compare with.
+                    last = now;
+                    continue;
+                }
+                seen += now.len();
+                for &(p, _) in &now {
+                    let d = ((p[0] - pose.pos[0]).powi(2)
                         + (p[1] - pose.pos[1]).powi(2)
                         + (p[2] - pose.pos[2]).powi(2))
                     .sqrt();
-                    // A party walking in at the edge of its seven-unit range
-                    // appears whole, which is the placer, not a bubble bursting.
-                    // The glass is at about one unit; 1.25 is still just
-                    // outside it, where a sub's screw trail may enter whole.
-                    if cam > 1.20 {
-                        continue;
-                    }
-                    let d = last
-                        .iter()
-                        .map(|q| {
-                            ((p[0] - q.0[0]).powi(2)
-                                + (p[1] - q.0[1]).powi(2)
-                                + (p[2] - q.0[2]).powi(2))
-                            .sqrt()
-                        })
-                        .fold(f32::MAX, f32::min);
-                    if d > 0.03 {
-                        pops += 1;
-                        worst = worst.max(d);
-                        println!(
-                            "a bright bubble jumped {d:.3} at {seconds:.2} s ({cam:.2} from the window)"
-                        );
+                    nearest = nearest.min(d);
+                    assert!(
+                        d >= BUBBLE_CLEAR - 0.03,
+                        "a bubble {d:.3} from the window at {seconds:.1} s"
+                    );
+                }
+                // A swipe runs the voyage's clock fast, so the whole sea moves
+                // under the window; only the cruise is held to a bubble's drift.
+                if i > 0 && speed < 0.2 {
+                    for &(p, _) in now.iter().filter(|(_, bright)| *bright > 0.15) {
+                        let cam = ((p[0] - pose.pos[0]).powi(2)
+                            + (p[1] - pose.pos[1]).powi(2)
+                            + (p[2] - pose.pos[2]).powi(2))
+                        .sqrt();
+                        // A party walking in at the edge of its seven-unit range
+                        // appears whole, which is the placer, not a bubble bursting.
+                        // The glass is at about one unit; 1.25 is still just
+                        // outside it, where a sub's screw trail may enter whole.
+                        if cam > 1.20 {
+                            continue;
+                        }
+                        let d = last
+                            .iter()
+                            .map(|q| {
+                                ((p[0] - q.0[0]).powi(2)
+                                    + (p[1] - q.0[1]).powi(2)
+                                    + (p[2] - q.0[2]).powi(2))
+                                .sqrt()
+                            })
+                            .fold(f32::MAX, f32::min);
+                        if d > 0.03 {
+                            pops += 1;
+                            worst = worst.max(d);
+                            println!(
+                                "a bright bubble jumped {d:.3} at {seconds:.2} s ({cam:.2} from the window)"
+                            );
+                        }
                     }
                 }
+                last = now;
             }
-            last = now;
-        }
+            (seen, nearest, pops, worst)
+        };
+        let results: Vec<(usize, f32, usize, f32)> = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..threads)
+                .map(|k| {
+                    let (from, to) = (k * stretch, ((k + 1) * stretch).min(frames));
+                    scope.spawn(move || sail_stretch(from, to))
+                })
+                .collect();
+            runs.into_iter()
+                .map(|run| run.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                .collect()
+        });
+        let seen: usize = results.iter().map(|r| r.0).sum();
+        let nearest = results.iter().map(|r| r.1).fold(f32::MAX, f32::min);
+        let pops: usize = results.iter().map(|r| r.2).sum();
+        let worst = results.iter().map(|r| r.3).fold(0.0, f32::max);
         assert!(seen > 500, "only {seen} bubbles in the whole circuit");
         println!("nearest bubble {nearest:.3} from the window, {seen} seen");
         assert_eq!(pops, 0, "{pops} bubbles jumped, worst {worst:.3}");

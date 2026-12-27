@@ -6450,6 +6450,15 @@ impl Library {
     /// fourth core). Building a model uses only its own thread's state, and
     /// the buffers are filled in model order, so the result is exactly the
     /// serial build's (`build_serial`, which a test compares it with).
+    /// One library for every test of a test binary: building it takes the
+    /// better part of a minute in a test build, and the tests that read it
+    /// only read it.
+    #[cfg(test)]
+    pub fn shared() -> &'static Self {
+        static SHARED: std::sync::OnceLock<Library> = std::sync::OnceLock::new();
+        SHARED.get_or_init(Self::build)
+    }
+
     pub fn build() -> Self {
         let threads = std::thread::available_parallelism()
             .map_or(1, usize::from)
@@ -6521,27 +6530,171 @@ impl Library {
     }
 }
 
+/// A triangle measured from a vertex in [`Mesh::distance`]: how far, which,
+/// the nearest point's weights on it, and the gap to it.
+type Nearest = (f32, [u32; 3], [f32; 3], Vec3);
+
+/// A mesh's triangles bucketed in a grid over its bounds, for
+/// [`Mesh::distance`]: a triangle in every cell its bounds overlap.
+struct TriangleGrid {
+    min: Vec3,
+    size: Vec3,
+    cells: [usize; 3],
+    buckets: Vec<Vec<usize>>,
+}
+
+impl TriangleGrid {
+    /// For tests: search the whole grid, as the exhaustive measure did.
+    #[cfg(test)]
+    const EVERYTHING: std::thread::LocalKey<std::cell::Cell<bool>> = {
+        thread_local!(static E: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        E
+    };
+
+    fn new(triangles: &[[u32; 3]], corners: impl Fn(&[u32; 3]) -> [[f32; 3]; 3]) -> Self {
+        let bounds: Vec<(Vec3, Vec3)> = triangles
+            .iter()
+            .map(|t| {
+                let c = corners(t).map(Vec3::from_array);
+                (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]))
+            })
+            .collect();
+        let (lo, hi) = bounds.iter().fold(
+            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+            |(lo, hi), b| (lo.min(b.0), hi.max(b.1)),
+        );
+        let (lo, hi) = if bounds.is_empty() {
+            (Vec3::ZERO, Vec3::ONE)
+        } else {
+            (lo, hi)
+        };
+        // About two triangles a cell, cells as near cubes as the bounds let.
+        let extent = (hi - lo).max(Vec3::splat(1e-4));
+        let side = (extent.x * extent.y * extent.z / (triangles.len().max(1) as f32 / 2.0)).cbrt();
+        let cells = [0, 1, 2].map(|k| ((extent[k] / side).ceil() as usize).clamp(1, 96));
+        let size = Vec3::new(
+            extent.x / cells[0] as f32,
+            extent.y / cells[1] as f32,
+            extent.z / cells[2] as f32,
+        );
+        let mut grid = Self {
+            min: lo,
+            size,
+            cells,
+            buckets: vec![Vec::new(); cells[0] * cells[1] * cells[2]],
+        };
+        for (i, (a, b)) in bounds.iter().enumerate() {
+            let (a, b) = (grid.cell(*a), grid.cell(*b));
+            for x in a[0]..=b[0] {
+                for y in a[1]..=b[1] {
+                    for z in a[2]..=b[2] {
+                        let at = grid.index([x, y, z]);
+                        grid.buckets[at].push(i);
+                    }
+                }
+            }
+        }
+        grid
+    }
+
+    fn cell(&self, p: Vec3) -> [usize; 3] {
+        [0, 1, 2].map(|k| {
+            let c = ((p[k] - self.min[k]) / self.size[k]).floor();
+            (c.max(0.0) as usize).min(self.cells[k] - 1)
+        })
+    }
+
+    fn index(&self, c: [usize; 3]) -> usize {
+        (c[0] * self.cells[1] + c[1]) * self.cells[2] + c[2]
+    }
+
+    /// Hand `visit` the triangles of the cells round `p`, shell by shell
+    /// outward, with the nearest distance it has found so far to keep up;
+    /// done once every cell not yet searched lies farther than that (and a
+    /// margin past what [`Mesh::distance`] takes as equally near).
+    fn search(&self, p: Vec3, mut visit: impl FnMut(&[usize], &mut f32)) {
+        let c = self.cell(p);
+        let mut closest = f32::MAX;
+        #[cfg(test)]
+        let everything = Self::EVERYTHING.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let everything = false;
+        for r in 0usize.. {
+            let lo = c.map(|k| k.saturating_sub(r));
+            let hi = [0, 1, 2].map(|k| (c[k] + r).min(self.cells[k] - 1));
+            for x in lo[0]..=hi[0] {
+                for y in lo[1]..=hi[1] {
+                    for z in lo[2]..=hi[2] {
+                        // Only the shell: the inside was searched before.
+                        let shell = [x, y, z].iter().zip(c).any(|(&v, k)| v.abs_diff(k) == r);
+                        if shell {
+                            visit(&self.buckets[self.index([x, y, z])], &mut closest);
+                        }
+                    }
+                }
+            }
+            // How near anything outside the searched block can be: its nearest
+            // face that is not the grid's own edge.
+            let mut bound = f32::MAX;
+            for k in 0..3 {
+                if lo[k] > 0 {
+                    bound = bound.min(p[k] - (self.min[k] + lo[k] as f32 * self.size[k]));
+                }
+                if hi[k] + 1 < self.cells[k] {
+                    bound = bound.min(self.min[k] + (hi[k] + 1) as f32 * self.size[k] - p[k]);
+                }
+            }
+            if bound == f32::MAX {
+                return;
+            }
+            if !everything && bound > closest + 2e-3 {
+                return;
+            }
+        }
+    }
+}
+
 impl Mesh {
     /// How far any of this mesh's vertices lies from `other`'s surface; and
     /// how far `other`'s colour and normal there stray from the vertex's own,
     /// the larger of the two, the normal's by the sine of the angle between.
+    ///
+    /// Each vertex is held against the triangles near it only, found in a
+    /// grid of `other`'s triangles searched outward until nothing farther
+    /// can be nearer; the triangles it does measure, in their order in
+    /// `other`, are every one the exhaustive search would have picked from,
+    /// so the answer is the same to the bit (`the_grid_finds_what_the_brute_force_does`).
     fn distance(&self, other: &Mesh) -> (f32, f32, [f32; 3]) {
         let triangles: Vec<[u32; 3]> = other.indices.as_chunks::<3>().0.to_vec();
         let corner = |t: &[u32; 3]| t.map(|i| other.vertices[i as usize].pos);
+        let grid = TriangleGrid::new(&triangles, |t| corner(t));
         let (mut far, mut stray, mut reach) = (0.0f32, 0.0f32, [0.0f32; 3]);
-        for v in &self.vertices {
-            let nearest: Vec<(f32, [u32; 3], [f32; 3], Vec3)> = triangles
-                .iter()
-                .map(|t| {
-                    let c = corner(t);
-                    let w = closest_on_triangle(v.pos, c);
-                    let q = Vec3::from_array(c[0]) * w[0]
-                        + Vec3::from_array(c[1]) * w[1]
-                        + Vec3::from_array(c[2]) * w[2];
-                    let gap = Vec3::from_array(v.pos) - q;
-                    (gap.length(), *t, w, gap)
-                })
-                .collect();
+        let mut seen = vec![u32::MAX; triangles.len()];
+        for (stamp, v) in self.vertices.iter().enumerate() {
+            let measure = |t: &[u32; 3]| {
+                let c = corner(t);
+                let w = closest_on_triangle(v.pos, c);
+                let q = Vec3::from_array(c[0]) * w[0]
+                    + Vec3::from_array(c[1]) * w[1]
+                    + Vec3::from_array(c[2]) * w[2];
+                let gap = Vec3::from_array(v.pos) - q;
+                (gap.length(), *t, w, gap)
+            };
+            let mut nearest: Vec<(usize, Nearest)> = Vec::new();
+            grid.search(Vec3::from_array(v.pos), |found, closest| {
+                for &i in found {
+                    if seen[i] != stamp as u32 {
+                        seen[i] = stamp as u32;
+                        let m = measure(&triangles[i]);
+                        *closest = closest.min(m.0);
+                        nearest.push((i, m));
+                    }
+                }
+            });
+            // In `other`'s order, as the exhaustive search met them: the
+            // first of equal ones, and `max_by`'s last, are the same.
+            nearest.sort_unstable_by_key(|n| n.0);
+            let nearest: Vec<Nearest> = nearest.into_iter().map(|n| n.1).collect();
             let best = nearest.iter().map(|n| n.0).fold(f32::MAX, f32::min);
             far = far.max(best);
             if let Some(n) = nearest.iter().find(|n| n.0 == best) {
@@ -6576,6 +6729,16 @@ impl Mesh {
             stray = stray.max(tint).max(n.length());
         }
         (far, stray, reach)
+    }
+
+    /// [`Mesh::distance`] by measuring every triangle: what the grid must
+    /// agree with.
+    #[cfg(test)]
+    fn distance_exhaustively(&self, other: &Mesh) -> (f32, f32, [f32; 3]) {
+        let everything = TriangleGrid::EVERYTHING.with(|e| e.replace(true));
+        let answer = self.distance(other);
+        TriangleGrid::EVERYTHING.with(|e| e.set(everything));
+        answer
     }
 
     /// The longest edge of the triangles this mesh has and `full` has not:
@@ -7093,7 +7256,7 @@ mod tests {
 
     #[test]
     fn closed_shapes_are_sealed_and_sheets_are_not() {
-        let library = Library::build();
+        let library = Library::shared();
         let sealed = |m: Model| library.sealed[Model::ALL.iter().position(|&n| n == m).unwrap()];
         let names: Vec<String> = Model::ALL
             .iter()
@@ -7105,10 +7268,33 @@ mod tests {
         assert!(!sealed(Model::Plane), "a plane has two sides");
     }
 
+    /// The grid's distances are the exhaustive search's, to the bit, for
+    /// every level of a few models of different shapes (the whole library
+    /// was checked once by hand, 2026-12-27: identical).
+    #[test]
+    fn the_grid_finds_what_the_brute_force_does() {
+        for model in [Model::Box, Model::Tree, Model::Mussels] {
+            let built = Built::of(model);
+            let full = &built.levels[0];
+            for level in &built.levels {
+                assert_eq!(
+                    format!("{:?}", full.distance(level)),
+                    format!("{:?}", full.distance_exhaustively(level)),
+                    "{model:?}"
+                );
+                assert_eq!(
+                    format!("{:?}", level.distance(full)),
+                    format!("{:?}", level.distance_exhaustively(full)),
+                    "{model:?}"
+                );
+            }
+        }
+    }
+
     /// The threaded build is the serial one, byte for byte.
     #[test]
     fn the_parallel_library_is_the_serial_one() {
-        let (a, b) = (Library::build(), Library::build_serial());
+        let (a, b) = (Library::shared(), &Library::build_serial());
         assert_eq!(a.indices, b.indices);
         assert_eq!(a.sealed, b.sealed);
         assert_eq!(
@@ -7117,7 +7303,7 @@ mod tests {
         );
         let lods =
             |l: &Library| -> Vec<String> { l.lods.iter().map(|m| format!("{m:?}")).collect() };
-        assert_eq!(lods(&a), lods(&b));
+        assert_eq!(lods(a), lods(b));
     }
 
     #[test]
@@ -7143,7 +7329,7 @@ mod tests {
 
     #[test]
     fn every_model_builds_with_sane_normals() {
-        let library = Library::build();
+        let library = Library::shared();
         assert_eq!(library.lods.len(), Model::ALL.len());
         for (model, lods) in Model::ALL.iter().zip(&library.lods) {
             // The museum's are left empty, and come in baked (checked by

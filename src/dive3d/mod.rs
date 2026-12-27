@@ -1984,7 +1984,11 @@ impl Nautilus {
     fn build(gpu: &Graphics, plain: bool) -> Result<Self> {
         let colour = COLOUR;
         let device = &gpu.device;
-        let library = Library::build();
+        // Tests build many scenes; the library is the same for all of them.
+        #[cfg(test)]
+        let library = Library::shared();
+        #[cfg(not(test))]
+        let library = &Library::build();
         let buffer = |label, contents: &[u8], usage| {
             let b = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -2360,8 +2364,8 @@ impl Nautilus {
             stream,
             vertices,
             indices,
-            lods: library.lods,
-            closed: library.sealed,
+            lods: library.lods.clone(),
+            closed: library.sealed.clone(),
             ground,
             ground_indices,
             ground_count: ground_index.len() as u32,
@@ -3997,7 +4001,7 @@ mod tests {
     #[test]
     fn every_instance_has_a_pipeline() {
         use std::collections::BTreeSet;
-        let library = mesh::Library::build();
+        let library = mesh::Library::shared();
         for (model, lods) in mesh::Model::ALL.iter().zip(&library.lods) {
             for l in lods {
                 let parts: u32 = l.parts.iter().sum();
