@@ -37,12 +37,8 @@ const ROUND: f32 = 0.06;
 const DADO: f32 = -0.02;
 
 /// The room's middle and its half extents, along, up and across.
-pub fn middle() -> [f32; 3] {
-    [0.0, WINDOW_ACROSS, 0.5 * (FLOOR + CEILING)]
-}
-pub fn half() -> [f32; 3] {
-    [FORE, 0.5 * (CEILING - FLOOR), 0.5 * (PORT - STARBOARD)]
-}
+const MIDDLE: [f32; 3] = [0.0, WINDOW_ACROSS, 0.5 * (FLOOR + CEILING)];
+const HALF: [f32; 3] = [FORE, 0.5 * (CEILING - FLOOR), 0.5 * (PORT - STARBOARD)];
 
 const WOOD: [f32; 3] = [0.30, 0.17, 0.09];
 const DARK_WOOD: [f32; 3] = [0.17, 0.09, 0.05];
@@ -61,6 +57,16 @@ struct Room {
 }
 
 impl Room {
+    fn of(pose: &Pose) -> Self {
+        let [middle, nose, up, port] = pose.hull;
+        Self {
+            middle,
+            nose,
+            up,
+            port,
+        }
+    }
+
     /// A point (along, across, up) of the hull's frame in the world.
     fn at(&self, [a, c, y]: [f32; 3]) -> [f32; 3] {
         [0, 1, 2].map(|i| self.middle[i] + a * self.nose[i] + c * self.port[i] + y * self.up[i])
@@ -91,44 +97,43 @@ const ALONG: [f32; 3] = [1.0, 0.0, 0.0];
 const ACROSS: [f32; 3] = [0.0, 1.0, 0.0];
 const UP: [f32; 3] = [0.0, 0.0, 1.0];
 
-/// Whether `p` is inside the salon, while it is drawn: the snow is kept
-/// out of it.
-pub fn inside(pose: &Pose, p: [f32; 3]) -> bool {
-    if !pose.indoors {
-        return false;
-    }
-    let [m, nose, up, port] = pose.hull;
-    let d = [p[0] - m[0], p[1] - m[1], p[2] - m[2]];
-    let dot = |v: [f32; 3]| v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
-    let ([a0, c0, y0], [ha, hy, hc]) = (middle(), half());
-    (dot(nose) - a0).abs() < ha + 0.02
-        && (dot(port) - c0).abs() < hc + 0.02
-        && (dot(up) - y0).abs() < hy + 0.02
-}
-
-/// The room's frame and extents for the shader (`Globals::salon`): its
-/// middle, with whether it is drawn; then its along, up and across
-/// directions with their half extents.
+/// The room's frame and extents for the shader (`Globals::salon`), which
+/// keeps the water's light, haze, snow and bubbles out of it: its middle,
+/// with whether it is drawn; then its along, up and across directions with
+/// their half extents.
 pub fn globals(pose: &Pose) -> [[f32; 4]; 4] {
-    let [m, nose, up, port] = pose.hull;
-    let [a, c, y] = middle();
-    let centre = [0, 1, 2].map(|i| m[i] + a * nose[i] + c * port[i] + y * up[i]);
-    let [ha, hy, hc] = half();
+    let room = Room::of(pose);
     let v4 = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
     [
-        v4(centre, if pose.indoors { 1.0 } else { 0.0 }),
-        v4(nose, ha),
-        v4(up, hy),
-        v4(port, hc),
+        v4(room.at(MIDDLE), if pose.indoors { 1.0 } else { 0.0 }),
+        v4(room.nose, HALF[0]),
+        v4(room.up, HALF[1]),
+        v4(room.port, HALF[2]),
     ]
 }
 
-/// A part with `surface` carried in its own space, `repeats` times across
-/// its longer side.
-fn skin(i: &mut Instance, surface: Surface, repeats: f32) {
-    let keep = i.surface[3];
-    i.surface = [surface.layer(), repeats * surface.grain(), 1.0, keep];
-    i.extra[0] = relief(i.surface);
+/// A part's own texture: [`Tweak::textured`] is in the world's space, which
+/// would slide over what rides with the hull.
+trait Skin {
+    /// `surface` carried in the part's own space, `repeats` times across it.
+    fn skin(&mut self, surface: Surface, repeats: f32) -> &mut Self;
+    /// `surface` carried in the part's own space, `per` times for each unit
+    /// of its longest half extent, so large and small panels share a grain.
+    fn paper(&mut self, surface: Surface, per: f32) -> &mut Self;
+}
+
+impl Skin for Instance {
+    fn skin(&mut self, surface: Surface, repeats: f32) -> &mut Self {
+        let longest = self.surface[3];
+        self.surface = carried(surface, repeats).unwrap_or_default();
+        self.surface[3] = longest;
+        self.extra[0] = relief(self.surface);
+        self
+    }
+    fn paper(&mut self, surface: Surface, per: f32) -> &mut Self {
+        let longest = self.surface[3];
+        self.skin(surface, per * longest)
+    }
 }
 
 /// The salon, while the eye is in it.
@@ -136,14 +141,7 @@ pub fn salon(w: &World, f: &mut Frame) {
     if !w.pose.indoors {
         return;
     }
-    let [middle, nose, up, port] = w.pose.hull;
-    let room = Room {
-        middle,
-        nose,
-        up,
-        port,
-    };
-    let r = &room;
+    let r = &Room::of(&w.pose);
     shell(r, f);
     windows(r, f);
     starboard_wall(r, f);
@@ -152,27 +150,21 @@ pub fn salon(w: &World, f: &mut Frame) {
 }
 
 /// A flat panel at `centre` facing along `normal`, `half` wide along `x`
-/// and `half_y` the other way in its plane, `thick` thick.
-#[allow(clippy::too_many_arguments)]
-fn panel(
+/// and the other way in its plane, `thick` thick.
+fn panel<'f>(
     r: &Room,
-    f: &mut Frame,
+    f: &'f mut Frame,
     centre: [f32; 3],
-    x: [f32; 3],
-    normal: [f32; 3],
+    [x, normal]: [[f32; 3]; 2],
     half: [f32; 2],
     thick: f32,
     colour: [f32; 3],
-    surface: Option<(Surface, f32)>,
-) {
-    let i = f.put(
+) -> &'f mut Instance {
+    f.put(
         Model::Box,
         r.rows(centre, x, normal, [half[0], thick, half[1]]),
         colour,
-    );
-    if let Some((s, k)) = surface {
-        skin(i, s, k * half[0].max(half[1]));
-    }
+    )
 }
 
 /// A box square to the room, `half` along, up and across.
@@ -208,49 +200,72 @@ fn ball<'f>(
     f.put(Model::Sphere, r.rows(p, ALONG, UP, [radius; 3]), colour)
 }
 
+/// A stretch of wall from `low` to `high`, `half` either side of `centre`
+/// along `x`, facing along `normal`: panelled wood under the dado, damask
+/// over it.
+fn wainscot(
+    r: &Room,
+    f: &mut Frame,
+    centre: [f32; 3],
+    axes: [[f32; 3]; 2],
+    half: f32,
+    [low, high]: [f32; 2],
+) {
+    let split = DADO.clamp(low, high);
+    for (from, to, colour, surface, per) in [
+        (low, split, WOOD, Surface::Wood, 14.0),
+        (split, high, DAMASK, Surface::Damask, 10.0),
+    ] {
+        if to - from < 1e-3 {
+            continue;
+        }
+        let p = [centre[0], centre[1], 0.5 * (from + to)];
+        panel(r, f, p, axes, [half, 0.5 * (to - from)], 0.004, colour).paper(surface, per);
+    }
+}
+
 /// Floor, carpet, ceiling and its coffers, and the walls' plain bays.
 fn shell(r: &Room, f: &mut Frame) {
     let bays = 8;
     let bay = (FORE - AFT) / bays as f32;
     let width = PORT - STARBOARD;
+    let flat = [ALONG, UP];
     for k in 0..bays {
         let a = AFT + (k as f32 + 0.5) * bay;
         // Parquet, and the coffered ceiling.
-        let floor = [a, WINDOW_ACROSS, FLOOR - 0.004];
+        let half = [0.5 * bay, 0.5 * width];
         panel(
             r,
             f,
-            floor,
-            ALONG,
-            UP,
-            [0.5 * bay, 0.5 * width],
+            [a, WINDOW_ACROSS, FLOOR - 0.004],
+            flat,
+            half,
             0.004,
             [0.40, 0.25, 0.13],
-            Some((Surface::Wood, 30.0)),
-        );
-        let ceiling = [a, WINDOW_ACROSS, CEILING + 0.004];
+        )
+        .paper(Surface::Wood, 30.0);
         panel(
             r,
             f,
-            ceiling,
-            ALONG,
-            UP,
-            [0.5 * bay, 0.5 * width],
+            [a, WINDOW_ACROSS, CEILING + 0.004],
+            flat,
+            half,
             0.004,
             DARK_WOOD,
-            Some((Surface::Wood, 20.0)),
-        );
-        let beam = [AFT + k as f32 * bay, WINDOW_ACROSS, CEILING - 0.006];
+        )
+        .paper(Surface::Wood, 20.0);
         if k > 0 {
-            block(r, f, beam, [0.006, 0.006, 0.5 * width], WOOD).textured_carried(Surface::Wood);
+            let beam = [AFT + k as f32 * bay, WINDOW_ACROSS, CEILING - 0.006];
+            block(r, f, beam, [0.006, 0.006, 0.5 * width], WOOD).skin(Surface::Wood, 4.0);
         }
         // Gilt edging along the coffers.
         for c in [STARBOARD + 0.012, PORT - 0.012] {
+            let y = CEILING - 0.003;
             rod(
                 r,
                 f,
-                [a - 0.5 * bay, c, CEILING - 0.003],
-                [a + 0.5 * bay, c, CEILING - 0.003],
+                [a - 0.5 * bay, c, y],
+                [a + 0.5 * bay, c, y],
                 0.002,
                 GILT,
             );
@@ -261,149 +276,67 @@ fn shell(r: &Room, f: &mut Frame) {
         r,
         f,
         [0.0, WINDOW_ACROSS, FLOOR + 0.001],
-        ALONG,
-        UP,
+        flat,
         [0.30, 0.075],
         0.001,
         [0.20, 0.035, 0.03],
-        None,
     );
     panel(
         r,
         f,
         [0.0, WINDOW_ACROSS, FLOOR + 0.002],
-        ALONG,
-        UP,
+        flat,
         [0.28, 0.062],
         0.001,
         [0.42, 0.10, 0.06],
-        Some((Surface::Damask, 14.0)),
-    );
+    )
+    .paper(Surface::Damask, 14.0);
     // The side walls, bay by bay, but where the port window is.
     for k in 0..bays {
         let a = AFT + (k as f32 + 0.5) * bay;
-        for (c, normal) in [(STARBOARD - 0.004, ACROSS), (PORT + 0.004, ACROSS)] {
+        for c in [STARBOARD - 0.004, PORT + 0.004] {
             if c > 0.0 && a.abs() < GREAT + 0.02 {
                 continue;
             }
-            wall_bay(r, f, a, c, 0.5 * bay, normal);
+            wall_bay(r, f, a, c, 0.5 * bay);
         }
     }
-    // The bays either side of the great window and over and under it.
+    // Over and under the great window.
     let side = GREAT + 0.02;
-    for (low, high) in [(FLOOR, -side), (side, CEILING)] {
-        let y = 0.5 * (low + high);
-        let colour = if y < DADO { WOOD } else { DAMASK };
-        let skin = if y < DADO {
-            (Surface::Wood, 14.0)
-        } else {
-            (Surface::Damask, 10.0)
-        };
-        panel(
-            r,
-            f,
-            [0.0, PORT + 0.004, y],
-            ALONG,
-            ACROSS,
-            [side, 0.5 * (high - low)],
-            0.004,
-            colour,
-            Some(skin),
-        );
-    }
+    let port = [0.0, PORT + 0.004, 0.0];
+    wainscot(r, f, port, [ALONG, ACROSS], side, [FLOOR, -side]);
+    wainscot(r, f, port, [ALONG, ACROSS], side, [side, CEILING]);
     // The end walls, round their windows.
-    for (a, normal) in [(FORE + 0.004, ALONG), (AFT - 0.004, ALONG)] {
+    for a in [FORE + 0.004, AFT - 0.004] {
         let side = ROUND + 0.017;
         let c0 = WINDOW_ACROSS;
-        // Either side of the window, floor to ceiling.
+        let end = [ACROSS, ALONG];
+        // Either side of the window, floor to ceiling; then over and under
+        // it.
         for (from, to) in [(STARBOARD, c0 - side), (c0 + side, PORT)] {
-            let c = 0.5 * (from + to);
-            end_bay(r, f, a, c, 0.5 * (to - from), FLOOR, CEILING, normal);
+            let half = 0.5 * (to - from);
+            wainscot(r, f, [a, from + half, 0.0], end, half, [FLOOR, CEILING]);
         }
-        // Over and under it.
-        end_bay(r, f, a, c0, side, FLOOR, -side, normal);
-        end_bay(r, f, a, c0, side, side, CEILING, normal);
+        wainscot(r, f, [a, c0, 0.0], end, side, [FLOOR, -side]);
+        wainscot(r, f, [a, c0, 0.0], end, side, [side, CEILING]);
     }
 }
 
-/// One bay of a side wall: wainscot under damask, a brass rail between.
-fn wall_bay(r: &Room, f: &mut Frame, a: f32, c: f32, half: f32, normal: [f32; 3]) {
-    let low = [a, c, 0.5 * (FLOOR + DADO)];
-    panel(
-        r,
-        f,
-        low,
-        ALONG,
-        normal,
-        [half, 0.5 * (DADO - FLOOR)],
-        0.004,
-        WOOD,
-        Some((Surface::Wood, 14.0)),
-    );
-    let high = [a, c, 0.5 * (DADO + CEILING)];
-    panel(
-        r,
-        f,
-        high,
-        ALONG,
-        normal,
-        [half, 0.5 * (CEILING - DADO)],
-        0.004,
-        DAMASK,
-        Some((Surface::Damask, 10.0)),
-    );
+/// One bay of a side wall: wainscot under damask, a brass rail between,
+/// and a pilaster of dark wood at the bay's end.
+fn wall_bay(r: &Room, f: &mut Frame, a: f32, c: f32, half: f32) {
+    wainscot(r, f, [a, c, 0.0], [ALONG, ACROSS], half, [FLOOR, CEILING]);
     let inward = if c > 0.0 { -0.006 } else { 0.006 };
-    rod(
-        r,
-        f,
-        [a - half, c + inward, DADO],
-        [a + half, c + inward, DADO],
-        0.0025,
-        BRASS,
-    );
-    // A pilaster of dark wood at the bay's end.
+    let (from, to) = ([a - half, c + inward, DADO], [a + half, c + inward, DADO]);
+    rod(r, f, from, to, 0.0025, BRASS);
+    let pilaster = [a - half, c + inward, 0.5 * (FLOOR + CEILING)];
     block(
         r,
         f,
-        [a - half, c + inward, 0.5 * (FLOOR + CEILING)],
+        pilaster,
         [0.006, 0.5 * (CEILING - FLOOR), 0.004],
         DARK_WOOD,
     );
-}
-
-/// A part of an end wall between `low` and `high`, `half` either side of
-/// `c` across.
-#[allow(clippy::too_many_arguments)]
-fn end_bay(
-    r: &Room,
-    f: &mut Frame,
-    a: f32,
-    c: f32,
-    half: f32,
-    low: f32,
-    high: f32,
-    normal: [f32; 3],
-) {
-    let split = DADO.clamp(low, high);
-    for (from, to, colour, skin) in [
-        (low, split, WOOD, (Surface::Wood, 14.0)),
-        (split, high, DAMASK, (Surface::Damask, 10.0)),
-    ] {
-        if to - from < 1e-3 {
-            continue;
-        }
-        panel(
-            r,
-            f,
-            [a, c, 0.5 * (from + to)],
-            ACROSS,
-            normal,
-            [half, 0.5 * (to - from)],
-            0.004,
-            colour,
-            Some(skin),
-        );
-    }
 }
 
 /// The three windows' surrounds and brass rings.
@@ -451,7 +384,7 @@ fn porthole(
             r.rows(p, radial, normal, [0.5 * (outer - radius), 0.006, tangent]),
             WOOD,
         );
-        skin(i, Surface::Wood, 3.0);
+        i.skin(Surface::Wood, 3.0);
     }
     // The brass ring, and its rivets.
     let m = 24;
@@ -498,7 +431,7 @@ fn starboard_wall(r: &Room, f: &mut Frame) {
         [0.10, 0.5 * (-0.035 - FLOOR), 0.5 * depth],
         DARK_WOOD,
     )
-    .textured_carried(Surface::Wood);
+    .skin(Surface::Wood, 4.0);
     block(
         r,
         f,
@@ -518,12 +451,10 @@ fn starboard_wall(r: &Room, f: &mut Frame) {
         r,
         f,
         [0.0, wall + depth - 0.006, -0.005],
-        ALONG,
-        [0.0, 0.6, 0.8],
+        [ALONG, [0.0, 0.6, 0.8]],
         [0.05, 0.012],
         0.002,
         DARK_WOOD,
-        None,
     );
     // Its pipes, tallest in the middle, in a carved frame.
     let pipes = 17;
@@ -549,7 +480,7 @@ fn starboard_wall(r: &Room, f: &mut Frame) {
         [0.105, 0.010, 0.012],
         DARK_WOOD,
     )
-    .textured_carried(Surface::Wood);
+    .skin(Surface::Wood, 4.0);
     // A bookcase either side.
     for (from, to) in [(AFT + 0.03, -0.13), (0.13, FORE - 0.03)] {
         bookcase(r, f, from, to, wall);
@@ -566,13 +497,12 @@ fn bookcase(r: &Room, f: &mut Frame, from: f32, to: f32, wall: f32) {
         r,
         f,
         [mid, wall + 0.002, 0.5 * (low + high)],
-        ALONG,
-        ACROSS,
+        [ALONG, ACROSS],
         [half, 0.5 * (high - low)],
         0.002,
         DARK_WOOD,
-        Some((Surface::Wood, 12.0)),
-    );
+    )
+    .paper(Surface::Wood, 12.0);
     for a in [from, to] {
         block(
             r,
@@ -581,7 +511,7 @@ fn bookcase(r: &Room, f: &mut Frame, from: f32, to: f32, wall: f32) {
             [0.004, 0.5 * (high - low), 0.5 * depth],
             WOOD,
         )
-        .textured_carried(Surface::Wood);
+        .skin(Surface::Wood, 4.0);
     }
     block(
         r,
@@ -590,7 +520,7 @@ fn bookcase(r: &Room, f: &mut Frame, from: f32, to: f32, wall: f32) {
         [half + 0.008, 0.006, 0.5 * depth + 0.004],
         WOOD,
     )
-    .textured_carried(Surface::Wood);
+    .skin(Surface::Wood, 4.0);
     let shelves = [low + 0.012, -0.030, 0.008, 0.046];
     const SPINES: [[f32; 3]; 7] = [
         [0.36, 0.06, 0.05],
@@ -659,13 +589,12 @@ fn port_wall(r: &Room, f: &mut Frame) {
         r,
         f,
         [0.185, wall - 0.002, 0.035],
-        ALONG,
-        ACROSS,
+        [ALONG, ACROSS],
         [0.045, 0.040],
         0.003,
         DARK_WOOD,
-        Some((Surface::Wood, 6.0)),
-    );
+    )
+    .paper(Surface::Wood, 6.0);
     for (k, (a, y)) in [
         (0.162, 0.055),
         (0.208, 0.055),
@@ -712,7 +641,7 @@ fn port_wall(r: &Room, f: &mut Frame) {
         [ha, 0.5 * (-0.03 - FLOOR), 0.5 * deep],
         DARK_WOOD,
     )
-    .textured_carried(Surface::Wood);
+    .skin(Surface::Wood, 4.0);
     f.glass(
         Model::Box,
         r.rows(
@@ -769,7 +698,7 @@ fn port_wall(r: &Room, f: &mut Frame) {
         [dh, 0.012, 0.030],
         VELVET,
     );
-    skin(seat, Surface::Damask, 6.0);
+    seat.skin(Surface::Damask, 6.0);
     let back = block(
         r,
         f,
@@ -777,7 +706,7 @@ fn port_wall(r: &Room, f: &mut Frame) {
         [dh, 0.025, 0.008],
         VELVET,
     );
-    skin(back, Surface::Damask, 6.0);
+    back.skin(Surface::Damask, 6.0);
     for a in [d0, d1] {
         block(
             r,
@@ -801,37 +730,33 @@ fn picture(r: &Room, f: &mut Frame, p: [f32; 3], half: [f32; 2], tone: [f32; 3])
         r,
         f,
         p,
-        ALONG,
-        ACROSS,
+        [ALONG, ACROSS],
         [half[0] + 0.005, half[1] + 0.005],
         0.003,
         GILT,
-        None,
     );
     let sky = [p[0], p[1] - 0.0035, p[2] + 0.35 * half[1]];
     panel(
         r,
         f,
         sky,
-        ALONG,
-        ACROSS,
+        [ALONG, ACROSS],
         [half[0], 0.65 * half[1]],
         0.0008,
         [0.55, 0.52, 0.40],
-        Some((Surface::Canvas, 4.0)),
-    );
+    )
+    .paper(Surface::Canvas, 4.0);
     let land = [p[0], p[1] - 0.0035, p[2] - 0.65 * half[1]];
     panel(
         r,
         f,
         land,
-        ALONG,
-        ACROSS,
+        [ALONG, ACROSS],
         [half[0], 0.35 * half[1]],
         0.0008,
         tone,
-        Some((Surface::Canvas, 4.0)),
-    );
+    )
+    .paper(Surface::Canvas, 4.0);
 }
 
 /// The fountain's great clam and the table with its globe.
@@ -847,7 +772,7 @@ fn middle_of_the_room(r: &Room, f: &mut Frame) {
         0.014,
         [0.70, 0.66, 0.58],
     )
-    .textured_carried(Surface::Marble);
+    .skin(Surface::Marble, 4.0);
     f.put(
         Model::Shell,
         r.rows([0.0, c, -0.064], ALONG, UP, [0.042, 0.030, 0.042]),
@@ -874,18 +799,16 @@ fn middle_of_the_room(r: &Room, f: &mut Frame) {
         r.rows([a, c, -0.06], ALONG, UP, [0.038, 0.004, 0.038]),
         WOOD,
     )
-    .textured_carried(Surface::Wood);
+    .skin(Surface::Wood, 4.0);
     // A chart spread on it.
     panel(
         r,
         f,
         [a + 0.01, c - 0.01, -0.0555],
-        ALONG,
-        UP,
+        [ALONG, UP],
         [0.018, 0.013],
         0.0005,
         [0.80, 0.74, 0.58],
-        None,
     );
     rod(
         r,
@@ -902,7 +825,7 @@ fn middle_of_the_room(r: &Room, f: &mut Frame) {
         0.014,
         [0.30, 0.40, 0.45],
     )
-    .textured_carried(Surface::Canvas);
+    .skin(Surface::Canvas, 4.0);
     // The meridian ring round it.
     let ring = 12;
     for k in 0..ring {
@@ -941,18 +864,5 @@ fn middle_of_the_room(r: &Room, f: &mut Frame) {
             ),
             GILT,
         );
-    }
-}
-
-/// A part's own texture: [`Tweak::textured`] is in the world's space, which
-/// would slide over what rides with the hull.
-trait Carried {
-    fn textured_carried(&mut self, surface: Surface) -> &mut Self;
-}
-
-impl Carried for Instance {
-    fn textured_carried(&mut self, surface: Surface) -> &mut Self {
-        skin(self, surface, 4.0);
-        self
     }
 }

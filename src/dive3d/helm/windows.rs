@@ -137,27 +137,12 @@ pub fn window(seed: f32, leg: i64) -> Window {
 /// For the previews only: `DIVE3D_WINDOWS` names the window every leg is
 /// seen from (`port`, `bow` or `stern`), or two (`port>bow`) for the even
 /// and odd legs, so that every border is a crossing from one to the other.
+/// A test may set its own thread's (tests of what the port window sees at
+/// given moments, made before there were other windows, set it to port).
 fn forced() -> Option<(Window, Window)> {
     #[cfg(test)]
     {
-        if PORT_ONLY.get() {
-            return Some((Window::Port, Window::Port));
-        }
-        use std::sync::OnceLock;
-        static FORCED: OnceLock<Option<(Window, Window)>> = OnceLock::new();
-        *FORCED.get_or_init(|| {
-            let v = std::env::var("DIVE3D_WINDOWS").ok()?;
-            let name = |n: &str| match n.trim() {
-                "port" => Some(Window::Port),
-                "bow" => Some(Window::Bow),
-                "stern" => Some(Window::Stern),
-                _ => None,
-            };
-            match v.split_once('>') {
-                Some((a, b)) => Some((name(a)?, name(b)?)),
-                None => name(&v).map(|w| (w, w)),
-            }
-        })
+        FORCED.get()
     }
     #[cfg(not(test))]
     {
@@ -167,9 +152,23 @@ fn forced() -> Option<(Window, Window)> {
 
 #[cfg(test)]
 thread_local! {
-    /// For tests of what the port window sees at given moments, made before
-    /// there were other windows: every leg is seen from port.
-    pub static PORT_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub static FORCED: std::cell::Cell<Option<(Window, Window)>> =
+        std::cell::Cell::new(from_env());
+}
+
+#[cfg(test)]
+fn from_env() -> Option<(Window, Window)> {
+    let v = std::env::var("DIVE3D_WINDOWS").ok()?;
+    let name = |n: &str| match n.trim() {
+        "port" => Some(Window::Port),
+        "bow" => Some(Window::Bow),
+        "stern" => Some(Window::Stern),
+        _ => None,
+    };
+    match v.split_once('>') {
+        Some((a, b)) => Some((name(a)?, name(b)?)),
+        None => name(&v).map(|w| (w, w)),
+    }
 }
 
 /// Where the eye is on its way between the windows.
@@ -182,6 +181,15 @@ pub struct Look {
 }
 
 impl Look {
+    /// At `w`'s glass.
+    pub fn at(w: Window) -> Self {
+        Look {
+            from: w,
+            to: w,
+            s: 1.0,
+        }
+    }
+
     pub fn settled(&self) -> bool {
         self.from == self.to || self.s >= 1.0
     }
@@ -201,12 +209,7 @@ pub fn look(seed: f32, x: f64) -> Look {
             return Look { from, to, s };
         }
     }
-    let here = window(seed, u.floor() as i64);
-    Look {
-        from: here,
-        to: here,
-        s: 1.0,
-    }
+    Look::at(window(seed, u.floor() as i64))
 }
 
 /// The look a frame on from `was`, making for `wanted` (where the voyage
@@ -215,11 +218,7 @@ pub fn look(seed: f32, x: f64) -> Look {
 /// the eye across the room in a moment: it crosses at its own pace and
 /// catches up, and a crossing begun is finished before the next.
 pub fn follow(was: Look, wanted: Look, most: f32) -> Look {
-    let settle = |w: Window| Look {
-        from: w,
-        to: w,
-        s: 1.0,
-    };
+    let settle = Look::at;
     if was.settled() {
         let here = was.to;
         if wanted.to == here {
@@ -270,12 +269,7 @@ pub struct Eye {
 }
 
 fn ease(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
+    super::smooth(0.0, 1.0, t)
 }
 
 /// The eye for `look`: at the glass of its window, or on its way. It draws
@@ -299,7 +293,7 @@ pub fn eye(look: &Look) -> Eye {
     let up = ease((s - 0.8) / 0.2);
     let (from, to) = (look.from, look.to);
     let at = if s < 0.2 {
-        lerp3(from.glass(), from.stand(), back)
+        super::super::mix3(from.glass(), from.stand(), back)
     } else if s < 0.8 {
         // Bowing away from the wall it turns to look at: to port when it
         // looks across at the organ and the books, to starboard otherwise,
@@ -309,11 +303,11 @@ pub fn eye(look: &Look) -> Eye {
         } else {
             -0.035
         };
-        let mut at = lerp3(from.stand(), to.stand(), walk);
+        let mut at = super::super::mix3(from.stand(), to.stand(), walk);
         at[1] += across * (PI * walk).sin();
         at
     } else {
-        lerp3(to.stand(), to.glass(), up)
+        super::super::mix3(to.stand(), to.glass(), up)
     };
     // From one end window to the other the eye turns the long way round,
     // past the starboard wall, the organ and the books, rather than back

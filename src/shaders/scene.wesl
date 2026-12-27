@@ -1076,8 +1076,13 @@ fn vs_model(v: Model, i: Instance) -> Lit {
         out.albedo *= 0.95 + 0.75 * g.sun.w;
     } else {
         // The GPU path: sun, lamp, point lights and caustics at the vertex.
+        // In the salon, the salon's own light, and no water between the eye
+        // and what it sees.
         var light = vec3<f32>(0.0);
-        if (switched(4u)) {
+        if (salon_inside(world, 0.03)) {
+            light = salon_light(world, light_n);
+            out.fog = vec4<f32>(out.fog.rgb, 0.0);
+        } else if (switched(4u)) {
             let sun = g.sun.w * exp(-max(g.levels.x - world.y, 0.0) * 0.22);
             light = g.tint.rgb * (
                 vec3<f32>(0.55, 0.92, 0.86) * sun * max(dot(light_n, g.sun.xyz) * 0.75 + 0.25, 0.0) * 1.5
@@ -1085,12 +1090,6 @@ fn vs_model(v: Model, i: Instance) -> Lit {
             );
         } else {
             light = light_at(world, light_n);
-        }
-        // In the salon, the salon's own light, and no water between the eye
-        // and what it sees.
-        if (salon_inside(world, 0.03)) {
-            light = salon_light(world, light_n);
-            out.fog = vec4<f32>(out.fog.rgb, 0.0);
         }
         out.albedo *= light;
         out.floor *= light;

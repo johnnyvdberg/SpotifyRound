@@ -2805,6 +2805,11 @@ impl Default for StaticCache {
 /// cone), before the static cache is built again.
 const CACHE_CELL: f32 = 0.2;
 const CACHE_TURN: f32 = 0.04;
+/// How far round it turns while the eye crosses the salon: it sweeps up to
+/// half a turn in a crossing, and at [`CACHE_TURN`] the cache would be built
+/// again every few frames; placed for a cone this much wider it is built a
+/// dozen times instead.
+const CACHE_TURN_INDOORS: f32 = 0.25;
 
 /// The view the static cache is placed for: the salon's widest while the
 /// eye is off the glass.
@@ -2918,31 +2923,34 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
     let (at, out) = (world.pose.pos, world.pose.basis[2]);
     let cull = world.cull();
     let skipped = SKIPPED.load(std::sync::atomic::Ordering::Relaxed);
+    let view = cached_view(world);
+    let turn = if world.pose.indoors {
+        CACHE_TURN_INDOORS
+    } else {
+        CACHE_TURN
+    };
     let stale = !cache.seed.eq(&seed)
         || cache.skipped != skipped
         || (cull - cache.cull).abs().partial_cmp(&0.25) != Some(std::cmp::Ordering::Less)
         || cache.built.is_none_or(|(was, looked)| {
             let moved = (at[0] - was[0]).hypot(at[2] - was[2]);
             let turned = out[0] * looked[0] + out[1] * looked[1] + out[2] * looked[2];
-            moved > CACHE_CELL || turned < CACHE_TURN.cos()
+            moved > CACHE_CELL || turned < turn.cos()
         })
-        || cache.view != cached_view(world)
+        || cache.view != view
         || cache.lane != world.pose.lane;
     if stale {
         cache.frame.clear();
         // The cache stands until the window has moved a cell or turned
-        // [`CACHE_TURN`]: placed for a cone that much wider, what comes into
-        // view in between is already there rather than appearing at the rim.
+        // `turn`: placed for a cone that much wider, what comes into view in
+        // between is already there rather than appearing at the rim.
         #[cfg(test)]
-        let slack = if cache.exact { 0.0 } else { CACHE_TURN };
+        let slack = if cache.exact { 0.0 } else { turn };
         #[cfg(not(test))]
-        let slack = CACHE_TURN;
+        let slack = turn;
         // While the eye crosses the salon its view widens and narrows: the
         // cache is placed for the widest once, rather than again each frame.
-        let pose = Pose {
-            view: cached_view(world),
-            ..world.pose
-        };
+        let pose = Pose { view, ..world.pose };
         let wide = World {
             slack,
             pose,
@@ -2967,7 +2975,7 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
             }
         }
         cache.built = Some((at, out));
-        cache.view = cached_view(world);
+        cache.view = view;
         cache.lane = world.pose.lane;
         cache.seed = seed;
         cache.cull = cull;
@@ -12345,7 +12353,7 @@ fn particles(w: &World, f: &mut Frame) {
                     (iy as f32 + hash(ix + iz, iy, 403)) * cell - sink,
                     (iz as f32 + hash(ix, iz + iy, 404)) * cell,
                 ];
-                if !w.visible(p, 0.01) || salon::inside(&w.pose, p) {
+                if !w.visible(p, 0.01) {
                     continue;
                 }
                 let warm = lava * 0.7;
@@ -14165,7 +14173,10 @@ mod tests {
         // them; the meadow, added before the forest, moved the walking party
         // a leg on.
         let scenes = [("diver helmets", 1040.0), ("shallows encounter", 850.0)];
-        super::super::helm::windows::PORT_ONLY.set(true);
+        super::super::helm::windows::FORCED.set(Some((
+            super::super::helm::windows::Window::Port,
+            super::super::helm::windows::Window::Port,
+        )));
         for (name, start) in scenes {
             let seed = 0.0f32;
             let seabed = Seabed::new(0, seed);
