@@ -485,6 +485,9 @@ impl Helm {
         // Ease the weave out over the five units before the mouth.
         let open = open(seabed, x);
         let (z, slope) = track(x, phase, open);
+        // How far along the track the boat goes in `d` more units of the
+        // voyage: its way, not its nose, which crabs and swings.
+        let onward = |d: f32| [d, track(x + d, phase, open).0 - z];
         let heading = -slope.atan();
         // How fast the track bends, per unit along it, for the bank.
         let bend =
@@ -766,13 +769,8 @@ impl Helm {
         // A moment on, the hull further along its way at cruising pace.
         let (later, lead) = windows::ahead(&look, seabed.seed, voyage.x, LEAD);
         let eye_later = windows::eye(&later);
-        let way = nose[0].hypot(nose[2]).max(1e-6);
-        let gone = (SPEED * lead) as f32 / way;
-        let middle_later = [
-            middle[0] + nose[0] * gone,
-            middle[1],
-            middle[2] + nose[2] * gone,
-        ];
+        let [dx, dz] = onward((SPEED * lead) as f32);
+        let middle_later = [middle[0] + dx, middle[1], middle[2] + dz];
         let (pos_later, basis_later) = sight(&eye_later, middle_later);
         let (abeam_later, lane_later) = keep(&later);
         Pose {

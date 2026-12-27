@@ -2777,8 +2777,8 @@ pub struct StaticCache {
     /// which must place the same whatever the timing) it is placed in the
     /// frame that needs it.
     worker: Option<std::sync::Arc<Seabed>>,
-    /// The build under way on that thread.
-    pending: Option<std::thread::JoinHandle<(Placed, Frame)>>,
+    /// The build under way on that thread, and what it is placed for.
+    pending: Option<(Placed, std::thread::JoinHandle<(Placed, Frame)>)>,
     /// A finished build not yet in use: placed for the window ahead, it
     /// takes over once it covers the window as it is.
     next: Option<(Placed, Frame)>,
@@ -2874,8 +2874,15 @@ impl StaticCache {
         let now = Placed::wanted(world);
         let short =
             |c: &Self| !world.pose.blind() && !c.placed.is_some_and(|p| p.covers(&now, 1.0));
-        let finished = self.pending.as_ref().is_some_and(|p| p.is_finished());
-        if finished || (self.pending.is_some() && short(self)) {
+        // Waited for only if it will serve: in a swipe's jump the window
+        // has gone past what it was placed for, and the frame places its
+        // own rather than wait for that and then place its own too.
+        let finished = self.pending.as_ref().is_some_and(|(_, p)| p.is_finished());
+        let serves = self
+            .pending
+            .as_ref()
+            .is_some_and(|(p, _)| p.covers(&now, 1.0));
+        if finished || (serves && short(self)) {
             let _span = (!finished).then(|| tracing::trace_span!("static scenery wait").entered());
             self.collect();
         }
@@ -2923,7 +2930,7 @@ impl StaticCache {
         let spare = (self.next.take().map(|(_, f)| f))
             .or_else(|| self.spare.take())
             .unwrap_or_default();
-        self.pending = std::thread::Builder::new()
+        let built = std::thread::Builder::new()
             .name("dive3d scenery".into())
             .spawn(move || {
                 let world = World {
@@ -2933,8 +2940,12 @@ impl StaticCache {
                     slack: 0.0,
                 };
                 place_static(&world, false, spare)
-            })
-            .ok();
+            });
+        match built {
+            Ok(handle) => self.pending = Some((want, handle)),
+            // With no thread to be had, it is placed in step from now on.
+            Err(_) => self.worker = None,
+        }
     }
 
     /// Put a build in use, the one it replaces kept as the spare.
@@ -2943,10 +2954,14 @@ impl StaticCache {
         self.spare = Some(std::mem::replace(&mut self.frame, frame));
     }
 
-    /// Wait for the build under way, and keep it as the next.
+    /// Wait for the build under way, and keep it as the next. A placer
+    /// that panicked there panics here, as it would have in step.
     fn collect(&mut self) {
-        if let Some(done) = self.pending.take().and_then(|p| p.join().ok()) {
-            self.next = Some(done);
+        if let Some((_, handle)) = self.pending.take() {
+            match handle.join() {
+                Ok(done) => self.next = Some(done),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
         }
     }
 }
