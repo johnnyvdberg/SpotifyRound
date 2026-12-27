@@ -180,6 +180,11 @@ pub fn instances(b: &BaseScene, out: &mut Vec<(Key, Instance)>) {
         }
     }
     if !b.inside {
+        // What orbits the world, marked for the shader (`look.w`) with its
+        // livery's tone.
+        for o in super::orbit::orbiters(b) {
+            out.push((base(o.piece), instance(o.at, o.size, o.turn, [0.0, o.tone, 0.0, -7.0])));
+        }
         return;
     }
     // The airlock: its chamber, the status lamps green once the inner door

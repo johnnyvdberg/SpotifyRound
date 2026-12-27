@@ -22,6 +22,7 @@ mod deep;
 mod entrance;
 mod lock;
 mod megastructure;
+pub mod orbit;
 pub mod port;
 mod service;
 mod spire;
@@ -78,7 +79,13 @@ pub mod piece {
     /// map, and the great gate every eighth.
     pub const SILL: u32 = 28;
     pub const GATE: u32 = 29;
-    pub const COUNT: u32 = 30;
+    /// In orbit round the world (`mesh::orbit`): a ring station, a spire
+    /// station, a railgun platform and a sensor satellite.
+    pub const ORBIT_STATION: u32 = 30;
+    pub const ORBIT_SPIRE: u32 = 31;
+    pub const ORBIT_PLATFORM: u32 = 32;
+    pub const ORBIT_ARRAY: u32 = 33;
+    pub const COUNT: u32 = 34;
 }
 
 /// Whether `piece` is the megastructure or its entrance, shaded apart from
@@ -277,6 +284,10 @@ pub fn build(piece: u32) -> Mesh {
         piece::ARCOLOGY => deep::arcology(&mut b),
         piece::SILL => deep::sill(&mut b),
         piece::GATE => deep::gate(&mut b),
+        piece::ORBIT_STATION => orbit::station(&mut b),
+        piece::ORBIT_SPIRE => orbit::spire(&mut b),
+        piece::ORBIT_PLATFORM => orbit::platform(&mut b),
+        piece::ORBIT_ARRAY => orbit::array(&mut b),
         _ => craft::liner(&mut b),
     }
     b.mesh()

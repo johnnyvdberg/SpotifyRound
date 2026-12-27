@@ -573,6 +573,10 @@ pub struct BaseScene {
     /// that much short of where the ship truly is, and everything placed
     /// at a true depth is drawn that much short of it.
     pub fold: f64,
+    /// The world under the base: its radius, and how deep its centre lies
+    /// below the mouth (+z), metres; what orbits it (`starbase::orbiters`).
+    pub world: f64,
+    pub centre: f64,
 }
 
 impl Tour {
@@ -874,6 +878,8 @@ impl Tour {
                 doors: doors(stage, local),
                 far,
                 fold,
+                world: self.world(stop).radius / METRE,
+                centre: frame.radius / METRE,
             },
         }
     }

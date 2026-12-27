@@ -29,6 +29,7 @@
 pub mod city;
 mod deep;
 mod lights;
+pub(super) mod orbit;
 pub mod mesh;
 mod port;
 mod roads;
@@ -76,5 +77,7 @@ pub(super) fn test_scene(
         doors: super::tour::starbase::doors(stage, local),
         far: false,
         fold: 0.0,
+        world: 1.2e6,
+        centre: 1.23e6,
     }
 }

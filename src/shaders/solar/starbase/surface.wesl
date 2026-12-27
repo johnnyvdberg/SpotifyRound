@@ -1,8 +1,8 @@
 // The starbase's surfaces (`starbase::mesh`), family 6 of the models: what
 // lights each place in it, and each part's look.
 
-import package::solar::frame::{hash_cell, params};
-import package::solar::encounter::{MODEL, ModelOut, ev_ship, ev_t};
+import package::solar::frame::{hash_cell, params, smoothstep01};
+import package::solar::encounter::{MODEL, ModelOut, ev_ship, ev_t, quat_rotate};
 import package::solar::starbase::common::{base_bend, base_fog, base_haze};
 import package::solar::starbase::pane::{city_map, city_sampler};
 import package::solar::starbase::world::{METAL_LAYER, SURFACE_LAYER, SURFACE_SIDE};
@@ -198,6 +198,101 @@ fn base_metal(q: vec3<f32>, n: vec3<f32>, part: i32, span: f32) -> f32 {
     return select(select(metal.r * 3.6, metal.g * 9.5, part == 1), metal.b * 6.3, deck);
 }
 
+// 1 across a band `w` wide about the middle of a repeat (`f` its place in
+// it, 0..1), 0 between; blurred to its share `w` where a pixel spans `fw`
+// of a repeat or more.
+fn orbit_band(f: f32, w: f32, fw: f32) -> f32 {
+    let sharp = clamp((w * 0.5 - abs(f - 0.5)) / max(fw, 1e-4) + 0.5, 0.0, 1.0);
+    return mix(sharp, w, smoothstep01(0.3, 0.9, fw));
+}
+
+// What orbits the world (`starbase::orbit`), seen from tens to hundreds of
+// kilometres: patterns in their own frame (`q`, metres; `nl` the normal
+// in it), at a scale that still reads from there. Plating in panels of
+// their own shade, darker bands and a livery stripe of the structure's
+// colour (`tone`), vents and lamps; decks of windows in floors, a share of
+// them lit, blurring to their average where finer than a pixel; solar
+// cells deep blue. Lit by the star (`n` in the base's frame).
+fn orbit_surface(q: vec3<f32>, nl: vec3<f32>, n: vec3<f32>, part: i32, tone: f32, v: vec3<f32>) -> vec3<f32> {
+    let l = params.ev[EV_BASE + 3].xyz;
+    let star = params.light.rgb;
+    let day = max(dot(n, l), 0.0);
+    let light = star * day + vec3<f32>(0.022, 0.025, 0.032);
+    let px = max(length(dpdx(q)), length(dpdy(q))) + 1e-3;
+    let a = abs(nl);
+    var uv = q.xz;
+    if (a.x > a.y && a.x > a.z) {
+        uv = vec2<f32>(q.z, q.y);
+    } else if (a.z > a.y && a.z > a.x) {
+        uv = q.xy;
+    }
+    let livery = mix(
+        mix(vec3<f32>(0.42, 0.12, 0.08), vec3<f32>(0.08, 0.3, 0.34), step(0.33, tone)),
+        vec3<f32>(0.46, 0.34, 0.1),
+        step(0.66, tone),
+    );
+    var albedo = vec3<f32>(0.0);
+    var glow = vec3<f32>(0.0);
+    var shine = 0.25;
+    // A deck's top and underside (square to the axis) are plated, not glass.
+    var kind = part;
+    if (part == 7 && a.y > 0.7) {
+        kind = 0;
+    }
+    if (kind == 7) {
+        // Floors 16 m, bays 12 m; a deck's bands of glass between mullions.
+        let cell = floor(uv / vec2<f32>(12.0, 16.0));
+        let pane = orbit_band(fract(uv.x / 12.0), 0.7, px / 12.0) * orbit_band(fract(uv.y / 16.0), 0.55, px / 16.0);
+        let floor_band = 1.0 - orbit_band(fract(uv.y / 16.0), 0.75, px / 16.0);
+        let h = hash_cell(vec3<f32>(cell, tone * 50.0));
+        // Lit in runs along a floor, as rooms are.
+        let run = hash_cell(vec3<f32>(floor(uv.x / 70.0), cell.y, 3.0 + tone * 50.0));
+        let lit = step(h, 0.25 + 0.5 * run);
+        let warm = mix(vec3<f32>(1.0, 0.74, 0.42), vec3<f32>(0.75, 0.88, 1.0), step(0.8, hash_cell(vec3<f32>(cell.y, tone * 9.0, 5.0))));
+        albedo = mix(vec3<f32>(0.035, 0.04, 0.05), vec3<f32>(0.34, 0.35, 0.37), floor_band);
+        let night = 1.0 - smoothstep01(0.0, 0.35, dot(n, l));
+        let fine = smoothstep01(0.25, 0.9, px / 12.0);
+        let average = 0.38 * (0.25 + 0.5 * run) * 0.6;
+        glow = warm * mix(pane * lit, average, fine) * (0.35 + 0.9 * night);
+        shine = 1.0;
+    } else if (kind == 0 || kind == 1) {
+        let size = select(vec2<f32>(48.0, 24.0), vec2<f32>(30.0, 30.0), kind == 1);
+        let cell = floor(uv / size);
+        let f = uv / size;
+        let seams = orbit_band(fract(f.x), 0.94, px / size.x) * orbit_band(fract(f.y), 0.9, px / size.y);
+        let shade = 0.72 + 0.5 * hash_cell(vec3<f32>(cell, 11.0 + tone * 40.0));
+        albedo = select(vec3<f32>(0.36, 0.36, 0.38), vec3<f32>(0.16, 0.165, 0.18), kind == 1) * shade * (0.55 + 0.45 * seams);
+        // Darker bands every few hundred metres, one in four in the livery.
+        let band_at = floor(uv.y / 220.0);
+        let band = orbit_band(fract(uv.y / 220.0), 0.16, px / 220.0);
+        let painted = step(0.75, hash_cell(vec3<f32>(band_at, 2.0, tone * 30.0)));
+        albedo = mix(albedo, mix(albedo * 0.45, livery, painted), band);
+        // Vents and hatches: dark oblongs in one panel in six.
+        let blur = smoothstep01(0.3, 1.0, px / size.x);
+        let vent = step(0.83, hash_cell(vec3<f32>(cell, 23.0)))
+            * orbit_band(fract(f.x), 0.5, px / size.x) * orbit_band(fract(f.y), 0.4, px / size.y);
+        albedo *= 1.0 - 0.75 * mix(vent, 0.17 * 0.2, blur);
+        // A lamp now and then on the plating.
+        let lamp = step(0.985, hash_cell(vec3<f32>(cell, 41.0)))
+            * orbit_band(fract(f.x), 0.2, px / size.x) * orbit_band(fract(f.y), 0.3, px / size.y);
+        glow = vec3<f32>(1.0, 0.85, 0.6) * lamp * 0.8 * (1.0 - blur);
+    } else if (kind == 8) {
+        // Solar cells: deep blue in a grid.
+        let cells = orbit_band(fract(q.x / 6.0), 0.9, px / 6.0) * orbit_band(fract(q.z / 6.0), 0.9, px / 6.0);
+        albedo = mix(vec3<f32>(0.08, 0.09, 0.1), vec3<f32>(0.02, 0.04, 0.12), cells);
+        shine = 1.5;
+    } else if (kind == 11) {
+        return vec3<f32>(1.1, 1.05, 0.9);
+    } else if (kind == 12) {
+        let s = step(0.5, fract((q.x + q.y + q.z) * 0.02));
+        albedo = mix(vec3<f32>(0.03), vec3<f32>(0.8, 0.6, 0.05), s);
+    } else {
+        albedo = vec3<f32>(0.045, 0.047, 0.055) * (0.8 + 0.4 * hash_cell(vec3<f32>(floor(uv / 20.0), 9.0)));
+    }
+    let sheen = pow(max(dot(reflect(-v, n), l), 0.0), 30.0) * shine;
+    return albedo * light + star * sheen * 0.6 * day + glow;
+}
+
 // A starbase's structures and craft, and the megastructure and its
 // entrance (`models::BASE`, `BASE_SURFACE`): an entry point of their own,
 // as they read the base's maps where the other models read the rocks'.
@@ -208,6 +303,12 @@ fn fs_base(in: ModelOut) -> @location(0) vec4<f32> {
     let part = i32(in.part + 0.5);
     let at = ev_ship() - in.toward;
     let q = in.local * in.size;
+    if (in.look.w < -6.0) {
+        // In orbit round the world (`starbase::orbit`): out in space, no haze.
+        let back = vec4<f32>(-in.turn.xyz, in.turn.w);
+        let v = normalize(in.toward);
+        return vec4<f32>(orbit_surface(in.local, quat_rotate(back, n), n, part, in.look.y, v), 1.0);
+    }
     if (MODEL == 7) {
         // No photograph on the megastructure: it is seen from kilometres
         // off, and the read cost this shader the Pi's four threads.
