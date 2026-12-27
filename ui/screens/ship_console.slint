@@ -53,7 +53,7 @@ export component ShipConsole inherits Rectangle {
         root.page = 0;
         root.picked = -1;
         root.executing = false;
-        list.viewport-y = 0;
+        list.content-y = 0;
     }
     // The destinations listed anew (other rows, or in another order): a
     // pick on them would now be another row's, so it goes.
@@ -61,7 +61,7 @@ export component ShipConsole inherits Rectangle {
     changed layout => {
         if (root.page == 0 && !root.executing) {
             root.picked = -1;
-            list.viewport-y = 0;
+            list.content-y = 0;
         }
     }
 
@@ -185,7 +185,7 @@ export component ShipConsole inherits Rectangle {
                 if (!root.executing && root.page != k) {
                     root.page = k;
                     root.picked = -1;
-                    list.viewport-y = 0;
+                    list.content-y = 0;
                 }
             }
         }

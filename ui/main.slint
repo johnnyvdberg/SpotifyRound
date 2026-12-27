@@ -99,4 +99,17 @@ export component AppWindow inherits Window {
     }
 
     FpsCounter { }
+
+    // Asleep (Home Assistant's Display switch off): black, and a touch
+    // anywhere wakes it.
+    if App.asleep : TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            App.wake();
+        }
+        Rectangle {
+            background: black;
+        }
+    }
 }

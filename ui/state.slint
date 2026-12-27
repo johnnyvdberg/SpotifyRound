@@ -313,6 +313,10 @@ export global App {
     callback refresh-playlists();
     callback refresh-queue();
     callback begin-auth();
+    // The display put to sleep by Home Assistant: black over everything;
+    // a touch wakes it (`wake`).
+    in-out property <bool> asleep: false;
+    callback wake();
     // Swipe down on the player opens the screensaver chooser (`choosing`),
     // which shows the scene picked: 0 the Earth, 1 the Nautilus, 2 the solar tour,
     // 3 the observatory, 4 the microscope, -1 any.

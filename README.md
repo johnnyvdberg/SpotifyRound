@@ -30,6 +30,8 @@ Spotify **Premium** account.
   [microscope](docs/microscope.md), with a now-playing card over each.
 - **Demo mode** (`--mock`) that needs no Spotify account, for developing on a laptop.
 - **Login from a phone** by QR code (PKCE OAuth), or from the command line.
+- **Home Assistant** over MQTT: a Display switch to sleep and wake it and a Shut down button, so a
+  presence sensor can drive it ([setup and automation](docs/home-assistant.md)).
 
 The full list, with the details of each screen, is in [docs/features.md](docs/features.md).
 

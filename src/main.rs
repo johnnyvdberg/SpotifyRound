@@ -11,6 +11,7 @@ mod globe;
 mod gpu;
 #[cfg(test)]
 mod gpu_cost;
+mod home_assistant;
 mod lens;
 mod microscope;
 mod motion;

@@ -121,6 +121,19 @@ pub fn run(settings: Settings) -> Result<()> {
     );
 
     runtime.block_on(shared.bootstrap());
+    {
+        let weak = Arc::downgrade(&shared);
+        crate::home_assistant::spawn(
+            runtime.handle(),
+            shared.settings.home_assistant.clone(),
+            shared.awake.subscribe(),
+            move |command| {
+                if let Some(shared) = weak.upgrade() {
+                    shared.home_assistant(command);
+                }
+            },
+        );
+    }
 
     // Timers belong to the thread that runs the Slint event loop.
     let ticker = Timer::default();
@@ -155,6 +168,11 @@ struct Shared {
     ring_frame: AtomicUsize,
     /// Whether the visualizer renderer has anything to do.
     visualizer_active: Arc<AtomicBool>,
+    /// The display put to sleep (by Home Assistant): black, nothing drawn,
+    /// until it is woken or the screen is touched.
+    asleep: AtomicBool,
+    /// Whether the display is awake, for Home Assistant's switch.
+    awake: tokio::sync::watch::Sender<bool>,
     /// The scene the controller wants on screen.
     idle_scene: Arc<AtomicUsize>,
     /// Bit mask of the scenes whose renderer came up.
@@ -982,6 +1000,8 @@ impl Shared {
             ring: Ring::new(&graphics),
             ring_frame: AtomicUsize::new(0),
             visualizer_active: Arc::new(AtomicBool::new(false)),
+            asleep: AtomicBool::new(false),
+            awake: tokio::sync::watch::Sender::new(true),
             idle_scene: Arc::new(AtomicUsize::new(0)),
             idle_scenes: Arc::new(AtomicU64::new(0)),
             idle_travel: Arc::new(AtomicI64::new(0)),
@@ -1095,6 +1115,10 @@ impl Shared {
         {
             let this = self.clone();
             app.on_begin_auth(move || this.start_auth());
+        }
+        {
+            let this = self.clone();
+            app.on_wake(move || this.set_awake(true));
         }
         {
             let this = self.clone();
@@ -2451,7 +2475,65 @@ impl Shared {
 
     // ---- animation tick ------------------------------------------------
 
+    /// What Home Assistant asked for, on the async runtime.
+    fn home_assistant(self: &Arc<Self>, command: crate::home_assistant::Command) {
+        match command {
+            crate::home_assistant::Command::Display(on) => {
+                let this = self.clone();
+                let _ = self.ui.upgrade_in_event_loop(move |_| this.set_awake(on));
+            }
+            crate::home_assistant::Command::Shutdown => {
+                tracing::info!("Home Assistant asked to shut down");
+                let command = self
+                    .settings
+                    .home_assistant
+                    .shutdown_command
+                    .clone()
+                    .unwrap_or_else(|| vec!["systemctl".into(), "poweroff".into()]);
+                std::thread::spawn(move || {
+                    crate::home_assistant::run_command("shut down", &command)
+                });
+            }
+        }
+    }
+
+    /// Put the display to sleep or wake it; on the UI thread. Asleep, the
+    /// screen is black and nothing is drawn or animated, and the panel is
+    /// turned off if a command for it is configured.
+    fn set_awake(self: &Arc<Self>, on: bool) {
+        if self.asleep.swap(!on, Ordering::SeqCst) == !on {
+            return;
+        }
+        tracing::info!(awake = on, "display");
+        self.awake.send_replace(on);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.global::<crate::ui::App>().set_asleep(!on);
+            ui.window().request_redraw();
+        }
+        if on {
+            // Back to the player, as after a touch on the screensaver.
+            self.dismiss_visualizer();
+        } else {
+            self.visualizer_active.store(false, Ordering::Relaxed);
+        }
+        let config = &self.settings.home_assistant;
+        let command = if on {
+            &config.display_on_command
+        } else {
+            &config.display_off_command
+        };
+        if let Some(command) = command.clone() {
+            std::thread::spawn(move || crate::home_assistant::run_command("display", &command));
+        }
+    }
+
     fn tick(self: &Arc<Self>) {
+        if self.asleep.load(Ordering::Relaxed) {
+            // Nothing on screen to move, and nothing for the visualizer to draw.
+            self.visualizer_active.store(false, Ordering::Relaxed);
+            *self.last_tick.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
+            return;
+        }
         let now = Instant::now();
         let dt = {
             let mut last = self

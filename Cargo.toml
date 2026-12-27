@@ -71,6 +71,7 @@ toml = "1.1.8"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = "2.5.8"
+rumqttc = { version = "0.25.1", default-features = false }
 
 [build-dependencies]
 slint-build = "1.18"

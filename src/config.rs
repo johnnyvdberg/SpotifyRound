@@ -29,6 +29,19 @@ poll_ms = 1000
 
 # Show the frame-rate readout at the top of the screen (the F key toggles it).
 # show_fps = false
+
+# Home Assistant, over MQTT (docs/home-assistant.md): a Display switch that
+# puts the display to sleep and wakes it, and a Shut down button. Uncomment
+# and set mqtt_host to turn it on.
+# [home_assistant]
+# mqtt_host = "homeassistant.local"
+# mqtt_port = 1883
+# mqtt_username = "spotify-round"
+# mqtt_password = ""
+# name = "Spotify Round"
+# shutdown_command = ["systemctl", "poweroff"]
+# display_off_command = ["wlr-randr", "--output", "HDMI-A-1", "--off"]
+# display_on_command = ["wlr-randr", "--output", "HDMI-A-1", "--on"]
 "#;
 
 /// Everything the application needs to know about its environment.
@@ -44,6 +57,8 @@ pub struct Settings {
     pub fullscreen: bool,
     /// Whether the frame-rate readout shows from the start.
     pub show_fps: bool,
+    /// The Home Assistant link; inactive without an MQTT host.
+    pub home_assistant: crate::home_assistant::Config,
 }
 
 impl Settings {
@@ -92,6 +107,7 @@ impl Settings {
             mock: cli.mock,
             fullscreen: !cli.windowed,
             show_fps: cli.fps || file.show_fps.unwrap_or(false),
+            home_assistant: file.home_assistant.unwrap_or_default(),
         })
     }
 
@@ -158,6 +174,8 @@ struct FileConfig {
     poll_ms: Option<u64>,
     #[serde(default)]
     show_fps: Option<bool>,
+    #[serde(default)]
+    home_assistant: Option<crate::home_assistant::Config>,
 }
 
 fn default_config_dir() -> Option<PathBuf> {
@@ -253,6 +271,7 @@ mod tests {
             mock: false,
             fullscreen: true,
             show_fps: false,
+            home_assistant: Default::default(),
         };
         assert_eq!(settings.redirect_uri(), "http://127.0.0.1:9999/callback");
     }
@@ -268,6 +287,7 @@ mod tests {
             mock: false,
             fullscreen: true,
             show_fps: false,
+            home_assistant: Default::default(),
         };
         assert_eq!(settings.login_base(), "http://spotify-round.local:9999");
 
