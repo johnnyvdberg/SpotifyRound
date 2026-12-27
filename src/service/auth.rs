@@ -39,6 +39,11 @@ pub const SCOPES: &[&str] = &[
 const AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long one connection may take to send its request or take the reply.
+///
+/// The listener serves one connection at a time, so a browser's idle
+/// preconnect must not hold up the real callback queued behind it.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Raised when a command needs a token but the user has not authorized yet.
 pub const NOT_AUTHORIZED: &str = "not authorized with Spotify yet";
@@ -301,10 +306,16 @@ impl LoginFlow {
                     Err(_) => bail!("timed out waiting for the Spotify authorization"),
                 };
 
-            let request = match read_request(&mut socket).await {
-                Ok(request) => request,
-                Err(err) => {
+            let read_until = deadline.min(tokio::time::Instant::now() + REQUEST_TIMEOUT);
+            let request = match tokio::time::timeout_at(read_until, read_request(&mut socket)).await
+            {
+                Ok(Ok(request)) => request,
+                Ok(Err(err)) => {
                     tracing::debug!(%err, "ignoring an unreadable callback request");
+                    continue;
+                }
+                Err(_) => {
+                    tracing::debug!("dropping a connection that sent no request in time");
                     continue;
                 }
             };
@@ -315,17 +326,20 @@ impl LoginFlow {
                     respond(&mut socket, "200 OK", &page).await;
                 }
                 ("GET", "/callback") => match parse_callback(&request.target) {
-                    Callback::Code { code, state } => {
-                        if state != self.state {
-                            respond(&mut socket, "400 Bad Request", ERROR_PAGE).await;
-                            bail!("the OAuth state did not match; please try again");
-                        }
+                    // The listener is reachable from the whole network, so only a
+                    // request carrying this login's state may end it; anything
+                    // else is answered and ignored.
+                    Callback::Code { code, state } if state == self.state => {
                         respond(&mut socket, "200 OK", SUCCESS_PAGE).await;
                         return self.exchange(&code).await;
                     }
-                    Callback::Error(error) => {
+                    Callback::Error { error, state } if state.as_deref() == Some(&self.state) => {
                         respond(&mut socket, "200 OK", ERROR_PAGE).await;
                         bail!("Spotify denied the authorization: {error}");
+                    }
+                    Callback::Code { .. } | Callback::Error { .. } => {
+                        tracing::warn!("ignoring a callback for another login attempt");
+                        respond(&mut socket, "400 Bad Request", ERROR_PAGE).await;
                     }
                     Callback::Unexpected => {
                         // Browsers ask for /favicon.ico and similar; keep listening.
@@ -484,8 +498,14 @@ fn covers_scopes(granted: &[String]) -> bool {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Callback {
-    Code { code: String, state: String },
-    Error(String),
+    Code {
+        code: String,
+        state: String,
+    },
+    Error {
+        error: String,
+        state: Option<String>,
+    },
     Unexpected,
 }
 
@@ -506,7 +526,10 @@ fn parse_query(query: &str) -> Callback {
 
     let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
     if let Some(error) = params.get("error") {
-        return Callback::Error(error.clone());
+        return Callback::Error {
+            error: error.clone(),
+            state: params.get("state").cloned(),
+        };
     }
     match (params.get("code"), params.get("state")) {
         (Some(code), Some(state)) => Callback::Code {
@@ -628,9 +651,13 @@ async fn respond(socket: &mut TcpStream, status: &str, body: &str) {
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    let _ = socket.write_all(response.as_bytes()).await;
-    let _ = socket.flush().await;
-    let _ = socket.shutdown().await;
+    let send = async {
+        socket.write_all(response.as_bytes()).await?;
+        socket.flush().await?;
+        socket.shutdown().await
+    };
+    // A client that stops reading must not stall the listener.
+    let _ = tokio::time::timeout(REQUEST_TIMEOUT, send).await;
 }
 
 const SUCCESS_PAGE: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -806,7 +833,10 @@ mod tests {
     fn parses_a_denied_callback() {
         assert_eq!(
             parse_callback("/callback?error=access_denied&state=xyz"),
-            Callback::Error("access_denied".into())
+            Callback::Error {
+                error: "access_denied".into(),
+                state: Some("xyz".into())
+            }
         );
     }
 
@@ -841,7 +871,10 @@ mod tests {
         assert_eq!(parse_pasted("?code=abc"), Callback::Unexpected);
         assert_eq!(
             parse_pasted("http://127.0.0.1:8888/callback?error=access_denied"),
-            Callback::Error("access_denied".into())
+            Callback::Error {
+                error: "access_denied".into(),
+                state: None
+            }
         );
     }
 
@@ -933,6 +966,44 @@ mod tests {
         let page = exchange(address, &request).await;
         assert!(page.starts_with("HTTP/1.1 400 Bad Request"), "{page}");
         assert!(page.contains("older login attempt"));
+
+        server.abort();
+    }
+
+    /// A connection that sends nothing, and callbacks for another login,
+    /// neither end the login nor keep the listener from answering.
+    #[tokio::test]
+    async fn survives_an_idle_connection_and_forged_callbacks() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let base = format!("http://127.0.0.1:{port}");
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let auth = Auth::new(
+            "client".into(),
+            format!("{base}/callback"),
+            std::env::temp_dir().join(format!("spotify-round-auth-{port}.json")),
+        )
+        .unwrap();
+        let flow = auth.begin_login(&base).await.unwrap();
+        let address = format!("127.0.0.1:{port}").parse().unwrap();
+        let server = tokio::spawn(async move { flow.wait().await });
+
+        // A browser's preconnect: open, then silent.
+        let _idle = TcpStream::connect(address).await.unwrap();
+        let started = std::time::Instant::now();
+        let page = exchange(address, "GET /callback?error=x HTTP/1.1\r\n\r\n").await;
+        assert!(page.starts_with("HTTP/1.1 400 Bad Request"), "{page}");
+        assert!(started.elapsed() < REQUEST_TIMEOUT + Duration::from_secs(2));
+        let page = exchange(
+            address,
+            "GET /callback?code=abc&state=forged HTTP/1.1\r\n\r\n",
+        )
+        .await;
+        assert!(page.starts_with("HTTP/1.1 400 Bad Request"), "{page}");
+        assert!(!server.is_finished(), "the login must still be waiting");
 
         server.abort();
     }

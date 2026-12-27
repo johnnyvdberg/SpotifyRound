@@ -1211,7 +1211,14 @@ impl Shared {
         }
         self.spawn_cmd(|this| async move {
             loop {
-                let delay = this.poll_once().await;
+                let (delay, rate_limited) = this.poll_once().await;
+                if rate_limited {
+                    // Spotify asked for quiet: a poke during the back-off would
+                    // only earn another 429, so wait it out. The poke is kept
+                    // and answered as soon as the back-off ends.
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
                 tokio::select! {
                     _ = tokio::time::sleep(delay) => {}
                     _ = this.poke.notified() => {}
@@ -1757,12 +1764,15 @@ impl Shared {
 
     // ---- polling ------------------------------------------------------
 
-    async fn poll_once(self: &Arc<Self>) -> Duration {
+    /// Poll the player once. Returns how long to wait before the next poll,
+    /// and whether that wait is Spotify's rate limit, which pokes must not cut
+    /// short.
+    async fn poll_once(self: &Arc<Self>) -> (Duration, bool) {
         let Some(source) = self.source.clone() else {
-            return Duration::from_secs(5);
+            return (Duration::from_secs(5), false);
         };
 
-        match source.playback().await {
+        let delay = match source.playback().await {
             Ok(Some(state)) => {
                 self.apply_state(state);
                 self.settings.poll_interval
@@ -1774,7 +1784,7 @@ impl Shared {
             Err(err) => {
                 if let Some(ApiError::RateLimited(delay)) = err.downcast_ref::<ApiError>() {
                     tracing::warn!(?delay, "rate limited by Spotify");
-                    return *delay;
+                    return (*delay, true);
                 }
                 if needs_reauth(&err) {
                     tracing::warn!(error = %err, "the stored token is no longer valid");
@@ -1782,12 +1792,14 @@ impl Shared {
                     let _ = self
                         .ui
                         .upgrade_in_event_loop(|ui| ui.set_auth_state(AUTH_NEEDED, ""));
-                    return Duration::from_secs(60);
+                    Duration::from_secs(60)
+                } else {
+                    self.report(&err);
+                    Duration::from_secs(5)
                 }
-                self.report(&err);
-                Duration::from_secs(5)
             }
-        }
+        };
+        (delay, false)
     }
 
     fn apply_state(self: &Arc<Self>, polled: PlaybackState) {
