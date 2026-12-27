@@ -3668,12 +3668,12 @@ fn globals(w: &World, frame: &Frame) -> Globals {
         values[here.a] + (values[here.b] - values[here.a]) * here.w as f32
     };
     // Each new sea colours the water its own way: the coral reef clear and
-    // blue, the sargasso golden and thick, the vents nearly black, the brine
+    // blue, the sargasso the open ocean's clear blue, the vents nearly black, the brine
     // flats pale and milky, the bloom a deep indigo, the drowned city a
     // dim teal-green.
     let cast = |c: [f32; 3]| {
         let c = mix3(c, [0.10, 0.34, 0.52], share(world::CORAL) * 0.45);
-        let c = mix3(c, [0.18, 0.16, 0.055], share(world::SARGASSO) * 0.45);
+        let c = mix3(c, [0.05, 0.22, 0.46], share(world::SARGASSO) * 0.45);
         let c = mix3(c, [0.030, 0.022, 0.018], share(world::VENTS) * 0.55);
         let c = mix3(c, [0.17, 0.26, 0.25], share(world::BRINE) * 0.40);
         let c = mix3(c, [0.035, 0.045, 0.13], share(world::BLOOM) * 0.55);
@@ -3691,11 +3691,12 @@ fn globals(w: &World, frame: &Frame) -> Globals {
     let water = cast(water_tone(depth));
     let deep = cast(water_tone((depth + 0.30).min(1.1)));
     // The new seas' own tone, over the depth ramp: the bright, clear blue of
-    // a shallow tropical reef, gold under the weed, soot at the vents, milk over the brine and
+    // a shallow tropical reef, the open ocean's deep clear blue under the
+    // sargasso's weed, soot at the vents, milk over the brine and
     // indigo in the bloom, and in the drowned city a teal-green warmed a
     // little by the lights of its towers.
     let water = mix3(water, [0.11, 0.46, 0.66], share(world::CORAL) * 0.70);
-    let water = mix3(water, [0.40, 0.34, 0.10], share(world::SARGASSO) * 0.60);
+    let water = mix3(water, [0.07, 0.36, 0.66], share(world::SARGASSO) * 0.70);
     let water = mix3(water, [0.025, 0.030, 0.032], share(world::VENTS) * 0.75);
     let water = mix3(water, [0.18, 0.31, 0.31], share(world::BRINE) * 0.60);
     let water = mix3(water, [0.030, 0.055, 0.13], share(world::BLOOM) * 0.70);
@@ -3717,7 +3718,7 @@ fn globals(w: &World, frame: &Frame) -> Globals {
     let water = mix3(water, hole, share(world::BLUE_HOLE) * 0.75);
     let water = mix3(water, [0.025, 0.060, 0.070], murk * 0.80);
     let deep = mix3(deep, [0.025, 0.20, 0.38], share(world::CORAL) * 0.65);
-    let deep = mix3(deep, [0.14, 0.13, 0.05], share(world::SARGASSO) * 0.60);
+    let deep = mix3(deep, [0.010, 0.080, 0.30], share(world::SARGASSO) * 0.70);
     let deep = mix3(deep, [0.005, 0.006, 0.008], share(world::VENTS) * 0.65);
     let deep = mix3(deep, [0.060, 0.130, 0.150], share(world::BRINE) * 0.55);
     let deep = mix3(deep, [0.004, 0.010, 0.040], share(world::BLOOM) * 0.65);
@@ -3788,8 +3789,9 @@ fn globals(w: &World, frame: &Frame) -> Globals {
         tint[1] * (1.0 - 0.02 * coral),
         tint[2] * (1.0 + 0.02 * coral),
     ];
-    // The trench's water is clear, so its far wall shows across the gulf;
-    // the sargasso's weed and the vents' plumes thicken it. The drowned
+    // The trench's water is clear, so its far wall shows across the gulf,
+    // as is the open ocean's under the sargasso's weed; the vents' plumes
+    // thicken it. The drowned
     // city's water is clear enough that its towers stand as silhouettes
     // across the avenue and their windows show from much further.
     // The haze reaches the water's full colour at the sea's sight
@@ -4248,9 +4250,14 @@ mod tests {
                     .collect()
             })
             .unwrap_or_else(|| vec![0.0]);
+        // `DIVE3D_PREVIEW_ONLY=sargasso,hole` keeps only those seas.
+        let only = std::env::var("DIVE3D_PREVIEW_ONLY").unwrap_or_default();
         for n in 0..crate::voyage::BIOMES {
             let name = Biome::at((n as f64 + 0.5) * crate::voyage::LEG, seed_of(seed)).a;
             let name = places::biome_name(name);
+            if !only.is_empty() && !only.split(',').any(|o| o.trim() == name) {
+                continue;
+            }
             for (k, offset) in offsets.iter().enumerate() {
                 let pixels = scene.read_back(&gpu, leg(n as f64) + offset, seed);
                 let path = std::path::Path::new(&dir).join(format!("{n}-{name}-{k}.png"));

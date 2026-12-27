@@ -72,7 +72,7 @@ pub const SIGHT: [f32; BIOMES] = [
     // shallows, forest, wrecks, atlantis, cave, abyss, arctic,
     10.0, 8.0, 7.5, 13.0, 8.0, 7.0, 13.0, //
     // trench, coral, sargasso, vents, brine, bloom, city
-    13.0, 12.0, 10.0, 6.0, 6.5, 5.5, 11.0, //
+    13.0, 12.0, 13.0, 6.0, 6.5, 5.5, 11.0, //
     // meadow, glass sponges, blue hole
     11.0, 8.5, 16.0, 12.0,
 ];
@@ -3289,7 +3289,8 @@ fn kelp(w: &World, f: &mut Frame) {
                 (hash(ix, iz, 71) - 0.5) * 0.3,
                 [s, s * 0.9, s],
             ),
-            [1.0 * gold, 0.88 * gold, 0.38 * gold],
+            // Golden brown: through the blue water a paler gold reads green.
+            [1.15 * gold, 0.74 * gold, 0.22 * gold],
         )
         .moving(anim::SWAY, hash(ix, iz, 72) * TAU, 0.06, 0.5)
         .glowing(0.45);
@@ -3606,12 +3607,20 @@ fn reef(w: &World, f: &mut Frame) {
     let c = w.pose.pos;
     let out = w.pose.basis[2];
     let ahead = [c[0] + out[0] * 8.0, c[2] + out[2] * 8.0];
-    if w.biome(c[0], c[2]).weight(CORAL) <= 0.0 && w.biome(ahead[0], ahead[1]).weight(CORAL) <= 0.0
-    {
+    let grows = |b: &Biome| b.weight(CORAL) + b.weight(BLUE_HOLE) > 0.0;
+    if !grows(&w.biome(c[0], c[2])) && !grows(&w.biome(ahead[0], ahead[1])) {
         return;
     }
     for &(ix, iz, x, z) in &cells(w, 0.32, 0.6, 8.0, 60) {
-        let coral = w.biome(x, z).weight(CORAL) as f32;
+        let b = w.biome(x, z);
+        // The blue hole is a pit in a living reef: its bank grows coral more
+        // thinly than the reef's own sea, up to the lip of the drop.
+        let bank = if b.weight(BLUE_HOLE) > 0.0 {
+            0.55 * b.weight(BLUE_HOLE) as f32 * smooth(0.04, 0.0, blue_hole_drop(x, z))
+        } else {
+            0.0
+        };
+        let coral = b.weight(CORAL) as f32 + bank;
         if coral <= 0.0 {
             continue;
         }
@@ -4161,7 +4170,7 @@ fn bloom_garden(f: &mut Frame, _w: &World, site: GardenSite) {
 
 /// The trench: life clinging to its terraces — sea pens glowing faintly on
 /// the treads, crinoids by their edges, sponges, fans and tube worms on the
-/// far wall facing the window — slabs of rock jutting over each drop,
+/// far wall facing the window — slabs of rock jutting over the near drops,
 /// sediment spilling from the lips and drifting down, and lights blinking
 /// deep in the dark at the bottom.
 fn trench(w: &World, f: &mut Frame) {
@@ -4276,7 +4285,8 @@ fn trench(w: &World, f: &mut Frame) {
             }
         }
     }
-    // Slabs of rock jutting over each drop, and sediment spilling from them.
+    // Slabs of rock jutting over the near drops, and sediment spilling from
+    // every lip.
     for ix in ((c[0] - 7.0) / 0.55).floor() as i32..=((c[0] + 7.0) / 0.55).ceil() as i32 {
         for (k, &lip) in NEAR_LIPS.iter().chain(FAR_LIPS.iter()).enumerate() {
             let k = k as i32;
@@ -4299,26 +4309,35 @@ fn trench(w: &World, f: &mut Frame) {
             let top = w.ground(x, edge - out * 0.2);
             let size = 0.25 + 0.3 * hash(ix, k, 522);
             // Bedded in the rim it juts from: thick, most of it back over
-            // the ground and sunk into it, only its lip out over the drop.
-            let p = [x, top - 0.05 - 0.12 * size, edge - out * size * 0.25];
+            // the ground and sunk into it, only its lip out over the drop. A
+            // thin one, or one standing far out, read across the gulf as a
+            // dark disc floating clear of the wall.
+            let p = [x, top - 0.08 - 0.2 * size, edge - out * size * 0.5];
             if !w.visible(p, size * 1.2) {
                 continue;
             }
             f.fade = fade(share, 0.6);
             let model =
                 [Model::Rock0, Model::Rock1, Model::Rock2][(hash(ix, k, 523) * 3.0) as usize % 3];
-            let tone = 0.26 + 0.08 * hash(ix, k, 524);
-            f.put(
-                model,
-                place(
-                    p,
-                    (hash(ix, k, 525) - 0.5) * 0.8,
-                    0.0,
-                    0.12 * out,
-                    [size * 1.4, size * 0.36, size * 0.8],
-                ),
-                [tone, tone * 0.96, tone * 0.9],
-            );
+            let tone = 0.38 + 0.08 * hash(ix, k, 524);
+            // Only on the near side's lips: across the gulf the seabed's mesh
+            // is too coarse to show the far wall's lips where the ground has
+            // them, and a slab there floats as a dark disc clear of the wall.
+            if out > 0.0 {
+                f.put(
+                    model,
+                    place(
+                        p,
+                        (hash(ix, k, 525) - 0.5) * 0.8,
+                        0.0,
+                        0.12 * out,
+                        [size * 1.3, size * 0.62, size * 0.9],
+                    ),
+                    // Dusted with the same pale sediment as the treads.
+                    [tone, tone * 0.97, tone * 0.9],
+                )
+                .textured(Surface::Rock, 1.5);
+            }
             // Now and then sediment spills from the lip and drifts down.
             if hash(ix, k, 526) < 0.3 {
                 let fall = 1.4 + 0.6 * hash(ix, k, 527);
@@ -10241,13 +10260,17 @@ fn gliders(w: &World, f: &mut Frame) {
             .max(w.share(x, z, FOREST))
             .max(w.share(x, z, CORAL))
             .max(w.share(x, z, MEADOW))
-            .max(w.share(x, z, BLUE_HOLE));
+            .max(w.share(x, z, BLUE_HOLE))
+            .max(w.share(x, z, SARGASSO));
         if share < 0.4 || hash(k, 2, 350) < 0.4 {
             continue;
         }
         let length = 0.20 + 0.06 * hash(k, 3, 350);
         let phase = hash(k, 4, 350) * TAU;
         let y = w.ground(x, z) + 0.25 + 0.5 * hash(k, 5, 350) + 0.04 * (w.t * 0.4 + phase).sin();
+        // In the sargasso they keep to the weed, high under the rafts.
+        let raft = w.share(x, z, SARGASSO);
+        let y = y + (w.surface() - 0.9 - y).max(0.0) * raft;
         let p = [x, y, z];
         let show = w.reveal(p, length);
         if show <= 0.001 {
@@ -10325,7 +10348,27 @@ struct Creature {
 }
 
 /// Every sea's own animals beyond the shoals and the great swimmers (V5).
-const LIFE: [Creature; 11] = [
+const LIFE: [Creature; 12] = [
+    // Mahi-mahi hunting under the sargasso's rafts: blunt-headed, gold and
+    // green, a few together and quick.
+    Creature {
+        model: Model::Fish,
+        motion: Motion::Cruise,
+        seas: [
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0,
+        ],
+        speed: 0.10,
+        spacing: 3.0,
+        lane: (1.3, 3.2),
+        group: (2, 4),
+        spread: 0.45,
+        size: (0.10, 0.14),
+        height: (0.9, 1.8),
+        colour: [0.52, 0.58, 0.20],
+        glow: 0.0,
+        salt: 590,
+    },
     // Rockfish hanging still over the glass sponges, orange in the lamp.
     Creature {
         model: Model::Fish,
