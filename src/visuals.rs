@@ -327,7 +327,10 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
                         let at = left.iter().position(|s| s.index() == want).unwrap_or(0);
                         let candidate = left.remove(at);
                         let begun = Instant::now();
-                        let renderer = candidate.build(&builder);
+                        let renderer = {
+                            let _build = tracing::info_span!("build scene", scene = ?candidate).entered();
+                            candidate.build(&builder)
+                        };
                         let seconds = begun.elapsed().as_secs_f32();
                         match &renderer {
                             Ok(_) => tracing::info!(scene = ?candidate, seconds, "visualisation built"),
@@ -582,7 +585,12 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
                 }
                 let current = sequences[active];
                 let begun = Instant::now();
-                if let Err(err) = renderer.render(&gpu, clocks[active], seed, current) {
+                let rendered = {
+                    let _render =
+                        tracing::trace_span!("render", scene = ?Scene::ALL[active]).entered();
+                    renderer.render(&gpu, clocks[active], seed, current)
+                };
+                if let Err(err) = rendered {
                     tracing::warn!(%err, "drawing a visualisation failed");
                     std::thread::sleep(Duration::from_secs(1));
                     continue;
@@ -779,6 +787,9 @@ fn run_diagnosis(
         ..Report::default()
     };
     tracing::info!(dir = %request.dir.display(), "benchmark started");
+    // Tracy and the CPU sampler, for this run only (`profiling`).
+    let profiling = crate::profiling::start();
+    let _run = tracing::info_span!("benchmark").entered();
     let hud = |title: &str, lines: Vec<(String, String)>| {
         let hud = Hud {
             title: title.to_owned(),
@@ -814,7 +825,11 @@ fn run_diagnosis(
             |renderer: &mut Box<dyn Visual>, clock: f64, show: bool| -> Option<Duration> {
                 let current = sequences[index];
                 let started = Instant::now();
-                if let Err(err) = renderer.render(gpu, clock, seed, current) {
+                let rendered = {
+                    let _frame = tracing::trace_span!("render", scene = %name, show).entered();
+                    renderer.render(gpu, clock, seed, current)
+                };
+                if let Err(err) = rendered {
                     tracing::warn!(%err, "drawing a benchmark frame failed");
                 }
                 let took = started.elapsed();
@@ -853,6 +868,7 @@ fn run_diagnosis(
                 };
             }
             tracing::info!(scene = %name, step = k, %label, "benchmark step");
+            let _step = tracing::info_span!("step", scene = %name, step = k, %label).entered();
             if !hud(
                 "BENCHMARK",
                 vec![
@@ -884,6 +900,7 @@ fn run_diagnosis(
                 }
             }
             let load_ms = loading.elapsed().as_secs_f32() * 1e3;
+            let _timed = tracing::trace_span!("timed frames").entered();
             // Quiet: the HUD cleared and nothing shown, so the UI is not
             // redrawing while the step is timed.
             if !hud("", Vec::new()) {
@@ -910,7 +927,11 @@ fn run_diagnosis(
                     return false;
                 };
                 let mark = gpu.mark();
-                let finished = gpu.wait_for(&mark, GPU_TIMEOUT);
+                let finished = {
+                    let _wait = tracing::trace_span!("gpu wait").entered();
+                    gpu.wait_for(&mark, GPU_TIMEOUT)
+                };
+                crate::profiling::frame();
                 if finished.is_none() {
                     timeouts += 1;
                     // Let it finish before the next, so frames never overlap.
@@ -966,6 +987,12 @@ fn run_diagnosis(
     }
     report.after = Clocks::now();
     report.seconds = begun.elapsed().as_secs_f32();
+    drop(_run);
+    report.profile = profiling
+        .finish(&request.dir.join(format!("bench-{}", report.started_unix)))
+        .iter()
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
     report.summarise();
     let (title, line) = match report.write(&request.dir) {
         Ok(path) => {

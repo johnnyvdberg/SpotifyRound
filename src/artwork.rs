@@ -234,6 +234,7 @@ fn cache_key(url: &str, size: u32, corner: u32) -> String {
 }
 
 fn decode(bytes: &[u8], size: u32, corner: u32) -> Result<Art> {
+    let _span = tracing::trace_span!("decode artwork", size).entered();
     let image = image::load_from_memory(bytes).context("decoding the artwork")?;
     let resized = image.resize_to_fill(size, size, FilterType::Triangle);
     let mut rgba = resized.to_rgba8();

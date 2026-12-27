@@ -31,7 +31,9 @@
 //!   scene drawing, the UI's own share, to subtract.
 //!
 //! The report goes to `diagnostics/` beside the config file: a JSON file of
-//! everything and a CSV of the steps.
+//! everything and a CSV of the steps. While it runs, Tracy and a CPU sampler
+//! profile the app (`profiling`): the flame graph and folded stacks go beside
+//! the report (`profile`), and Tracy sees every span as it happens.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -49,7 +51,7 @@ pub const BUDGET_MS: f32 = 1000.0 / 60.0;
 /// The seed every scene is drawn with: the same visit every run.
 pub const SEED: u64 = 0x5eed_2026;
 /// The report's layout, raised when a field changes meaning.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 
 /// What started a run: where its report goes.
 #[derive(Clone, Debug)]
@@ -240,6 +242,9 @@ pub struct Report {
     pub warm_frames: usize,
     /// Whether the run was stopped before its end (the visualizer closed).
     pub aborted: bool,
+    /// The CPU profile written beside the report (`profiling`): a flame
+    /// graph and folded stacks; empty without the `profiling` feature.
+    pub profile: Vec<String>,
     pub machine: Machine,
     pub before: Clocks,
     pub after: Clocks,

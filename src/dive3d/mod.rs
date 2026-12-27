@@ -2450,6 +2450,9 @@ impl Nautilus {
     fn draw(&mut self, gpu: &Graphics, seconds: f64, visit: u64, _frame: usize) -> Result<()> {
         #[cfg(test)]
         let clock = std::time::Instant::now();
+        // The frame's phases, for Tracy (`profiling`); the same as the
+        // timings `DIVE3D_PHASES` prints from the tests.
+        let mut phase = crate::profiling::Phase::new(tracing::trace_span!("dive3d build"));
         let seed = seed_of(visit);
         if self.visit != Some(visit) {
             // A new visit: a new seabed, and the boat settles onto it afresh.
@@ -2528,6 +2531,7 @@ impl Nautilus {
         }
         #[cfg(test)]
         let build_done = clock.elapsed();
+        phase.next(tracing::trace_span!("dive3d terrain"));
         self.terrain.set_coarse(self.skips(part::COARSE_SEABED));
         let ground = &self.ground;
         let tiles = self.terrain.update(&world, |slot, points| {
@@ -2537,6 +2541,7 @@ impl Nautilus {
         });
         #[cfg(test)]
         let terrain_done = clock.elapsed();
+        phase.next(tracing::trace_span!("dive3d order"));
         let tunnel_first = self.skips(part::TUNNEL_FIRST);
         // Along its axis the tunnel's lower walls lie under the cave's own
         // floor, so drawn first they are shaded and then covered: the tunnel
@@ -2727,6 +2732,7 @@ impl Nautilus {
         }
         #[cfg(test)]
         let order_done = clock.elapsed();
+        phase.next(tracing::trace_span!("dive3d sort"));
         // The cap is honest: drop the overflow before sorting and staging, so
         // the work above it is not paid for and then thrown away.
         order.truncate(MAX_INSTANCES);
@@ -2756,6 +2762,7 @@ impl Nautilus {
         });
         #[cfg(test)]
         let sort_done = clock.elapsed();
+        phase.next(tracing::trace_span!("dive3d stage"));
         let all = &mut self.staged;
         let draws = &mut self.draws;
         all.clear();
@@ -2806,6 +2813,7 @@ impl Nautilus {
         });
         #[cfg(test)]
         let stage_done = clock.elapsed();
+        phase.next(tracing::trace_span!("dive3d upload"));
         // The tunnel is in world space already: one instance that moves nothing.
         let tunnel_count = self.frame.tunnel_indices.len().min(MAX_TUNNEL_INDICES) as u32;
         let tunnel_fits = tunnel_count > 0 && self.frame.tunnel.len() <= MAX_TUNNEL_VERTICES;
@@ -2953,6 +2961,7 @@ impl Nautilus {
 
         #[cfg(test)]
         let upload_done = clock.elapsed();
+        phase.next(tracing::trace_span!("dive3d encode"));
         if stats() {
             let tris: u64 = draws
                 .iter()
@@ -3316,7 +3325,9 @@ impl Nautilus {
         result?;
         #[cfg(test)]
         let encode_done = clock.elapsed();
+        phase.next(tracing::trace_span!("dive3d submit"));
         gpu.submit(encoder.finish());
+        phase.end();
         #[cfg(test)]
         let phases = {
             static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

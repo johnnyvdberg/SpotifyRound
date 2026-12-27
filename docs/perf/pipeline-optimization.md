@@ -313,7 +313,7 @@ previous frame (two in flight), so it does not add its 1.35 ms to the frame.
 It is why the old kiosk binary's scene thread sat at 4 ms; that is a CPU
 problem, not the 3.63 ms mystery.
 
-Per placer (`DIVE3D_BUILD_STEPS`, means over eight legs): kelp 0.24, cave 0.23,
+Per placer (`DIVE3D_BUILD_STEPS`, since replaced by the placers' Tracy zones; means over eight legs): kelp 0.24, cave 0.23,
 particles 0.11, shoals 0.10 (0.17–0.24 in the rich legs), rocks 0.08, trench
 0.07 (0.29 in the trench), ruins 0.06, forest 0.06, gardens 0.03; the rest
 under 0.05. The per-instance grounding is 0.03–0.15. There is no single

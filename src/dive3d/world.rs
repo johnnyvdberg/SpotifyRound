@@ -2774,100 +2774,63 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
     let algae = carried(Surface::Kelp, 2.0);
     let copper = carried(Surface::Copper, 1.0);
     let skin = carried(Surface::Skin, 3.0);
+    // Each placer in a span of its own name, for Tracy (`profiling`).
+    macro_rules! placer {
+        ($f:ident) => {
+            (|w: &World, f: &mut Frame| {
+                let _span = tracing::trace_span!(stringify!($f)).entered();
+                $f(w, f)
+            }) as Placer
+        };
+    }
     // The placers whose every placement-time and sprite-time motion is now
     // the shader's: the shell hinge, the tube worms' sway, the crinoid wave,
     // the penguin flap, the narwhal body, the jellyfish's swimming and the
     // four sprite kinds.
     let static_steps: [(Placer, Option<[f32; 4]>); 21] = [
-        (rocks, None),
-        (gardens, None),
-        (reef, None),
-        (wrecks, wood),
-        (fort, rock),
-        (trench, rock),
-        (ruins, marble),
-        (atlantis, marble),
-        (temple, marble),
-        (cave, rock),
-        (kelp, None),
-        (forest, algae),
-        (drifters, None),
-        (city, None),
-        (gallery, marble),
-        (meadow, None),
-        (sponge_reef, None),
-        (blue_hole, None),
-        (museum, None),
-        (near_detail, None),
-        (abyss_glow, None),
+        (placer!(rocks), None),
+        (placer!(gardens), None),
+        (placer!(reef), None),
+        (placer!(wrecks), wood),
+        (placer!(fort), rock),
+        (placer!(trench), rock),
+        (placer!(ruins), marble),
+        (placer!(atlantis), marble),
+        (placer!(temple), marble),
+        (placer!(cave), rock),
+        (placer!(kelp), None),
+        (placer!(forest), algae),
+        (placer!(drifters), None),
+        (placer!(city), None),
+        (placer!(gallery), marble),
+        (placer!(meadow), None),
+        (placer!(sponge_reef), None),
+        (placer!(blue_hole), None),
+        (placer!(museum), None),
+        (placer!(near_detail), None),
+        (placer!(abyss_glow), None),
     ];
     let steps: [(Placer, Option<[f32; 4]>); 19] = [
-        (planes, None),
-        (volcano, None),
-        (city_beams, None),
-        (tunnel, None),
-        (halls, None),
+        (placer!(planes), None),
+        (placer!(volcano), None),
+        (placer!(city_beams), None),
+        (placer!(tunnel), None),
+        (placer!(halls), None),
         // The penguins and narwhals swim their processions by the clock.
-        (polar, None),
-        (vents, basalt),
-        (ice, None),
-        (divers, copper),
-        (shoals, None),
-        (great_swimmers, None),
-        (gliders, None),
-        (wildlife, None),
-        (squid, skin),
-        (hole_creatures, skin),
-        (submarines, None),
-        (museum_lights, None),
-        (shafts, None),
-        (particles, None),
-    ];
-    #[cfg(test)]
-    const STATIC_NAMES: [&str; 21] = [
-        "rocks",
-        "gardens",
-        "reef",
-        "wrecks",
-        "fort",
-        "trench",
-        "ruins",
-        "atlantis",
-        "temple",
-        "cave",
-        "kelp",
-        "forest",
-        "drifters",
-        "city",
-        "gallery",
-        "meadow",
-        "sponge_reef",
-        "blue_hole",
-        "museum",
-        "near_detail",
-        "abyss_glow",
-    ];
-    #[cfg(test)]
-    const STEP_NAMES: [&str; 19] = [
-        "planes",
-        "volcano",
-        "city_beams",
-        "tunnel",
-        "halls",
-        "polar",
-        "vents",
-        "ice",
-        "divers",
-        "shoals",
-        "great_swimmers",
-        "gliders",
-        "wildlife",
-        "squid",
-        "hole_creatures",
-        "submarines",
-        "museum_lights",
-        "shafts",
-        "particles",
+        (placer!(polar), None),
+        (placer!(vents), basalt),
+        (placer!(ice), None),
+        (placer!(divers), copper),
+        (placer!(shoals), None),
+        (placer!(great_swimmers), None),
+        (placer!(gliders), None),
+        (placer!(wildlife), None),
+        (placer!(squid), skin),
+        (placer!(hole_creatures), skin),
+        (placer!(submarines), None),
+        (placer!(museum_lights), None),
+        (placer!(shafts), None),
+        (placer!(particles), None),
     ];
     let seed = world.seabed.seed;
     let (at, out) = (world.pose.pos, world.pose.basis[2]);
@@ -2881,11 +2844,6 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
             let turned = out[0] * looked[0] + out[1] * looked[1] + out[2] * looked[2];
             moved > CACHE_CELL || turned < CACHE_TURN.cos()
         });
-    #[cfg(test)]
-    let show_steps = {
-        static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *SET.get_or_init(|| std::env::var_os("DIVE3D_BUILD_STEPS").is_some())
-    };
     if stale {
         cache.frame.clear();
         // The cache stands until the window has moved a cell or turned
@@ -2897,20 +2855,7 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
         let slack = CACHE_TURN;
         let wide = World { slack, ..*world };
         let world = &wide;
-        #[cfg(test)]
-        for (i, (step, skin)) in static_steps.into_iter().enumerate() {
-            cache.frame.style(skin);
-            let started = std::time::Instant::now();
-            step(world, &mut cache.frame);
-            if show_steps {
-                eprintln!(
-                    "dive3d build step: static {} {:.3}",
-                    STATIC_NAMES[i],
-                    started.elapsed().as_secs_f64() * 1e3
-                );
-            }
-        }
-        #[cfg(not(test))]
+        let _span = tracing::trace_span!("static scenery").entered();
         for (step, skin) in static_steps {
             cache.frame.style(skin);
             step(world, &mut cache.frame);
@@ -2945,20 +2890,6 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
     frame.shadows.extend_from_slice(&cache.frame.shadows);
     frame.pools.extend_from_slice(&cache.frame.pools);
     frame.lights.extend_from_slice(&cache.frame.lights);
-    #[cfg(test)]
-    for (i, (step, skin)) in steps.into_iter().enumerate() {
-        frame.style(skin);
-        let started = std::time::Instant::now();
-        step(world, frame);
-        if show_steps {
-            eprintln!(
-                "dive3d build step: {} {:.3}",
-                STEP_NAMES[i],
-                started.elapsed().as_secs_f64() * 1e3
-            );
-        }
-    }
-    #[cfg(not(test))]
     for (step, skin) in steps {
         frame.style(skin);
         step(world, frame);

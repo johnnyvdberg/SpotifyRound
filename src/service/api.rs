@@ -257,6 +257,7 @@ impl Api {
         Ok(named.name)
     }
 
+    #[tracing::instrument(level = "trace", name = "spotify", skip(self, body))]
     async fn send(
         &self,
         method: Method,

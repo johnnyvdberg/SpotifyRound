@@ -844,23 +844,27 @@ impl Solar {
     }
 
     fn render(&mut self, gpu: &Graphics, seconds: f64, frame: usize) -> Result<()> {
-        if self.fixed {
-            self.stream(seconds);
-            self.draw(gpu, seconds, frame);
-            self.update_hud(seconds);
-            self.update_labels(seconds);
-            return Ok(());
-        }
-        let mut t = self.catch_up(seconds);
-        if !self.pending.is_empty() {
-            for order in std::mem::take(&mut self.pending) {
-                self.obey(order, seconds);
+        use crate::profiling::Phase;
+        use tracing::trace_span;
+        let mut phase = Phase::new(trace_span!("solar catch up"));
+        let t = if self.fixed {
+            seconds
+        } else {
+            let mut t = self.catch_up(seconds);
+            if !self.pending.is_empty() {
+                for order in std::mem::take(&mut self.pending) {
+                    self.obey(order, seconds);
+                }
+                t = self.catch_up(seconds);
+                self.hud_at = f64::NEG_INFINITY;
             }
-            t = self.catch_up(seconds);
-            self.hud_at = f64::NEG_INFINITY;
-        }
+            t
+        };
+        phase.next(trace_span!("solar stream"));
         self.stream(t);
+        phase.next(trace_span!("solar draw"));
         self.draw(gpu, t, frame);
+        phase.next(trace_span!("solar hud"));
         self.update_hud(t);
         self.update_labels(t);
         Ok(())

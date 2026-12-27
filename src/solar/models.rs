@@ -588,6 +588,7 @@ fn prune() {
 
 /// Every mesh, loaded or built, into one library.
 pub fn library() -> Library {
+    let _span = tracing::info_span!("solar model library").entered();
     prune();
     let mut lib = Library {
         vertices: Vec::new(),

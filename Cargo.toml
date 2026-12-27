@@ -20,9 +20,12 @@ kms = ["slint/backend-linuxkms"]
 # driver gives the Pi's V3D early-Z. The device's backend picks between them at
 # start-up (`gpu::install`); femtovg is vendored with its shader specialised per
 # pipeline for the V3D (`vendor/femtovg`).
-default = ["skia", "femtovg"]
+default = ["skia", "femtovg", "profiling"]
 skia = ["slint/renderer-skia"]
 femtovg = ["slint/renderer-femtovg-wgpu"]
+# Profiling during a benchmark run (`src/profiling.rs`): Tracy zones and a
+# sampling CPU profiler, off until a benchmark starts.
+profiling = ["dep:tracing-tracy", "dep:pprof"]
 
 [dependencies]
 animato = "1.7.3"
@@ -72,6 +75,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = "2.5.8"
 rumqttc = { version = "0.25.1", default-features = false }
+tracing-tracy = { version = "0.12", default-features = false, features = ["enable", "manual-lifetime", "ondemand", "broadcast", "sampling", "system-tracing", "context-switch-tracing", "code-transfer", "callstack-inlines"], optional = true }
 
 [build-dependencies]
 slint-build = "1.18"
@@ -113,6 +117,10 @@ slint = { version = "1.18", default-features = false, features = [
 texture2ddecoder = "0.1.2"
 
 # The V3D's performance counters, by ioctl on the render node (`v3d_perf`).
+# The CPU sampler of `profiling` (Linux and macOS).
+[target.'cfg(unix)'.dependencies]
+pprof = { version = "0.15", optional = true, default-features = false, features = ["cpp", "flamegraph"] }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2.191"
 

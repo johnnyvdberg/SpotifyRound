@@ -77,6 +77,43 @@ For figures you can trust: run on the release build, with the Pi cool and on its
 (check `throttled` is `0x0` throughout, and that `temperature_c` does not climb past about 80 °C), and
 compare runs of the same `format`.
 
+### Profiling the benchmark: Tracy and a CPU flame graph
+
+While the benchmark runs, and only then, the app profiles itself (`src/profiling.rs`, the
+`profiling` feature, on by default):
+
+- **CPU flame graph.** A sampling profiler (pprof, about 1 kHz, every thread) writes
+  `bench-<time>-cpu.svg` beside the report, a flame graph to open in a browser, and
+  `bench-<time>-cpu.folded`, folded stacks for [speedscope](https://www.speedscope.app) or
+  inferno. The report's `profile` field names them. Build with `debug = "line-tables-only"` in
+  the profile for line numbers in inlined code.
+- **Tracy.** Every `tracing` span becomes a Tracy zone, and every benchmark frame a frame mark:
+  - the step;
+  - each frame's render and its wait for the GPU;
+  - each scene's build;
+  - the Nautilus' build, terrain, order, sort, stage, upload, encode and submit, and every world
+    placer by name;
+  - the solar tour's catch-up, streaming, drawing and HUD;
+  - the model libraries, artwork decoding, Spotify calls, and the UI thread's tick and ring.
+
+  Tracy's client starts with the first benchmark and sends nothing until a viewer connects. Either
+  run the [Tracy profiler](https://github.com/wolfpld/tracy/releases) on your computer and connect
+  to the Pi's address while the benchmark runs, or record it on the Pi and open the file later:
+
+  ```sh
+  tracy-capture -o bench.tracy -a 127.0.0.1   # on the Pi, then start the benchmark
+  ```
+
+  The Tracy viewer's version must match the client's protocol, Tracy 0.12 (`tracy-client` 0.19).
+  Tracy's own sampling and context switches need root or `kernel.perf_event_paranoid` lowered;
+  without them the zones still work.
+
+Outside a benchmark each span costs a check of one flag, and no profiler thread or socket exists.
+To add a span, write `tracing::trace_span!("name")` around a stretch of work, or use
+`profiling::Phase` for a run of stretches one after another. Don't put one around each object in a
+hot loop. `cargo build --no-default-features --features skia,femtovg` leaves profiling out
+entirely.
+
 ## Before committing a shader change
 
 **`deploy/v3d-shaderdb/check.sh`** compiles every pipeline of the globe, the dive and the Solar tour

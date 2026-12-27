@@ -2528,6 +2528,7 @@ impl Shared {
     }
 
     fn tick(self: &Arc<Self>) {
+        let _span = tracing::trace_span!("ui tick").entered();
         if self.asleep.load(Ordering::Relaxed) {
             // Nothing on screen to move, and nothing for the visualizer to draw.
             self.visualizer_active.store(false, Ordering::Relaxed);
@@ -2629,6 +2630,7 @@ impl Shared {
     /// with the first track and out when playback stops, the glow up once
     /// connected.
     fn paint_ring(&self, ui: &AppWindow, progress: f32, dt: f32) {
+        let _span = tracing::trace_span!("paint ring").entered();
         let accent = self.lock_motion().accent();
         let connected = ui.global::<crate::ui::App>().get_auth() == AUTH_READY;
 

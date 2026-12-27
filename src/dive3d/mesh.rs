@@ -6188,6 +6188,7 @@ struct Built {
 
 impl Built {
     fn of(model: Model) -> Self {
+        let _span = tracing::trace_span!("model", ?model).entered();
         // The museum's models are left empty: the renderer builds them as
         // the museum comes near ([`streamed`]).
         if model.is_streamed() {
@@ -6460,6 +6461,7 @@ impl Library {
     }
 
     pub fn build() -> Self {
+        let _span = tracing::info_span!("dive3d model library").entered();
         let threads = std::thread::available_parallelism()
             .map_or(1, usize::from)
             .saturating_sub(1)

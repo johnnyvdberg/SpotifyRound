@@ -17,6 +17,7 @@ mod microscope;
 mod motion;
 mod noise3d;
 mod observatory;
+mod profiling;
 mod ring;
 mod service;
 #[cfg(test)]
@@ -61,9 +62,16 @@ fn init_tracing(cli: &Cli) {
         filter.push_str(",spotify_round::ui=info,spotify_round::visuals=debug");
     }
     let filter = EnvFilter::try_new(filter).unwrap_or_else(|_| EnvFilter::new("warn"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
+    use tracing_subscriber::prelude::*;
+    // The log, filtered; and Tracy's layer, which passes nothing until a
+    // benchmark is profiled (`profiling`).
+    let _ = tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_target(false)
+                .with_filter(filter),
+        )
+        .with(profiling::layer())
         .try_init();
 }
 
