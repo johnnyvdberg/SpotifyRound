@@ -2762,3 +2762,51 @@ moves the rebuild (about 1.5-2 times these figures) off the frame. To be
 confirmed there with `deploy/bench-pi.sh run`; the salon's steps are in the
 benchmark.
 
+
+## 74. The seabed's height baked, and the sea blend left as it is
+
+`Seabed::ground` costs about 270 ns: the heightmap, each sea's depth,
+relief and floor, the far mountains, the cave's massif and the trench. A
+static build calls it 2,000-19,000 times, so it was 35-70% of every build
+(5.0 of 7.4 ms in the salon over the coral). The sea blend (`biome`) was
+another ~10%, at 50-60 ns: 25 for the voyage's coordinate, 17 for the blend.
+
+The height is now baked (`world/baked.rs`):
+- **Chunks:** 32 × 32 cells of 0.06, the finest terrain level's spacing, so
+  the samples are the drawn seabed's own vertices and a lookup blends the
+  four around a point. Each is baked the first time it is read and dropped
+  once the boat is far past, keeping at most 640 (about 3 MB).
+- **Locking:** each thread keeps the four chunks it read last, so most
+  lookups take no lock.
+- **Who bakes:** with the static scenery placed on its own thread, the frame
+  thread leaves the baking to it. Where nothing is baked yet, it works the
+  height out exactly. When the frame thread baked too, the worst frames rose
+  to 3.6-5.1 ms and the first frame of a visit cost 23-33 ms.
+- **Unchanged:** the terrain keeps the exact height at its vertices. Its
+  coarse levels reach thirty units, far past what is baked.
+
+Measured in this container:
+
+| | exact | baked |
+|---|---|---|
+| warm static build, coral, outside / salon | 2.6-3.0 / 7.4 ms | 0.9 / 2.9 ms |
+| warm static build, leg 7, outside / salon | 1.1 / 3.2 ms | 0.6 / 1.8 ms |
+| frame thread, median | 0.50-0.54 ms | 0.42-0.44 ms |
+| frame thread, p99.9 | 1.35-1.85 ms | 1.18-1.44 ms |
+| frames over 1.5 ms in five minutes | 3-108 | 0-10 |
+
+The frame-thread rows are the helm plus the build, over five minutes
+around a crossing on legs 1, 3 and 5. A chunk costs about 0.3 ms to bake.
+The baked height is exact at the samples. Between them its mean error is
+1 mm, but on a cliff it is as faceted as the drawn mesh: 0.12 units on the
+blue hole's walls.
+
+The sea blend was baked too, nearest-sample in the same chunks, and taken
+out again:
+- **Lookups:** 69 ns, against 57 ns worked out exactly (a few sines and a
+  table).
+- **Builds:** warm builds were slower (3.6 against 3.3 ms), and a sea lookup
+  far out baked a whole chunk's height for nothing, doubling cold builds.
+
+Each placer's density is a by-sea table fed by that blend, so a baked density
+map would only pay if the blend itself cost more than a lookup.

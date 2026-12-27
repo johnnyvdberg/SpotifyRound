@@ -596,7 +596,7 @@ fn build(w: &World, s: f32, i: i32, j: i32) -> (Vec<Point>, [f32; 3], f32) {
         for a in 0..border {
             let x = (x0 + a as i32 - 1) as f32 * s;
             let z = (z0 + b as i32 - 1) as f32 * s;
-            heights[b * border + a] = w.seabed.ground(x, z);
+            heights[b * border + a] = w.seabed.ground_exact(x, z);
         }
     }
     let h = |a: usize, b: usize| heights[(b + 1) * border + a + 1];
@@ -679,7 +679,7 @@ fn build(w: &World, s: f32, i: i32, j: i32) -> (Vec<Point>, [f32; 3], f32) {
                         let t = step as f32 / RATIO as f32;
                         let x = here[0] + (there[0] - here[0]) * t;
                         let z = here[2] + (there[2] - here[2]) * t;
-                        low = low.min(w.seabed.ground(x, z));
+                        low = low.min(w.seabed.ground_exact(x, z));
                     }
                 }
             }

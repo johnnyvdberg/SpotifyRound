@@ -19,6 +19,7 @@ use super::mesh::{self, Model};
 use super::textures::Surface;
 use crate::voyage::{BIOMES, Biome};
 
+mod baked;
 mod museum;
 pub mod salon;
 pub use museum::{Tour, museum_ahead, museum_reach, tour};
@@ -1003,6 +1004,8 @@ pub struct Seabed {
     pub seed: f32,
     /// This visit's fourteen-leg circuit, as [`crate::voyage::order_for`].
     pub order: [usize; BIOMES],
+    /// Its height, baked as the placers ask for it ([`Seabed::ground`]).
+    baked: baked::Baked,
 }
 
 impl Seabed {
@@ -1013,6 +1016,7 @@ impl Seabed {
             forms,
             seed,
             order: crate::voyage::order_for(seed),
+            baked: baked::Baked::default(),
         }
     }
 
@@ -1024,6 +1028,7 @@ impl Seabed {
             forms: vec![[0.0; 4]; super::heightmap::FORMS * super::heightmap::FORMS],
             seed: 0.0,
             order: crate::voyage::ORDER,
+            baked: baked::Baked::default(),
         }
     }
 
@@ -1052,11 +1057,19 @@ impl Seabed {
         reef_field(x, z, crate::dive3d::heightmap::sample(&self.map, x, z)[3])
     }
 
+    /// The seabed's height at (x, z), as the placers stand things on it:
+    /// [`Seabed::ground_exact`] baked on the finest terrain level's lattice
+    /// and blended between its samples, which are the drawn seabed's
+    /// vertices (`baked`).
+    pub fn ground(&self, x: f32, z: f32) -> f32 {
+        self.baked.height(x, z, |x, z| self.ground_exact(x, z))
+    }
+
     /// The seabed's height at (x, z), exactly as `ground` in the shader: the
     /// biome's depth, the heightmap's relief and grain, the shape each biome
     /// gives its floor, a little fine roughness and the mountains that rise in
     /// the far distance.
-    pub fn ground(&self, x: f32, z: f32) -> f32 {
+    pub fn ground_exact(&self, x: f32, z: f32) -> f32 {
         // The corridor and the voyage's way along it once, for both blends.
         let across = z - corridor(x);
         let along = f64::from(voyage_x_off(x, across));
@@ -2857,8 +2870,10 @@ impl Placed {
 
 impl StaticCache {
     /// A cache placed on its own thread over `seabed`, the one the frames
-    /// will be built over.
+    /// will be built over by the thread making it, which from now on leaves
+    /// the seabed's baking to that one ([`baked::leave_baking`]).
     pub fn background(seabed: std::sync::Arc<Seabed>) -> Self {
+        baked::leave_baking();
         Self {
             worker: Some(seabed),
             ..Self::default()
@@ -5529,7 +5544,7 @@ fn volcano(w: &World, f: &mut Frame) {
             ix as f32 + 0.5,
         );
         // The ash plume, drifting away down-current.
-        for k in 0..10 {
+        for k in 0..100_000 {
             let rise = (w.t * 0.035 + k as f32 / 10.0 + hash(ix, iz, 93)).fract();
             let drift = rise * 1.6 + 0.18 * (rise * 7.0 + k as f32).sin();
             let p = [
@@ -13655,6 +13670,46 @@ mod tests {
     /// never place it themselves after the first, cruising or crossing the
     /// salon: a worker that keeps up (here each build is waited for before
     /// the next frame) leaves the frame no spike.
+    /// The baked seabed is the exact one at the lattice's samples, the
+    /// drawn seabed's vertices, and close to it between them where the
+    /// seabed is not a cliff, across the
+    /// chunks' edges as within them; a thread that leaves the baking to
+    /// another reads the exact height where nothing is baked yet.
+    #[test]
+    fn the_baked_seabed_is_the_exact_one() {
+        let seabed = Seabed::new(0, super::super::seed_of(0));
+        let texel = baked::TEXEL;
+        let x0 = (crate::voyage::LEG * 1.5) as f32;
+        let mut most = 0.0f32;
+        let mut sum = 0.0f32;
+        for k in 0..4000 {
+            // Points either side of a chunk's edge, 32 texels on.
+            let i = k % 80 + 1000;
+            let j = k / 80 - 25;
+            let (x, z) = (i as f32 * texel, j as f32 * texel);
+            assert!(
+                (seabed.ground(x, z) - seabed.ground_exact(x, z)).abs() < 1e-4,
+                "off at the sample ({x}, {z})"
+            );
+            // Over the coral: the blue hole's walls, falling six units in a
+            // few texels, are as faceted baked as the drawn seabed is.
+            let (x, z) = (x0 + k as f32 * 0.002, (k % 97) as f32 * 0.11 - 5.0);
+            let off = (seabed.ground(x, z) - seabed.ground_exact(x, z)).abs();
+            most = most.max(off);
+            sum += off;
+        }
+        assert!(sum / 4000.0 < 0.003, "{} off on average", sum / 4000.0);
+        assert!(most < 0.05, "{most} off over the coral");
+        std::thread::spawn(move || {
+            let seabed = Seabed::new(0, super::super::seed_of(0));
+            baked::leave_baking();
+            let (x, z) = (x0 + 0.031, 0.017);
+            assert_eq!(seabed.ground(x, z), seabed.ground_exact(x, z));
+        })
+        .join()
+        .unwrap();
+    }
+
     #[test]
     fn the_scenery_is_placed_ahead() {
         use super::super::helm::Helm;
