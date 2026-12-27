@@ -263,6 +263,24 @@ impl Api {
         path: &str,
         body: Option<serde_json::Value>,
     ) -> Result<Response, ApiError> {
+        // A token Spotify refuses (401) before it was due to expire is
+        // dropped and the request made once more with a refreshed one; only
+        // a second refusal means the login itself is gone.
+        match self.send_once(method.clone(), path, body.clone()).await {
+            Err(ApiError::Spotify { status: 401, .. }) => {
+                self.auth.forget_access();
+                self.send_once(method, path, body).await
+            }
+            other => other,
+        }
+    }
+
+    async fn send_once(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<Response, ApiError> {
         let token = self.auth.access_token().await.map_err(ApiError::Other)?;
         let url = self
             .base
@@ -365,14 +383,14 @@ pub struct Artist {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Album {
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub images: Vec<Image>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Show {
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub images: Vec<Image>,
 }
 
@@ -549,9 +567,9 @@ pub struct PlaylistPage {
 pub struct Playlist {
     pub name: String,
     pub uri: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub images: Vec<Image>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub tracks: PlaylistTracks,
     #[serde(default)]
     pub owner: Option<Owner>,
@@ -596,6 +614,17 @@ pub struct QueueResponse {
 }
 
 /// Pick the smallest image that is still at least `min_width` wide.
+/// A field Spotify sometimes sends as `null` (a playlist with no cover has
+/// `"images": null`): read as its default, where `#[serde(default)]` alone
+/// covers only a missing key.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 pub fn pick_image(images: &[Image], min_width: u32) -> Option<&str> {
     if images.is_empty() {
         return None;
@@ -672,6 +701,20 @@ mod tests {
         assert_eq!(playlists.len(), 1);
         assert_eq!(playlists[0].subtitle(), "42 tracks · Sam");
         assert_eq!(playlists[0].cover_url(64), Some("focus.jpg"));
+    }
+
+    /// A new, empty playlist has no cover: `"images": null`, which must not
+    /// sink the whole page.
+    #[test]
+    fn decodes_a_playlist_without_a_cover() {
+        let page: PlaylistPage = serde_json::from_str(
+            r#"{"items":[{"name":"New","uri":"spotify:playlist:new",
+                "images":null,"tracks":null,"owner":{"display_name":"Sam"}}]}"#,
+        )
+        .unwrap();
+        let playlists: Vec<Playlist> = page.items.into_iter().flatten().collect();
+        assert_eq!(playlists.len(), 1);
+        assert_eq!(playlists[0].cover_url(64), None);
     }
 
     /// Cast devices are reported without an id (and sometimes without a type),

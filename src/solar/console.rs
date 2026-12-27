@@ -300,10 +300,6 @@ pub fn incident_rows() -> Vec<Row> {
     .collect()
 }
 
-/// The incidents of a visit by themselves: when each begins, seconds into the
-/// visit, and which. One or two, sometimes none, spread through the time in
-/// the system (`inside`, the start of the flight out); never in its first
-/// half minute, and never two at once.
 /// What a starbase's crews put right of incident `k` (`INCIDENTS`) while the
 /// ship is docked: a line for the service panel, its name and what was
 /// done; none for what needs no repair.
@@ -322,6 +318,10 @@ pub fn repair(k: usize) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// The incidents of a visit by themselves: when each begins, seconds into the
+/// visit, and which. One or two, sometimes none, spread through the time in
+/// the system (`inside`, the start of the flight out); never in its first
+/// half minute, and never two at once.
 pub fn schedule(seed: u64, inside: f64) -> Vec<(f64, usize)> {
     let mut rng = Rng::new(seed ^ 0x1c1d_e7a5);
     let count = match rng.unit() {

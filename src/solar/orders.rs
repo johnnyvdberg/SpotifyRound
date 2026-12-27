@@ -3,6 +3,18 @@
 
 use super::*;
 
+/// An incident of the visit's own (`console::schedule`): due `at` seconds
+/// into the visit, which, and when (in the scene's seconds) its notice
+/// began; `NEG_INFINITY` if it was passed by without showing (an order
+/// moved the tour on past it). Each begins once, so a tour held back or
+/// moved on does not show it again, nor change course twice.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Scheduled {
+    pub at: f64,
+    pub k: usize,
+    pub began: Option<f64>,
+}
+
 /// The ship's terminal and its incidents (`console`).
 impl Solar {
     /// A jump's passage for trip `trip` toward a star its drive is `drive`
@@ -47,6 +59,7 @@ impl Solar {
                     .start_of(|p| matches!(p, Phase::Transfer { to, .. } if to == stop))
                 {
                     self.visit_start = seconds - start;
+                    self.pass_incidents(start);
                 }
             }
             console::Order::Base => {
@@ -100,6 +113,7 @@ impl Solar {
                 self.tour = tour;
                 self.visit = target - 1;
                 self.visit_start = seconds - at;
+                self.pass_incidents(at);
             }
             console::Order::Encounter(pick) => {
                 let mut rng = system::Rng::new(rand::random::<u64>());
@@ -120,12 +134,14 @@ impl Solar {
                 };
                 self.tour = tour;
                 self.visit_start = seconds - (at - 2.0);
+                self.pass_incidents(at - 2.0);
             }
             console::Order::Incident(pick) => {
                 let k = pick.unwrap_or_else(|| {
                     (rand::random::<u64>() % console::INCIDENTS.len() as u64) as usize
                 });
                 self.raised = Some((seconds, k));
+                self.raised_log.push((seconds, k));
                 if let Some(event) = console::INCIDENTS[k].divert {
                     self.divert(event, t);
                 }
@@ -154,21 +170,42 @@ impl Solar {
         tracing::info!(?event, "course altered by an incident");
     }
 
+    /// The tour moved to `t` into the visit by an order: the visit's own
+    /// incidents due by then and not yet begun are passed by, not all shown
+    /// at once.
+    fn pass_incidents(&mut self, t: f64) {
+        for s in &mut self.incidents.1 {
+            if s.began.is_none() && s.at <= t {
+                s.began = Some(f64::NEG_INFINITY);
+            }
+        }
+    }
+
     /// The incident showing at `t` into the visit, if any, on the HUD with
-    /// its alarm; a scheduled one that changes course does so as it begins.
+    /// its alarm. One of the visit's own begins once it is due and nothing
+    /// else is showing (after a raised one's notice, if that is up), and
+    /// changes course then if it does. None in a benchmark (`fixed`), whose
+    /// frames must not hang on the live visit.
     pub(super) fn update_incidents(&mut self, t: f64) {
+        if self.fixed {
+            return;
+        }
         let seconds = t + self.visit_start;
-        if self.incidents.0 != self.visit || self.incidents.1 != self.tour.system.seed {
+        // Drawn per system (an order to another star keeps this system's).
+        if self.incidents.0 != self.tour.system.seed {
             let inside = self
                 .tour
                 .start_of(|p| p == Phase::Spool)
                 .unwrap_or(self.tour.total);
             let seed = self.tour.system.seed ^ self.visit.wrapping_mul(0x9e37_79b9);
             self.incidents = (
-                self.visit,
                 self.tour.system.seed,
-                console::schedule(seed, inside),
+                console::schedule(seed, inside)
+                    .into_iter()
+                    .map(|(at, k)| Scheduled { at, k, began: None })
+                    .collect(),
             );
+            self.raised_log.clear();
         }
         let raised = self
             .raised
@@ -177,22 +214,30 @@ impl Solar {
         if raised.is_none() {
             self.raised = None;
         }
-        let scheduled = self
-            .incidents
-            .2
-            .iter()
-            .find(|&&(at, _)| (0.0..console::SHOWN).contains(&(t - at)))
-            .map(|&(at, k)| (t - at, k));
+        let showing = |s: &Scheduled| {
+            s.began
+                .filter(|&b| (0.0..console::SHOWN).contains(&(seconds - b)))
+                .map(|b| (seconds - b, s.k))
+        };
+        let mut scheduled = self.incidents.1.iter().find_map(showing);
+        if raised.is_none()
+            && scheduled.is_none()
+            && let Some(s) = self
+                .incidents
+                .1
+                .iter_mut()
+                .find(|s| s.began.is_none() && s.at <= t)
+        {
+            s.began = Some(seconds);
+            let k = s.k;
+            scheduled = Some((0.0, k));
+            if let Some(event) = console::INCIDENTS[k].divert {
+                self.divert(event, t);
+            }
+        }
         let Some((into, k)) = raised.or(scheduled) else {
             return;
         };
-        if raised.is_none()
-            && self.diverted != Some((self.visit, k))
-            && let Some(event) = console::INCIDENTS[k].divert
-        {
-            self.diverted = Some((self.visit, k));
-            self.divert(event, t);
-        }
         let notice = console::Notice::of(&console::INCIDENTS[k], into / console::SHOWN);
         self.hud.alert = self.hud.alert.max(notice.alarm());
         self.hud.notice = Some(notice);
@@ -217,19 +262,21 @@ impl Solar {
             return;
         };
         let seconds = t + self.visit_start;
-        let mut earlier: Vec<usize> = self
+        // Begun before the service did, in the visit's time.
+        let before = |began: f64| began.is_finite() && began - self.visit_start < start;
+        let mut earlier: Vec<(f64, usize)> = self
             .incidents
-            .2
+            .1
             .iter()
-            .filter(|&&(at, _)| at < start)
-            .map(|&(_, k)| k)
+            .filter_map(|s| s.began.filter(|&b| before(b)).map(|b| (b, s.k)))
             .collect();
-        if let Some((at, k)) = self.raised
-            && at - self.visit_start < start
-            && seconds >= at
-        {
-            earlier.push(k);
-        }
+        earlier.extend(
+            self.raised_log
+                .iter()
+                .filter(|&&(at, _)| before(at) && seconds >= at),
+        );
+        earlier.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let earlier = earlier.into_iter().map(|(_, k)| k);
         let fixes: Vec<(String, String)> = earlier
             .into_iter()
             .filter_map(console::repair)

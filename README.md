@@ -164,7 +164,7 @@ Spotify redirects to the registered `http://127.0.0.1:8888/callback`, which on a
 phone itself and cannot work — Spotify refuses any other `http://` redirect. The QR code therefore
 points at a login page the display serves on the local network instead:
 
-1. Open the page (`http://<display-address>:8888/`, also printed in the log), tap **Open Spotify**
+1. Open the page (`http://<display-address>:8888/?key=…`, also printed in the log), tap **Open Spotify**
    and approve access.
 2. The phone ends up on a `127.0.0.1` page that does not load. That is expected: copy the whole
    address from the address bar.
@@ -172,7 +172,10 @@ points at a login page the display serves on the local network instead:
    exchanges the code and starts.
 
 The listener exists only while a login is running, accepts nothing but the page, the redirect and
-the paste, and the code is useless without the PKCE verifier that never leaves the display.
+the paste, and the code is useless without the PKCE verifier that never leaves the display. The page
+and the paste need the one-off key in the QR code's address, so another machine on the network can
+neither read the login's state nor hand the display a code of its own; the redirect itself is
+taken only from this machine (or through an SSH tunnel to it).
 
 ### On the display (has a browser)
 

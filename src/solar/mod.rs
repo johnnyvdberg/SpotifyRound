@@ -383,13 +383,14 @@ pub(crate) struct Solar {
     /// star with a starbase, for the visit they were listed from.
     console: console::Console,
     stars: (u64, Vec<(u64, console::Row)>, Option<BaseAhead>),
-    /// The incidents this visit has by themselves (`console::schedule`),
-    /// for the visit and tour seed they were drawn for; one raised from the
-    /// terminal, when (in the scene's seconds) and which; and the visit
-    /// whose scheduled change of course has been made.
-    incidents: (u64, u64, Vec<(f64, usize)>),
+    /// The incidents this system's visit has by themselves
+    /// (`console::schedule`), for the system seed they were drawn for, each
+    /// begun once; the one raised from the terminal whose notice is up,
+    /// when (in the scene's seconds) and which; and every one raised this
+    /// visit, for the starbase's repairs.
+    incidents: (u64, Vec<orders::Scheduled>),
     raised: Option<(f64, usize)>,
-    diverted: Option<(u64, usize)>,
+    raised_log: Vec<(f64, usize)>,
     hud: Hud,
     hud_at: f64,
     /// The labels on the worlds in view, worked out every frame.
@@ -492,7 +493,10 @@ impl Solar {
         if seconds < self.visit_start {
             self.visit_start = seconds;
         }
-        while seconds - self.visit_start >= self.tour.total {
+        // A tour with no length (none is planned so, but if one were) would
+        // never be passed: the visit starts over rather than loop for good.
+        let passable = |tour: &Tour| tour.total > 0.0 && tour.total.is_finite();
+        while passable(&self.tour) && seconds - self.visit_start >= self.tour.total {
             self.visit_start += self.tour.total;
             self.visit += 1;
             let arrival = self.tour.passage.arrival_look();
@@ -507,6 +511,10 @@ impl Solar {
                 relay = self.tour.transit,
                 "arrived in a new system"
             );
+        }
+        if !passable(&self.tour) {
+            tracing::warn!(total = self.tour.total, "a tour of no length");
+            self.visit_start = seconds;
         }
         seconds - self.visit_start
     }
@@ -617,7 +625,10 @@ impl Solar {
     /// The drive this visit's jump uses: its number and name.
     fn drive(&self) -> (u32, &'static str) {
         match self.drive_override {
-            Some(k) => (k, tour::DRIVES[(k as usize - 1) % tour::DRIVES.len()]),
+            Some(k) => (
+                k,
+                tour::DRIVES[(k as usize).saturating_sub(1) % tour::DRIVES.len()],
+            ),
             None => self.tour.drive(),
         }
     }

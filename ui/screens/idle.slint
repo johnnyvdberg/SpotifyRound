@@ -19,6 +19,10 @@ component IdleGestures inherits TouchArea {
     private property <length> start-x: 0;
     private property <length> start-y: 0;
     private property <bool> tracking: false;
+    // Whether the finger has stayed within the slop since it went down: once
+    // it leaves, the press is a swipe or nothing, never a hold, even if it
+    // comes back.
+    private property <bool> still: false;
     // Movement below this is a tap; a finger always wobbles.
     private property <length> slop: 14px;
     // How far a finger must travel sideways to count as a swipe.
@@ -28,15 +32,23 @@ component IdleGestures inherits TouchArea {
     // letting go does nothing more.
     Timer {
         interval: 600ms;
-        running: root.tracking && root.can-hold;
+        running: root.tracking && root.still && root.can-hold;
         triggered => {
-            if (Math.abs(root.mouse-x - root.start-x) <= root.slop
-                && Math.abs(root.mouse-y - root.start-y) <= root.slop) {
-                root.tracking = false;
-                root.held();
-            }
+            root.tracking = false;
+            root.still = false;
+            root.held();
         }
     }
+
+    function check-still() {
+        if (root.still
+            && (Math.abs(root.mouse-x - root.start-x) > root.slop
+                || Math.abs(root.mouse-y - root.start-y) > root.slop)) {
+            root.still = false;
+        }
+    }
+    changed mouse-x => { root.check-still(); }
+    changed mouse-y => { root.check-still(); }
 
     pointer-event(event) => {
         if (event.kind == PointerEventKind.down) {
@@ -44,6 +56,7 @@ component IdleGestures inherits TouchArea {
             root.start-x = self.mouse-x;
             root.start-y = self.mouse-y;
             root.tracking = true;
+            root.still = true;
         } else if (event.kind == PointerEventKind.up) {
             if (!root.tracking) { return; }
             root.tracking = false;

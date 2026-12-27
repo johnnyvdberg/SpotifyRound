@@ -330,13 +330,18 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
             continue;
         }
         let q = rotate(p - a.xy, a.z) / a.w;
-        if (dot(q, q) > 4.5) {
-            continue;
-        }
         let b = u.cells[2 * i + 1];
-        let o = organism(q, b.x, t + b.z * 10.0, b.w);
         // Out of the focal plane an outline spreads and its structure fades.
         let w = 1.2 * px + 0.016 * abs(b.y - u.look.y) + u.stage.z;
+        // Skipped past its farthest reach (a filament's or a stalk's end, 2
+        // of its sizes out) and its blurred halo's (about 5 `w` past the
+        // outline), so a defocused one fades out rather than ending on a
+        // circle.
+        let reach = 2.2 + 5.0 * max(w, 0.0025) / a.w;
+        if (dot(q, q) > reach * reach) {
+            continue;
+        }
+        let o = organism(q, b.x, t + b.z * 10.0, b.w);
         let d = o.d * a.w;
         let inside = 1.0 - smoothstep(-w, w, d);
         let rim = exp(-pow(d / max(w, 0.0025), 2.0));

@@ -2962,7 +2962,9 @@ fn fs_overlay_hit(in: Full) -> @location(0) vec4<f32> {
     let a = g - pitch * floor(g / pitch) - pitch * 0.5;
     let b = (g - pitch * 0.5) - pitch * floor((g - pitch * 0.5) / pitch) - pitch * 0.5;
     let local = select(b, a, dot(a, a) < dot(b, b));
-    let hex_d = max(abs(local.x) * 0.866 + abs(local.y) * 0.5, abs(local.y));
+    // Neighbours lie along x and at ±60°, so the cell's edges face those
+    // ways, half a pitch out.
+    let hex_d = max(abs(local.x), abs(local.x) * 0.5 + abs(local.y) * 0.866);
     let edge = smoothstep01(0.4, 0.48, hex_d);
     var colour = vec3<f32>(0.35, 0.75, 1.0) * ring * (0.1 + 0.9 * edge) * hit * 0.55;
     colour += vec3<f32>(0.6, 0.85, 1.0) * exp(-dist * 14.0) * hit * 0.2;

@@ -68,10 +68,6 @@ struct Row {
     in_view: bool,
 }
 
-fn leg_start(n: f64) -> f64 {
-    crate::voyage::LEG / crate::voyage::SPEED * (n + 0.35)
-}
-
 fn median(values: &mut [f64]) -> f64 {
     values.sort_by(f64::total_cmp);
     let m = values.len() / 2;
@@ -115,7 +111,6 @@ fn features() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(6);
-    let span = crate::voyage::LEG / crate::voyage::SPEED;
 
     let mut rows: Vec<Row> = Vec::new();
     let mut baselines: Vec<f64> = Vec::new();
@@ -123,7 +118,12 @@ fn features() {
         let mut scene = Nautilus::new(&gpu).expect("a 3D dive");
         for i in 0..4 {
             scene
-                .draw(&gpu, leg_start(0.0) + f64::from(i) * 0.1, visit, 0)
+                .draw(
+                    &gpu,
+                    crate::voyage::leg_seconds(0, 0.15) + f64::from(i) * 0.1,
+                    visit,
+                    0,
+                )
                 .expect("a warm frame");
             gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
         }
@@ -135,7 +135,9 @@ fn features() {
                 continue;
             }
             for &place in &places {
-                let seconds = leg_start(n as f64) + place.clamp(0.0, 0.99) * span;
+                // `place` of the way through sea n's own leg, as the voyage
+                // and its labels have it.
+                let seconds = crate::voyage::leg_seconds(n, place.clamp(0.0, 0.99));
                 scene.skip = 0;
                 scene.skip_effects = 0;
                 scene.skip_elements = 0;

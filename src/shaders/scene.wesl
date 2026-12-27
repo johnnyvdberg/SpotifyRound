@@ -1384,44 +1384,6 @@ fn city_room(f: vec2<f32>, h: f32, t: f32) -> vec3<f32> {
     return colour;
 }
 
-// The tunnel's rock: basalt laid down flow on flow, wet where the
-// searchlight catches it, glowing red low down where the lava lights it and
-// veined with molten rock, and lit by what glows in its passages. How high
-// each point stands over the floor and the light the passages throw on it
-// are baked into the tunnel's vertices (`vs_model`), so none of it is
-// worked out per pixel.
-fn vault(in: Lit) -> vec3<f32> {
-    let p = in.world;
-    let above = in.local.x;
-    let t = g.camera.w;
-    var n = normalize(in.normal);
-    let to_camera = normalize(g.camera.xyz - p);
-    if (dot(n, to_camera) < 0.0) {
-        n = -n;
-    }
-    // The tunnel's layer keeps its tone in red; the rest is for `vault_hd`.
-    let texture = vec3<f32>(triplanar(p * in.surface.y, n, i32(in.surface.x + 0.5)).x);
-    let rock = vnoise(p.x * 5.0, p.z * 5.0, 12u) * 0.6 + vnoise(p.y * 7.0 + p.x, p.z * 13.0, 13u) * 0.4;
-    // Strata: paler and darker bands, one flow of lava on the last.
-    let band = 0.78 + 0.22 * sin(p.y * 21.0 + rock * 5.0);
-    let albedo = in.albedo * texture * band;
-    let glow = (1.0 - smooth01(0.0, 1.2, above)) * (0.85 + 0.15 * sin(t * 1.9 + p.x));
-    var colour = albedo * (0.55 + 0.7 * rock) * (light_at(p, n) + vec3<f32>(0.10, 0.06, 0.05));
-    colour += vec3<f32>(0.45, 0.10, 0.02) * glow * (0.5 + 0.5 * smooth01(0.55, 0.80, rock));
-    // Wet rock, glistening where the searchlight strikes it.
-    let h = normalize(to_camera - g.lamp.xyz);
-    colour += vec3<f32>(0.85, 0.82, 0.75) * pow(max(dot(n, h), 0.0), 20.0) * g.lamp.w * 0.3 * rock;
-    // Veins of molten rock run along the walls, so the arch reads in
-    // perspective all the way up the tunnel.
-    let course = vnoise(p.x * 1.1, p.y * 3.2 + p.z * 1.7, 17u);
-    let vein = 1.0 - smooth01(0.010, 0.035, abs(course - 0.5));
-    let pulse = 0.75 + 0.25 * sin(t * 1.3 + p.x * 2.0);
-    colour += vec3<f32>(0.75, 0.24, 0.04) * vein * pulse * (0.35 + 0.65 * glow);
-    // The passages' light, wavering a little.
-    colour += in.local_normal * (0.9 + 0.1 * sin(t * 2.3 + p.x * 3.0 + p.y * 2.0));
-    return colour;
-}
-
 // The jellies' tissues, for both profiles' glass pass. `in.floor_y` is how
 // hard the bell is contracted at this vertex (`vs_model`), late down the
 // arms and threads; `in.floor` is the animal's own tint, unlit, so its glow
@@ -1494,59 +1456,6 @@ fn jelly_glass(in: Lit, n: vec3<f32>, v: vec3<f32>, rim: f32) -> vec3<f32> {
 // cave's cliffs borrow.
 const VAULT_LAYER: i32 = 16;
 const VAULT_RELIEF: f32 = 2.0 * 10.0 * 0.22;
-
-// The full-HD tunnel: lava rock lit as rock, from its one texture tap. The
-// layer's slopes tilt the arch's smooth normal into ledges, joints and
-// vesicles, and the light that falls on them is what reads as relief: the
-// searchlight from its mount above the window, strongest on what faces it
-// and falling off with distance, and the lava's red from the floor, caught
-// by whatever faces down. Rock right at the glass lies in the boat's own
-// shadow, so a near wall is darker than the passage beyond it and never one
-// flat sheet of colour. Cracks in the hotter patches (`vs_model`) glow, and
-// the wet rock glints where the beam strikes it. The pools' light and the
-// passages' come summed per vertex; nothing here loops over lights or runs a
-// noise.
-fn vault_hd(in: Lit, rock: vec4<f32>, distance: f32) -> vec3<f32> {
-    let p = in.world;
-    let t = g.camera.w;
-    let above = in.local.x;
-    let heat = in.local.y;
-    let view = (g.camera.xyz - p) / distance;
-    var n = normalize(in.normal);
-    if (dot(n, view) < 0.0) {
-        n = -n;
-    }
-    // The tile runs across the section by x + z and up it by height: a slope
-    // in each is a rise along those directions, and only its part along the
-    // surface tilts the normal.
-    let slope = (rock.gb - 0.5) * VAULT_RELIEF;
-    let rise = vec3<f32>(slope.x, slope.y, slope.x);
-    let bumped = normalize(n - (rise - n * dot(n, rise)));
-    let tone = rock.r * TEXTURE_RANGE;
-    // The searchlight, a little spill outside its cone.
-    let to_lamp = g.lamp_origin.xyz - p;
-    let reach = length(to_lamp);
-    let l = to_lamp / reach;
-    let cone = 0.15 + 0.85 * smooth01(0.72, 0.95, -dot(l, g.lamp.xyz));
-    let lamp = g.lamp.w * cone * max(dot(bumped, l), 0.0) / (1.0 + reach * reach * 0.12);
-    // The lava's glow from the floor, breathing, on what faces down to it.
-    let low = 1.0 - smooth01(0.0, 1.3, above);
-    let bounce = low * (0.6 - 0.4 * bumped.y) * (0.85 + 0.15 * sin(t * 1.9 + p.x));
-    let near = 0.45 + 0.55 * smooth01(0.25, 1.6, distance);
-    var colour = in.albedo * tone * (
-        (vec3<f32>(0.30, 0.24, 0.22) + vec3<f32>(1.1, 0.33, 0.09) * bounce) * near
-            + vec3<f32>(1.0, 0.92, 0.78) * (lamp * (0.5 + 1.0 * near))
-    );
-    colour += in.local_normal * tone;
-    // Molten cracks, and the rock about them warmed a dull red.
-    let pulse = 0.7 + 0.3 * sin(t * 1.3 + p.x * 2.0 + p.y * 3.0);
-    colour += vec3<f32>(1.0, 0.32, 0.05) * (rock.a * heat * pulse * 1.6)
-        + vec3<f32>(0.30, 0.06, 0.01) * (heat * 0.25);
-    // Wet rock, glistening where the beam strikes it.
-    let shine = pow(max(dot(bumped, normalize(view + l)), 0.0), 16.0);
-    colour += vec3<f32>(0.85, 0.82, 0.75) * (shine * lamp * 0.15);
-    return colour;
-}
 
 // The models: one texture projection, a sun/ambient light
 // worked out per pixel, no point-light loop, caustics, triplanar blend or
@@ -1689,7 +1598,8 @@ fn fs_model(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     }
     let t = g.camera.w;
     if (MATERIAL == VAULT) {
-        colour = vault_hd(in, sample, distance);
+        // The same rock as `fs_vault`, from the same varyings (`vs_model`).
+        colour = vault_rock(in, textureSampleLevel(surfaces, surface_sampler, in.local.xy, VAULT_LAYER, in.local.z));
     }
     var lamps = vec3<f32>(0.0);
     if (MATERIAL == CITY_LIGHTS) {
@@ -1805,6 +1715,21 @@ fn fs_vault(in: Lit) -> @location(0) vec4<f32> {
     if (!PLAIN_TEXTURES) {
         sample = textureSampleLevel(surfaces, surface_sampler, in.local.xy, VAULT_LAYER, in.local.z);
     }
+    var shaded = mix(vault_rock(in, sample), in.fog.rgb, in.fog.a);
+    if (switched(32u)) {
+        let t = in.fog.a;
+        let luma = dot(shaded, vec3<f32>(0.299, 0.587, 0.114));
+        shaded = mix(shaded, vec3<f32>(luma), 0.15 * t)
+            + vec3<f32>(0.010, 0.030, 0.040) * (t * 0.3);
+    }
+    return vec4<f32>(shaded, 1.0);
+}
+
+// The tunnel's rock from its tap (`sample`) and what `vs_model` worked out
+// a vertex for it: the tile's address in `local`, the lamp's way in
+// `world`, the lava's glow from below in `floor_y`, the lamp, nearness and
+// heat in `vault`, the passages' light in `local_normal`.
+fn vault_rock(in: Lit, sample: vec4<f32>) -> vec3<f32> {
     let n = in.normal;
     let slope = (sample.gb - 0.5) * VAULT_RELIEF;
     let rise = vec3<f32>(slope.x, slope.y, slope.x);
@@ -1824,14 +1749,7 @@ fn fs_vault(in: Lit) -> @location(0) vec4<f32> {
     // Wet rock, glistening where the beam strikes it.
     let shine = pow(max(dot(bumped, in.halfway), 0.0), 16.0);
     colour += vec3<f32>(0.85, 0.82, 0.75) * (shine * lamp * 0.15);
-    var shaded = mix(colour, in.fog.rgb, in.fog.a);
-    if (switched(32u)) {
-        let t = in.fog.a;
-        let luma = dot(shaded, vec3<f32>(0.299, 0.587, 0.114));
-        shaded = mix(shaded, vec3<f32>(luma), 0.15 * t)
-            + vec3<f32>(0.010, 0.030, 0.040) * (t * 0.3);
-    }
-    return vec4<f32>(shaded, 1.0);
+    return colour;
 }
 
 @fragment

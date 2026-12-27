@@ -6,7 +6,12 @@ Fails (exit 1) when any pipeline's shader runs at fewer threads than in the
 baseline or spills where it did not: on the Pi's V3D a shader that drops from
 four threads to two costs about twice as much for every pixel or vertex it
 shades, and that is the cliff a change can fall off without a visible
-difference in the code. Instruction counts are reported, not enforced.
+difference in the code. A pipeline in the baseline that is missing from the
+new table fails too: it was not compiled (a test crashed or timed out), so it
+was not checked. Instruction counts are reported, not enforced.
+
+Exit status: 0 ok, 1 a shader lost threads, spilled or is missing, 2 no
+shaders at all (the build or the run failed).
 """
 import sys
 
@@ -29,12 +34,13 @@ def load(path):
 
 base, new = load(sys.argv[1]), load(sys.argv[2])
 if not new:
-    sys.exit("no shaders in the new table: the build or the run failed")
+    print("no shaders in the new table: the build or the run failed", file=sys.stderr)
+    sys.exit(2)
 failures, changes = [], []
 for key in sorted(set(base) | set(new)):
     name = f"{key[0]:32} {key[1]:16} {key[2]:6}"
     if key not in new:
-        changes.append(f"{name} gone")
+        failures.append(f"{name} not compiled (a test crashed or timed out?), or removed")
         continue
     if key not in base:
         changes.append(f"{name} new: {new[key][0]} inst, {new[key][1]} threads, {new[key][2]} spills")
@@ -53,7 +59,7 @@ if changes:
     print(f"\n{len(changes)} changed:")
     print("\n".join(changes))
 if failures:
-    print(f"\nFAILED: {len(failures)} shaders lost threads or started spilling:")
+    print(f"\nFAILED: {len(failures)} shaders lost threads, started spilling or were not compiled:")
     print("\n".join(failures))
     sys.exit(1)
 print("\nok: no shader lost a thread or started spilling")

@@ -440,7 +440,32 @@ impl WindowExt for AppWindow {
         let status: Vec<slint::SharedString> =
             console.status.iter().map(|s| s.as_str().into()).collect();
         idle.set_console_status(ModelRc::from(Rc::new(VecModel::from(status))));
-        idle.set_console_destinations(rows(&console.destinations));
+        // Updated in place while the same rows stand in the same order (their
+        // details change as the ship moves), so a row picked or a list
+        // scrolled stays; listed anew, and the terminal told, when not.
+        let shown = idle.get_console_destinations();
+        let same = shown.row_count() == console.destinations.len()
+            && console
+                .destinations
+                .iter()
+                .enumerate()
+                .all(|(i, row)| shown.row_data(i).is_some_and(|r| r.code == row.code));
+        if same {
+            for (i, row) in console.destinations.iter().enumerate() {
+                let data = ConsoleRow {
+                    label: row.label.as_str().into(),
+                    detail: row.detail.as_str().into(),
+                    state: row.state,
+                    code: row.code,
+                };
+                if shown.row_data(i).as_ref() != Some(&data) {
+                    shown.set_row_data(i, data);
+                }
+            }
+        } else {
+            idle.set_console_destinations(rows(&console.destinations));
+            idle.set_console_layout(idle.get_console_layout().wrapping_add(1));
+        }
         // The lists that never change are set once, so a list scrolled on
         // the terminal stays where it is.
         if idle.get_console_encounters().row_count() != console.encounters.len() {

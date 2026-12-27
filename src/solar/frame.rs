@@ -784,7 +784,9 @@ impl Solar {
                     pass.set_vertex_buffer(0, meshes.vertices.slice(..));
                     pass.set_vertex_buffer(1, meshes.instances.slice(..));
                     pass.set_index_buffer(meshes.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    let mut bound = 0;
+                    // None bound yet: the first family, whatever it is,
+                    // sets its pipeline.
+                    let mut bound = u32::MAX;
                     for (family, (first, count, base), instances) in model_draws {
                         if *family != bound {
                             pass.set_pipeline(&self.pipe(Pipe::Model(*family)).1);
@@ -903,7 +905,9 @@ impl Solar {
                     pass.set_vertex_buffer(0, meshes.vertices.slice(..));
                     pass.set_vertex_buffer(1, meshes.instances.slice(..));
                     pass.set_index_buffer(meshes.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    let mut bound = 0;
+                    // None bound yet: the first family, whatever it is,
+                    // sets its pipeline.
+                    let mut bound = u32::MAX;
                     for (family, (first, count, at), instances) in model_draws {
                         // The benchmarks leave a family out by its label.
                         if crate::gpu::skipped(&self.pipe(Pipe::Model(*family)).0) {

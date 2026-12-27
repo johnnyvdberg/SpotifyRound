@@ -292,13 +292,13 @@ impl Voyage {
     }
 }
 
-/// Where time alone would have taken the Nautilus.
 /// The seconds into a visit, with no swipes, at which the Nautilus is
 /// `share` of the way through leg `leg` (the benchmark's moments).
 pub fn leg_seconds(leg: usize, share: f64) -> f64 {
     ((leg as f64 + share) * LEG - START) / SPEED
 }
 
+/// Where time alone would have taken the Nautilus.
 fn base(seconds: f64) -> f64 {
     seconds * SPEED + START
 }

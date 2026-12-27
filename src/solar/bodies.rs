@@ -235,8 +235,6 @@ pub(super) fn surface_passes(
     }
     let mut passes: Vec<Pipe> = match slot {
         Some(s) => {
-            // Close up, the ground with its detail (one pass); higher up the
-            // map alone is fine enough.
             // Close up, the ground with its lookups made crisp, then the
             // detail the map is too coarse for; higher up the map alone.
             let mut passes = vec![if close && kind.has_ground() {
@@ -512,8 +510,6 @@ pub(super) fn globe_mesh(body: &Body, pixel: f32) -> ([f32; 4], [f32; 4]) {
     (window.map(|v| v as f32), mesh)
 }
 
-/// The quad covering a sphere of `radius` at `centre` (camera-relative), in
-/// clip space, or none if it is out of view.
 /// Whether a body's silhouette lies wholly ahead of the camera, well clear
 /// of it, so its depth mask can be the polygon inscribed in it.
 pub(super) fn inscribable(body: &Body, params: &Params) -> bool {
@@ -552,6 +548,8 @@ pub(super) fn wholly_ahead(body: &Body, params: &Params, scale: f64) -> bool {
     dot(c, forward) - spread > distance * 0.05
 }
 
+/// The quad covering a sphere of `radius` at `centre` (camera-relative), in
+/// clip space, or none if it is out of view.
 pub(super) fn rect(view: &View, centre: [f64; 3], radius: f64) -> Option<[f32; 4]> {
     let distance = length(centre);
     let ahead = dot(centre, view.forward);

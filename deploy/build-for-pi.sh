@@ -45,8 +45,13 @@ run sh -c "cargo build --release --locked ${extra[*]:-} && cp /target/release/sp
 echo "built target/pi/spotify-round"
 if $tests; then
     # The test binary's name carries a hash: ask cargo for it.
-    run sh -c "cargo test --release --locked --no-run --message-format=json ${extra[*]:-} 2>/dev/null \
-        | grep -o '\"executable\":\"[^\"]*spotify_round-[^\"]*\"' | tail -1 | cut -d'\"' -f4 \
-        | xargs -I{} cp {} /src/target/pi/spotify-round-tests"
+    # A failed build must not leave last week's binary looking fresh: the old
+    # one goes first, and an empty answer from cargo is an error.
+    rm -f target/pi/spotify-round-tests
+    run bash -c "set -euo pipefail
+        exe=\$(cargo test --release --locked --no-run --message-format=json ${extra[*]:-} \
+            | grep -o '\"executable\":\"[^\"]*spotify_round-[^\"]*\"' | tail -1 | cut -d'\"' -f4)
+        if [ -z \"\$exe\" ]; then echo 'cargo built no test binary' >&2; exit 1; fi
+        cp \"\$exe\" /src/target/pi/spotify-round-tests"
     echo "built target/pi/spotify-round-tests"
 fi

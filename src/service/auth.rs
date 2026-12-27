@@ -140,6 +140,14 @@ impl Auth {
             .context("no access token available after refreshing")
     }
 
+    /// Drop the cached access token, so the next `access_token` refreshes:
+    /// for when Spotify refused it (401) before it was due to expire.
+    pub fn forget_access(&self) {
+        let mut state = self.state.lock().expect("token state");
+        state.access = None;
+        state.expires_at = None;
+    }
+
     fn cached_access(&self) -> Option<String> {
         let state = self.state.lock().expect("token state");
         match (&state.access, state.expires_at) {
@@ -251,8 +259,13 @@ impl Auth {
 
         let pkce = Pkce::generate();
         let state = random_urlsafe(24);
+        // The login page's own secret, only in the QR code and the address
+        // printed for it: without it another machine on the network gets
+        // nothing from the listener, not even the authorization URL with
+        // `state` in it.
+        let key = random_urlsafe(24);
         let url = authorization_url(&self.client_id, &self.redirect_uri, &pkce.challenge, &state)?;
-        let login_url = login_page_url(login_base)?;
+        let login_url = login_page_url(login_base, &key)?;
         tracing::info!(%login_url, "serving the login page");
 
         Ok(LoginFlow {
@@ -261,6 +274,7 @@ impl Auth {
             url,
             verifier: pkce.verifier,
             state,
+            key,
             client_id: self.client_id.clone(),
             redirect_uri: self.redirect_uri.clone(),
             http: self.http.clone(),
@@ -275,6 +289,7 @@ pub struct LoginFlow {
     url: Url,
     verifier: String,
     state: String,
+    key: String,
     client_id: String,
     redirect_uri: String,
     http: reqwest::Client,
@@ -299,7 +314,7 @@ impl LoginFlow {
         let deadline = tokio::time::Instant::now() + CALLBACK_TIMEOUT;
 
         loop {
-            let (mut socket, _) =
+            let (mut socket, peer) =
                 match tokio::time::timeout_at(deadline, self.listener.accept()).await {
                     Ok(Ok(pair)) => pair,
                     Ok(Err(err)) => return Err(err).context("accepting the OAuth callback"),
@@ -320,12 +335,16 @@ impl LoginFlow {
                 }
             };
 
+            // The page and its form need the login's key; the redirect itself
+            // comes only from a browser on this machine.
+            let keyed = query_value(&request.target, "key").as_deref() == Some(self.key.as_str());
+            let local = peer.ip().is_loopback();
             match (request.method.as_str(), request.path()) {
-                ("GET", "/") | ("GET", "/login") => {
-                    let page = login_page(&self.url, &self.redirect_uri);
+                ("GET", "/") | ("GET", "/login") if keyed => {
+                    let page = login_page(&self.url, &self.redirect_uri, &self.key);
                     respond(&mut socket, "200 OK", &page).await;
                 }
-                ("GET", "/callback") => match parse_callback(&request.target) {
+                ("GET", "/callback") if local => match parse_callback(&request.target) {
                     // The listener is reachable from the whole network, so only a
                     // request carrying this login's state may end it; anything
                     // else is answered and ignored.
@@ -346,7 +365,7 @@ impl LoginFlow {
                         respond(&mut socket, "404 Not Found", NOT_FOUND_PAGE).await;
                     }
                 },
-                ("POST", "/callback") => match submitted_code(&request.body) {
+                ("POST", "/callback") if keyed => match submitted_code(&request.body) {
                     Ok((code, state)) if state == self.state => {
                         // Answer after the exchange, so the phone does not claim
                         // success when Spotify refused the code.
@@ -365,11 +384,12 @@ impl LoginFlow {
                         let page = paste_page(
                             "That address belongs to an older login attempt. Scan the \
                              code on the display again.",
+                            &self.key,
                         );
                         respond(&mut socket, "400 Bad Request", &page).await;
                     }
                     Err(message) => {
-                        let page = paste_page(&message);
+                        let page = paste_page(&message, &self.key);
                         respond(&mut socket, "400 Bad Request", &page).await;
                     }
                 },
@@ -579,9 +599,20 @@ fn form_field(body: &str, name: &str) -> Option<String> {
         .map(|(_, value)| value.into_owned())
 }
 
-fn login_page_url(base: &str) -> Result<Url> {
-    Url::parse(&format!("{}/", base.trim_end_matches('/')))
-        .context("building the address of the login page")
+fn login_page_url(base: &str, key: &str) -> Result<Url> {
+    let mut url = Url::parse(&format!("{}/", base.trim_end_matches('/')))
+        .context("building the address of the login page")?;
+    url.query_pairs_mut().append_pair("key", key);
+    Ok(url)
+}
+
+/// One value of a request target's query.
+fn query_value(target: &str, name: &str) -> Option<String> {
+    Url::parse(&format!("http://127.0.0.1{target}"))
+        .ok()?
+        .query_pairs()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned())
 }
 
 /// The parts of an HTTP request the callback listener needs.
@@ -720,7 +751,7 @@ page will not load. That is expected.</li>
 <li>Copy the whole address from the address bar.</li>
 <li>Come back here and paste it below.</li>
 </ol>
-<form method="post" action="/callback">
+<form method="post" action="/callback?key={key}">
 <input name="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off"
 spellcheck="false" placeholder="{callback}?code=...">
 <button type="submit">Connect the display</button>
@@ -733,18 +764,21 @@ field.addEventListener('paste', () => setTimeout(() => field.form.submit(), 50))
 
 const PASTE_PAGE: &str = r#"<h1>That did not work</h1>
 <p>{message}</p>
-<a class="button" href="/">Try again</a>
+<a class="button" href="/?key={key}">Try again</a>
 "#;
 
-fn login_page(authorize: &Url, callback: &str) -> String {
+fn login_page(authorize: &Url, callback: &str, key: &str) -> String {
     let body = LOGIN_PAGE
         .replace("{authorize}", &escape_html(authorize.as_str()))
-        .replace("{callback}", &escape_html(callback));
+        .replace("{callback}", &escape_html(callback))
+        .replace("{key}", &escape_html(key));
     format!("{PHONE_HEAD}{body}{PHONE_FOOT}")
 }
 
-fn paste_page(message: &str) -> String {
-    let body = PASTE_PAGE.replace("{message}", &escape_html(message));
+fn paste_page(message: &str, key: &str) -> String {
+    let body = PASTE_PAGE
+        .replace("{message}", &escape_html(message))
+        .replace("{key}", &escape_html(key));
     format!("{PHONE_HEAD}{body}{PHONE_FOOT}")
 }
 
@@ -898,11 +932,11 @@ mod tests {
             "state",
         )
         .unwrap();
-        let page = login_page(&url, "http://127.0.0.1:8888/callback");
+        let page = login_page(&url, "http://127.0.0.1:8888/callback", "k3y");
         assert!(
             page.contains(r#"href="https://accounts.spotify.com/authorize?client_id=client&amp;"#)
         );
-        assert!(page.contains(r#"action="/callback""#));
+        assert!(page.contains(r#"action="/callback?key=k3y""#));
         assert!(page.contains(r#"placeholder="http://127.0.0.1:8888/callback?code=...""#));
         assert!(!page.contains("{authorize}"));
     }
@@ -948,22 +982,36 @@ mod tests {
         )
         .unwrap();
         let flow = auth.begin_login(&base).await.unwrap();
-        assert_eq!(flow.login_url().as_str(), format!("{base}/"));
+        let key = query_value(&flow.login_url()[url::Position::BeforePath..], "key").unwrap();
+        assert_eq!(flow.login_url().as_str(), format!("{base}/?key={key}"));
         let address = format!("127.0.0.1:{port}").parse().unwrap();
         let server = tokio::spawn(async move { flow.wait().await });
 
+        // Without the key, nothing: not the page, not the state in it.
         let page = exchange(address, "GET / HTTP/1.1\r\nHost: display\r\n\r\n").await;
+        assert!(page.starts_with("HTTP/1.1 404"), "{page}");
+        assert!(!page.contains("accounts.spotify.com"));
+
+        let page = exchange(
+            address,
+            &format!("GET /?key={key} HTTP/1.1\r\nHost: display\r\n\r\n"),
+        )
+        .await;
         assert!(page.starts_with("HTTP/1.1 200 OK"), "{page}");
         assert!(page.contains("Connect Spotify Round"));
         assert!(page.contains("accounts.spotify.com/authorize"));
 
         let body = "url=http%3A%2F%2F127.0.0.1%3A8888%2Fcallback%3Fcode%3Dabc%26state%3Dstale";
-        let request = format!(
-            "POST /callback HTTP/1.1\r\nHost: display\r\n\
-             Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        let page = exchange(address, &request).await;
+        let post = |target: String| {
+            format!(
+                "POST {target} HTTP/1.1\r\nHost: display\r\n\
+                 Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let page = exchange(address, &post("/callback".into())).await;
+        assert!(page.starts_with("HTTP/1.1 404"), "{page}");
+        let page = exchange(address, &post(format!("/callback?key={key}"))).await;
         assert!(page.starts_with("HTTP/1.1 400 Bad Request"), "{page}");
         assert!(page.contains("older login attempt"));
 

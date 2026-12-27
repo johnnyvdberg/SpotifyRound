@@ -170,6 +170,8 @@ struct Shared {
     initial_auth: i32,
     poll_started: AtomicBool,
     auth_running: AtomicBool,
+    /// The login screen was put up because Spotify refused the session.
+    reauth_shown: AtomicBool,
     playlists_busy: AtomicBool,
     queue_busy: AtomicBool,
     devices_busy: AtomicBool,
@@ -185,6 +187,10 @@ struct Model {
     pending: Pending,
     /// Items that were on screen before the current one, most recent last.
     history: Vec<Track>,
+    /// A skip back made without the history (nothing in it to show): the
+    /// track the next poll leaves is the one skipped back from, not one to
+    /// go back to.
+    skipped_back: bool,
     /// Stand-in shown while Spotify has not said which track it picked.
     placeholder: Option<Placeholder>,
     /// Artwork that is already on screen, so the next cover can swap in instead
@@ -274,6 +280,7 @@ impl Model {
             clock: Clock::new(),
             pending: Pending::default(),
             history: Vec::new(),
+            skipped_back: false,
             placeholder: None,
             art_visible: false,
             can_previous: false,
@@ -693,6 +700,7 @@ impl Model {
 
     fn drop_pending(&mut self) {
         self.pending.clear();
+        self.skipped_back = false;
         self.placeholder = None;
     }
 }
@@ -982,6 +990,7 @@ impl Shared {
             initial_auth,
             poll_started: AtomicBool::new(false),
             auth_running: AtomicBool::new(false),
+            reauth_shown: AtomicBool::new(false),
             playlists_busy: AtomicBool::new(false),
             queue_busy: AtomicBool::new(false),
             devices_busy: AtomicBool::new(false),
@@ -1197,6 +1206,7 @@ impl Shared {
         {
             let mut model = self.lock();
             model.screen = SCREEN_NOW;
+            self.reauth_shown.store(false, Ordering::SeqCst);
         }
 
         let weak = self.ui.clone();
@@ -1314,7 +1324,10 @@ impl Shared {
                 let previous = model.previous_track();
                 match previous {
                     Some(track) => model.install_track(track, Skip::Previous),
-                    None => false,
+                    None => {
+                        model.skipped_back = true;
+                        false
+                    }
                 }
             }
         };
@@ -1784,10 +1797,12 @@ impl Shared {
 
         let delay = match source.playback().await {
             Ok(Some(state)) => {
+                self.recovered();
                 self.apply_state(state);
                 self.settings.poll_interval
             }
             Ok(None) => {
+                self.recovered();
                 self.apply_idle();
                 Duration::from_secs(2)
             }
@@ -1798,10 +1813,15 @@ impl Shared {
                 }
                 if needs_reauth(&err) {
                     tracing::warn!(error = %err, "the stored token is no longer valid");
-                    self.show_status("Reconnect your Spotify account".to_owned());
-                    let _ = self
-                        .ui
-                        .upgrade_in_event_loop(|ui| ui.set_auth_state(AUTH_NEEDED, ""));
+                    // Not while a login is under way: that would take its QR
+                    // code away while it still waits for the phone.
+                    if !self.auth_running.load(Ordering::SeqCst) {
+                        self.show_status("Reconnect your Spotify account".to_owned());
+                        self.reauth_shown.store(true, Ordering::SeqCst);
+                        let _ = self
+                            .ui
+                            .upgrade_in_event_loop(|ui| ui.set_auth_state(AUTH_NEEDED, ""));
+                    }
                     Duration::from_secs(60)
                 } else {
                     self.report(&err);
@@ -1810,6 +1830,19 @@ impl Shared {
             }
         };
         (delay, false)
+    }
+
+    /// A poll answered after one had asked to reconnect: Spotify accepts the
+    /// session again, so the player comes back from behind the login screen.
+    fn recovered(&self) {
+        if self.reauth_shown.swap(false, Ordering::SeqCst)
+            && !self.auth_running.load(Ordering::SeqCst)
+        {
+            tracing::info!("Spotify accepts the session again");
+            let _ = self
+                .ui
+                .upgrade_in_event_loop(|ui| ui.set_auth_state(AUTH_READY, ""));
+        }
     }
 
     fn apply_state(self: &Arc<Self>, polled: PlaybackState) {
@@ -1823,7 +1856,8 @@ impl Shared {
                 .and_then(|playback| playback.item.clone());
             let track_changed = previous.as_ref().map(|item| item.uri.clone())
                 != state.item.as_ref().map(|item| item.uri.clone());
-            if let (true, Some(previous)) = (track_changed, previous) {
+            let skipped_back = track_changed && std::mem::take(&mut model.skipped_back);
+            if let (true, false, Some(previous)) = (track_changed, skipped_back, previous) {
                 model.remember(previous);
             }
 

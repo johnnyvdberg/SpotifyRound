@@ -3120,6 +3120,17 @@ impl Nautilus {
                                 - 1;
                             let run = &drawn[next - 1..end];
                             next = end;
+                            // The city is never streamed: its ranges are in
+                            // the main buffers, whatever a museum draw before
+                            // it left bound.
+                            if streamed {
+                                streamed = false;
+                                pass.set_vertex_buffer(0, this.vertices.slice(..));
+                                pass.set_index_buffer(
+                                    this.indices.slice(..),
+                                    wgpu::IndexFormat::Uint32,
+                                );
+                            }
                             let base = usize::from(wanted == Kind::Sealed) * mesh::city::PARTS;
                             for part in 0..mesh::city::PARTS {
                                 let mut set = false;

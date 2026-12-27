@@ -2699,6 +2699,9 @@ pub struct StaticCache {
     /// The distance it was placed out to ([`World::cull`]): the sight
     /// changes across a border, and a benchmark may turn the cull off.
     cull: f32,
+    /// The parts left out when it was placed ([`SKIPPED`]): some static
+    /// placers read it, so a benchmark turning one off must build again.
+    skipped: u64,
     /// Placed for the window exactly, with no margin: a test's reference
     /// for what should be in view.
     #[cfg(test)]
@@ -2712,6 +2715,7 @@ impl Default for StaticCache {
             built: None,
             seed: f32::NAN,
             cull: f32::NAN,
+            skipped: 0,
             #[cfg(test)]
             exact: false,
         }
@@ -2860,7 +2864,9 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
     let seed = world.seabed.seed;
     let (at, out) = (world.pose.pos, world.pose.basis[2]);
     let cull = world.cull();
+    let skipped = SKIPPED.load(std::sync::atomic::Ordering::Relaxed);
     let stale = !cache.seed.eq(&seed)
+        || cache.skipped != skipped
         || (cull - cache.cull).abs().partial_cmp(&0.25) != Some(std::cmp::Ordering::Less)
         || cache.built.is_none_or(|(was, looked)| {
             let moved = (at[0] - was[0]).hypot(at[2] - was[2]);
@@ -2916,6 +2922,7 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
         cache.built = Some((at, out));
         cache.seed = seed;
         cache.cull = cull;
+        cache.skipped = skipped;
     }
     for (m, src) in cache.frame.solid.iter().enumerate() {
         frame.solid[m].extend_from_slice(src);

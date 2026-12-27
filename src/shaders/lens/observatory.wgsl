@@ -150,7 +150,8 @@ fn moon(p: vec2<f32>, edge: f32) -> vec3<f32> {
     let n = normalize(up - east * slope.x - north * slope.y);
     let light = max(dot(n, sun), 0.0) * lit;
     let earthshine = 0.004;
-    let shown = 1.0 - smoothstep(1.0 - edge, 1.0, sqrt(d2));
+    // `d2` is in the Moon's radii, `edge` in the field's.
+    let shown = 1.0 - smoothstep(1.0 - edge / u.shape.x, 1.0, sqrt(d2));
     return mix(SKY, vec3<f32>(1.0, 0.97, 0.92) * albedo * (light * 3.2 + earthshine), shown);
 }
 
@@ -207,8 +208,12 @@ fn planet(p: vec2<f32>, edge: f32) -> vec3<f32> {
         let lit = surface * (0.35 + 0.65 * pow(z, 0.45));
         var shown = 1.0 - smoothstep(1.0 - edge / u.shape.x, 1.0, sqrt(d2));
         // The night side is as dark as the sky behind it.
+        // `extra` is the sun's way in the field, as the eye sees it; `q` is
+        // turned with the planet's axis, so the sun is turned with it to
+        // keep the terminator where the sun puts it.
         if (dot(u.extra.xyz, u.extra.xyz) > 0.0) {
-            shown *= smoothstep(-0.04, 0.1, dot(vec3<f32>(q, z), u.extra.xyz));
+            let sun = vec3<f32>(rotate(u.extra.xy, u.shape.y), u.extra.z);
+            shown *= smoothstep(-0.04, 0.1, dot(vec3<f32>(q, z), sun));
         }
         colour = mix(colour, lit, shown);
     }

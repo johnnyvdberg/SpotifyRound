@@ -1342,7 +1342,8 @@ fn frame_time() {
     // stopovers that need them are swapped for others.
     wait_for_models(&mut solar, &gpu);
     solar.tour = tour_for(seed, 0, true, None);
-    solar.drive_override = var("SWEEP_DRIVE").map(|d| d as u32);
+    solar.drive_override =
+        var("SWEEP_DRIVE").map(|d| (d as u32).clamp(1, tour::DRIVES.len() as u32));
     let end = var("SWEEP_TO").unwrap_or(solar.tour.total);
     let mut t = var("SWEEP_FROM").unwrap_or(1.0);
     while t < end {

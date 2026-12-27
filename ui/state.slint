@@ -233,6 +233,9 @@ export global Idle {
     in-out property <bool> console-open: false;
     in-out property <[string]> console-status: [];
     in-out property <[ConsoleRow]> console-destinations: [];
+    // Counts the times the destinations were listed anew, other rows in
+    // other places: a row picked on them no longer means the same row.
+    in-out property <int> console-layout: 0;
     in-out property <[ConsoleRow]> console-encounters: [];
     in-out property <[ConsoleRow]> console-incidents: [];
     // An order from it: the page (0 navigation, 1 encounters, 2 incidents)

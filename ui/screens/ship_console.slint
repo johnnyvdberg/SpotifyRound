@@ -53,6 +53,16 @@ export component ShipConsole inherits Rectangle {
         root.page = 0;
         root.picked = -1;
         root.executing = false;
+        list.viewport-y = 0;
+    }
+    // The destinations listed anew (other rows, or in another order): a
+    // pick on them would now be another row's, so it goes.
+    in property <int> layout: Idle.console-layout;
+    changed layout => {
+        if (root.page == 0 && !root.executing) {
+            root.picked = -1;
+            list.viewport-y = 0;
+        }
     }
 
     private property <length> row-h: 54px;
@@ -175,6 +185,7 @@ export component ShipConsole inherits Rectangle {
                 if (!root.executing && root.page != k) {
                     root.page = k;
                     root.picked = -1;
+                    list.viewport-y = 0;
                 }
             }
         }
@@ -190,7 +201,7 @@ export component ShipConsole inherits Rectangle {
         border-width: 1px;
         border-color: root.faint;
     }
-    Flickable {
+    list := Flickable {
         x: root.cx - 312px;
         y: root.list-y;
         width: 624px;

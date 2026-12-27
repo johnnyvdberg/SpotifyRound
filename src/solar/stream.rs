@@ -260,6 +260,10 @@ pub struct Streamer {
     placeholder: wgpu::Texture,
     probe: wgpu::Texture,
     readback: wgpu::Buffer,
+    /// A mapping of `readback` asked for by a job given up before it came:
+    /// the buffer is unmapped once it does, and no probe copies into it
+    /// before then.
+    orphaned_map: Option<Arc<AtomicBool>>,
     buffers: HashMap<&'static str, wgpu::Buffer>,
     moon_buffers: Vec<wgpu::Buffer>,
     height_layout: wgpu::BindGroupLayout,
@@ -819,6 +823,7 @@ impl Streamer {
                 false,
             ),
             readback,
+            orphaned_map: None,
             buffers,
             moon_buffers,
             height_layout,
@@ -869,7 +874,11 @@ impl Streamer {
         {
             let slot = job.slot;
             self.owner[slot] = None;
-            self.job = None;
+            if let Some(job) = self.job.take()
+                && let Some(flag) = job.mapped
+            {
+                self.orphaned_map = Some(flag);
+            }
         }
         if self.job.is_none() {
             for (key, planet) in planets {
@@ -968,6 +977,17 @@ impl Streamer {
             return;
         };
         let device = &gpu.device;
+        // A mapping a dropped job asked for: wait for it, then unmap, before
+        // a probe copies into the buffer again.
+        if let Some(flag) = &self.orphaned_map {
+            let _ = device.poll(wgpu::PollType::Poll);
+            if !flag.load(Ordering::SeqCst) {
+                self.job = Some(job);
+                return;
+            }
+            self.readback.unmap();
+            self.orphaned_map = None;
+        }
         match job.step {
             Step::Probe => {
                 let mut p = job.params;
