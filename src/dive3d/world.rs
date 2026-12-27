@@ -1540,6 +1540,83 @@ impl World<'_> {
     /// that wander in fade over the brass instead of appearing in the middle
     /// of the glass. The band is wider for a large subject, which covers more
     /// of the rim as it crosses.
+    /// Whether a sphere of `radius` centred within `slack` across of the
+    /// upright line through (`x`, `z`), at any height, is certainly out of
+    /// the window: [`World::reveal`] is 0 for every one. For culling before
+    /// the work of finding something's height (the seabed under it): never
+    /// true for what would show, so nothing placed changes, only the work of
+    /// placing what would not.
+    pub fn column_hidden(&self, x: f32, z: f32, radius: f32, slack: f32) -> bool {
+        self.column_heights(x, z, radius, slack).is_none()
+    }
+
+    /// The heights on the upright line through (`x`, `z`) between which a
+    /// sphere of `radius` within `slack` across of it may show in the
+    /// window; none if it shows at none. Outside them [`World::reveal`] is
+    /// certainly 0, with room for rounding to spare.
+    ///
+    /// `reveal` passes nothing whose sideways distance from the axis, less
+    /// the cone's reach at its distance out, is over `1.1 radius`. Along the
+    /// line that difference is convex in the height: it is under the bound
+    /// between the two roots of a quadratic, and nowhere if it has none.
+    pub fn column_heights(&self, x: f32, z: f32, radius: f32, slack: f32) -> Option<(f32, f32)> {
+        const ANY: Option<(f32, f32)> = Some((f32::NEG_INFINITY, f32::INFINITY));
+        // The static cache's wider placement is judged otherwise (`within`).
+        if self.slack > 0.0 {
+            return ANY;
+        }
+        // In f64: the quadratic below loses digits to cancellation far out.
+        let c = self.pose.pos.map(f64::from);
+        let [right, up, out] = self.pose.basis.map(|v| v.map(f64::from));
+        let (dx, dz) = (f64::from(x) - c[0], f64::from(z) - c[2]);
+        let (radius, slack) = (f64::from(radius), f64::from(slack));
+        // At the camera's height: across (right, up) and out.
+        let (ax, ay) = (right[0] * dx + right[2] * dz, up[0] * dx + up[2] * dz);
+        let a = out[0] * dx + out[2] * dz;
+        // How the line's points move across and out per unit up.
+        let (bx, by, b) = (right[1], up[1], out[1]);
+        let k = f64::from(VIEW) * 1.08;
+        let across = (bx * bx + by * by).sqrt();
+        // Looking so steeply up or down that the cone holds the upright:
+        // some height of every line is in view.
+        if k * b.abs() >= across * 0.99 {
+            return ANY;
+        }
+        let (ux, uy) = (bx / across, by / across);
+        // The line's offset across the axis, along its own travel (`s`,
+        // which a unit up adds `across` to) and square to it (`h`).
+        let s = ax * ux + ay * uy;
+        let h = (ax * uy - ay * ux).abs();
+        // What `reveal` lets through: the reach's `1.1 radius`; behind the
+        // window (out < 0, where the reach stops growing) as much again as
+        // the cone could have grown over the radius; and the slack, which
+        // moves a point across and out. Then `reveal`'s own rounding in f32,
+        // with room to spare.
+        let allowed = 1.1 * radius + (1.0 + k) * slack + k * (radius + slack - 0.08).max(0.0);
+        let bound = allowed + 2e-3 + 2e-4 * (a.abs() + s.abs() + h);
+        // sqrt((s + across y)^2 + h^2) - k (a + b y) < bound, squared (the
+        // right side, bound + k (a + b y), must be positive):
+        // q2 y^2 + 2 q1 y + q0 < 0.
+        let m = bound + k * a;
+        let kb = k * b;
+        let q2 = across * across - kb * kb;
+        let q1 = s * across - m * kb;
+        let q0 = s * s + h * h - m * m;
+        let disc = q1 * q1 - q2 * q0;
+        if disc < 0.0 {
+            return None;
+        }
+        let root = disc.sqrt();
+        let (lo, hi) = ((-q1 - root) / q2, (-q1 + root) / q2);
+        // Where the right side is negative no height passes: squaring let
+        // such roots in, so drop an interval wholly there.
+        if m + kb * lo < 0.0 && m + kb * hi < 0.0 {
+            return None;
+        }
+        let margin = 2e-3 + 1e-4 * (hi - lo).abs();
+        Some(((c[1] + lo - margin) as f32, (c[1] + hi + margin) as f32))
+    }
+
     pub fn reveal(&self, p: [f32; 3], radius: f32) -> f32 {
         let d = [
             p[0] - self.pose.pos[0],
@@ -9878,6 +9955,11 @@ fn shoals(w: &World, f: &mut Frame) {
                 sp.z + (hash(k, 5, sp.salt) - 0.5) * sp.depth,
                 side(k, sp.salt),
             );
+            // `visible` below passes nothing `reveal` does not: a school out
+            // of the window at any height needs no ground found under it.
+            if w.column_hidden(centre_x, cz, rx + 0.1, 0.0) {
+                continue;
+            }
             let floor = w.ground(centre_x, cz);
             let rise = sp.band.0 + (sp.band.1 - sp.band.0) * hash(k, 6, sp.salt);
             // The school's footprint can straddle a rise in the seabed: take
@@ -9917,9 +9999,30 @@ fn shoals(w: &World, f: &mut Frame) {
             );
             let dir = if sp.speed >= 0.0 { 1.0 } else { -1.0 };
             let fade = school_fade;
+            // Per column of the school's lattice, the heights (in lattice
+            // steps from the centre) where a fish could show: its jitter
+            // moves it under 0.3 of a step each way, and `reveal` tests it
+            // with under 2.1 of its kind's size.
+            let mut heights = vec![(0.0f32, 0.0f32); (2 * nz + 1) as usize];
             for i in -nx..=nx {
+                for (slot, l) in heights.iter_mut().zip(-nz..=nz) {
+                    *slot = w
+                        .column_heights(
+                            centre[0] + i as f32 * g,
+                            centre[2] + l as f32 * g,
+                            sp.size * 2.1,
+                            0.43 * g,
+                        )
+                        .map_or((1.0, -1.0), |(low, high)| {
+                            ((low - centre[1]) / g - 0.31, (high - centre[1]) / g + 0.31)
+                        });
+                }
                 for j in -ny..=ny {
                     for l in -nz..=nz {
+                        let (low, high) = heights[(l + nz) as usize];
+                        if !(j as f32 >= low && j as f32 <= high) {
+                            continue;
+                        }
                         let r = hash(i * 31 + l, j * 17 + k, sp.salt + 7);
                         let jitter = [
                             (hash(i, j * 7 + l, sp.salt + 8) - 0.5) * 0.6,
@@ -10525,6 +10628,18 @@ fn creature(
         c.colour[2] * shade,
     ];
     let show = |p: [f32; 3]| w.reveal(p, size) * fade_in;
+    // Out of the window at any height, after any of its motion's wandering:
+    // nothing would show, so not the seabed under it either.
+    let (reach, wander) = match c.motion {
+        Motion::Cruise | Motion::Lurk | Motion::Glide => (size, 0.0),
+        Motion::Rest | Motion::Walk => (size, 0.08),
+        Motion::Play => (size, 0.25),
+        // Its head is tested with the whole chain's reach first.
+        Motion::Chain => (size * 2.6 * 12.0, 0.0),
+    };
+    if w.column_hidden(x, z, reach, wander) {
+        return;
+    }
     match c.motion {
         Motion::Cruise => {
             let y = (w.ground(x, z) + c.height.0 + (c.height.1 - c.height.0) * pick)
@@ -12145,9 +12260,20 @@ fn particles(w: &World, f: &mut Frame) {
     let ([x0, x1, z0, z1], _, _) = footprint(w, 0.2, 5.0);
     for iz in (z0 / cell).floor() as i32..=(z1 / cell).ceil() as i32 {
         for ix in (x0 / cell).floor() as i32..=(x1 / cell).ceil() as i32 {
-            for iy in ((eye - 2.4 + sink) / cell).floor() as i32
-                ..=((eye + 2.4 + sink) / cell).ceil() as i32
-            {
+            // A flake lies within its cell: only the cells of the column at
+            // heights where one could show in the window are visited.
+            let middle = [(ix as f32 + 0.5) * cell, (iz as f32 + 0.5) * cell];
+            let Some((low, high)) = w.column_heights(middle[0], middle[1], 0.01, cell * 0.71)
+            else {
+                continue;
+            };
+            // A flake in cell `iy` stands from `iy` to `iy + 1` cells, less
+            // the sinking.
+            let first = (((eye - 2.4 + sink) / cell).floor() as i32)
+                .max((((low + sink) / cell).floor() as i32).saturating_sub(1));
+            let last = (((eye + 2.4 + sink) / cell).ceil() as i32)
+                .min((((high + sink) / cell).ceil() as i32).saturating_add(1));
+            for iy in first..=last {
                 let h = hash(ix, iy * 61 + iz, 400);
                 if h < 0.55 {
                     continue;
@@ -13918,6 +14044,96 @@ mod tests {
     /// the frame before within its own drift: a lifecycle that recycled a
     /// visible bubble, a trail snapping back to its emitter, or a sprite cut
     /// off at the brass would leave a bright bubble with no neighbour.
+    /// `column_heights` never leaves out a height where `reveal` would show
+    /// something: the culling it does in the placers changes no frame. Over
+    /// windows turned every way (pitched, rolled, and the voyage's own
+    /// poses), lines near and far, every size and slack.
+    #[test]
+    fn culled_columns_hold_nothing_the_window_shows() {
+        let seabed = Seabed::new(0, 0.0);
+        let mut rng = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let normalise = |v: [f32; 3]| {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            v.map(|c| c / l)
+        };
+        let cross = |a: [f32; 3], b: [f32; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let mut template = super::super::helm::Helm::default().steer(
+            &seabed,
+            crate::voyage::Voyage::default().advance(5.0, 0.0),
+            5.0,
+        );
+        let (mut shown, mut culled) = (0usize, 0usize);
+        for window in 0..400 {
+            // Mostly near level, as the helm keeps it; some steep, some rolled.
+            let steep = if window % 4 == 0 { 1.5 } else { 0.35 };
+            let pitch = (next() - 0.5) * steep;
+            let yaw = next() * TAU;
+            let out = [
+                pitch.cos() * yaw.cos(),
+                pitch.sin(),
+                pitch.cos() * yaw.sin(),
+            ];
+            let level = normalise(cross([0.0, 1.0, 0.0], out));
+            let roll = (next() - 0.5) * if window % 3 == 0 { 1.0 } else { 0.1 };
+            let up0 = cross(out, level);
+            let right = [0, 1, 2].map(|k| level[k] * roll.cos() + up0[k] * roll.sin());
+            let up = cross(out, right);
+            template.basis = [right, up, out];
+            template.pos = [next() * 400.0, -3.0 - next() * 10.0, (next() - 0.5) * 8.0];
+            let w = World {
+                seabed: &seabed,
+                pose: template,
+                t: 0.0,
+                slack: 0.0,
+            };
+            for _ in 0..60 {
+                let reach = 0.3 + next() * 14.0;
+                let angle = next() * TAU;
+                let x = w.pose.pos[0] + angle.cos() * reach;
+                let z = w.pose.pos[2] + angle.sin() * reach;
+                let radius = [0.01, 0.05, 0.3, 1.0, 4.0][(next() * 5.0) as usize % 5];
+                let slack = next() * 0.5;
+                let heights = w.column_heights(x, z, radius, slack);
+                for _ in 0..40 {
+                    // Within the slack of the line, at any height round the
+                    // window, most of them near its own.
+                    let a = next() * TAU;
+                    let off = next().sqrt() * slack;
+                    let y = w.pose.pos[1] + (next() - 0.5) * if next() < 0.7 { 6.0 } else { 40.0 };
+                    let p = [x + a.cos() * off, y, z + a.sin() * off];
+                    if w.reveal(p, radius) > 0.0 {
+                        shown += 1;
+                        let inside = heights.is_some_and(|(low, high)| y >= low && y <= high);
+                        assert!(
+                            inside,
+                            "shown at {y} but culled to {heights:?}: line ({x}, {z}), radius {radius}, slack {slack}, basis {:?}",
+                            w.pose.basis
+                        );
+                    } else if heights.is_none_or(|(low, high)| y < low || y > high) {
+                        culled += 1;
+                    }
+                }
+            }
+        }
+        // Enough of each to mean something.
+        assert!(
+            shown > 20_000 && culled > 200_000,
+            "{shown} shown, {culled} culled"
+        );
+    }
+
     #[test]
     fn bubbles_never_pop() {
         // Moments of visit 0 with a trail near the glass: the forest's
