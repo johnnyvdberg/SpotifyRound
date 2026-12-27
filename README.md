@@ -441,6 +441,12 @@ cargo build --profile fast
 cargo test --profile fast --bin spotify-round <filter>
 ```
 
+On a 4-core machine the whole suite takes about 80 s with the `fast` profile, and a rebuild after
+an edit about 6 s. A release rebuild takes about 2½ minutes, almost all of it whole-program LTO.
+Tests already run in parallel, one per core; the longest ones split their own work over threads as
+well, so the suite is close to its CPU floor. (`cargo nextest` is slower here: it runs every test
+in its own process, and each rebuilds the model library the in-process tests share.)
+
 `cargo test` also validates every WGSL shader with naga, so a shader that does not compile fails CI
 without a GPU. The tests that need a GPU (screenshots, reference sheets, cost measurements) are
 `#[ignore]`d; [docs/benchmarking.md](docs/benchmarking.md) lists them and when to run each. **Run

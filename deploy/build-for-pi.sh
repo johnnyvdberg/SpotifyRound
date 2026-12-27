@@ -4,6 +4,10 @@
 #
 #   deploy/build-for-pi.sh            the app
 #   deploy/build-for-pi.sh --tests    also the test binary, for the benchmarks
+#   deploy/build-for-pi.sh --fast     the `fast` profile: rebuilds in seconds, not
+#                                     minutes, but some CPU work takes up to 60%
+#                                     longer; for trying a change, not for
+#                                     measuring or keeping
 #   deploy/build-for-pi.sh -- --features kms   extra arguments for cargo
 #
 # Needs Docker. On an arm64 host (a Mac with Apple silicon) the container runs
@@ -12,10 +16,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 tests=false
+profile=release
 extra=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --tests) tests=true ;;
+        --fast) profile=fast ;;
         --) shift; extra=("$@"); break ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -41,7 +47,7 @@ run() {
 }
 
 mkdir -p target/pi
-run sh -c "cargo build --release --locked ${extra[*]:-} && cp /target/release/spotify-round /src/target/pi/"
+run sh -c "cargo build --profile $profile --locked ${extra[*]:-} && cp /target/$profile/spotify-round /src/target/pi/"
 echo "built target/pi/spotify-round"
 if $tests; then
     # The test binary's name carries a hash: ask cargo for it.
@@ -49,7 +55,7 @@ if $tests; then
     # one goes first, and an empty answer from cargo is an error.
     rm -f target/pi/spotify-round-tests
     run bash -c "set -euo pipefail
-        exe=\$(cargo test --release --locked --no-run --message-format=json ${extra[*]:-} \
+        exe=\$(cargo test --profile $profile --locked --no-run --message-format=json ${extra[*]:-} \
             | grep -o '\"executable\":\"[^\"]*spotify_round-[^\"]*\"' | tail -1 | cut -d'\"' -f4)
         if [ -z \"\$exe\" ]; then echo 'cargo built no test binary' >&2; exit 1; fi
         cp \"\$exe\" /src/target/pi/spotify-round-tests"
