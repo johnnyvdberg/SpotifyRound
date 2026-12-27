@@ -186,14 +186,28 @@ export component ScenePicker inherits Rectangle {
         }
     }
 
-    PillButton {
+    // A quiet link below the pill, clear of it (the pill ends at 976 px),
+    // and inside the round frame at its foot.
+    bench := Rectangle {
         x: (parent.width - self.width) / 2;
-        y: 950px;
-        label: "Run benchmark";
-        primary: false;
-        clicked => {
-            App.choosing = false;
-            App.run-diagnostics();
+        y: 990px;
+        width: 240px;
+        height: 48px;
+        Text {
+            text: "Run benchmark";
+            color: Theme.ink;
+            opacity: bench-touch.pressed ? 1 : 0.6;
+            font-family: Theme.font;
+            font-size: 19px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        bench-touch := TouchArea {
+            mouse-cursor: Pointer.hand;
+            clicked => {
+                App.choosing = false;
+                App.run-diagnostics();
+            }
         }
     }
 }

@@ -23,7 +23,12 @@ pub(crate) struct Orbiter {
 
 /// A number 0..1 of the seed's, the kind's, the one's and the question's.
 fn roll(seed: u64, kind: u32, n: u32, k: u32) -> f32 {
-    super::hash((seed as u32) ^ kind.wrapping_mul(0x9e37) ^ n.wrapping_mul(0x85eb_ca6b) ^ k.wrapping_mul(0xc2b2_ae35))
+    super::hash(
+        (seed as u32)
+            ^ kind.wrapping_mul(0x9e37)
+            ^ n.wrapping_mul(0x85eb_ca6b)
+            ^ k.wrapping_mul(0xc2b2_ae35),
+    )
 }
 
 pub(crate) fn orbiters(b: &BaseScene) -> Vec<Orbiter> {
@@ -36,7 +41,12 @@ pub(crate) fn orbiters(b: &BaseScene) -> Vec<Orbiter> {
     // the megastructure's own thirty kilometres), and how far round from
     // over the mouth they start, radians.
     let kinds = [
-        (piece::ORBIT_STATION, 2, (300e3f32, 900e3f32), (0.12f32, 0.8f32)),
+        (
+            piece::ORBIT_STATION,
+            2,
+            (300e3f32, 900e3f32),
+            (0.12f32, 0.8f32),
+        ),
         (piece::ORBIT_SPIRE, 2, (200e3, 600e3), (0.1, 0.8)),
         (piece::ORBIT_PLATFORM, 4, (90e3, 400e3), (0.04, 0.7)),
         (piece::ORBIT_ARRAY, 18, (50e3, 300e3), (0.02, 0.7)),
@@ -48,7 +58,11 @@ pub(crate) fn orbiters(b: &BaseScene) -> Vec<Orbiter> {
             let tilt = near + (far - near) * h(2) * h(2);
             let round = TAU * h(3);
             // Out from the centre over the mouth is -z.
-            let from = Vec3::new(tilt.sin() * round.cos(), tilt.sin() * round.sin(), -tilt.cos());
+            let from = Vec3::new(
+                tilt.sin() * round.cos(),
+                tilt.sin() * round.sin(),
+                -tilt.cos(),
+            );
             let axis = from
                 .cross(Vec3::new(h(4) - 0.5, h(5) - 0.5, h(6) - 0.5))
                 .normalize_or(Vec3::X);
@@ -63,7 +77,8 @@ pub(crate) fn orbiters(b: &BaseScene) -> Vec<Orbiter> {
             }
             let (turn, size) = match kind {
                 piece::ORBIT_STATION => (
-                    Quat::from_rotation_arc(Vec3::Y, dir) * Quat::from_rotation_y(t * 0.01 * (1.0 + h(8))),
+                    Quat::from_rotation_arc(Vec3::Y, dir)
+                        * Quat::from_rotation_y(t * 0.01 * (1.0 + h(8))),
                     1.0 + 0.6 * h(9),
                 ),
                 piece::ORBIT_SPIRE => (Quat::from_rotation_arc(Vec3::Y, dir), 0.9 + 0.4 * h(9)),
@@ -76,7 +91,13 @@ pub(crate) fn orbiters(b: &BaseScene) -> Vec<Orbiter> {
                     1.0,
                 ),
             };
-            out.push(Orbiter { piece: kind, at, turn, size, tone: h(10) });
+            out.push(Orbiter {
+                piece: kind,
+                at,
+                turn,
+                size,
+                tone: h(10),
+            });
         }
     }
     out
@@ -95,7 +116,11 @@ mod tests {
         assert!(!seen.is_empty());
         let centre = Vec3::new(0.0, 0.0, b.centre as f32);
         for o in &seen {
-            assert!((o.at - centre).length() > b.world as f32 + 40e3, "{:?}", o.at);
+            assert!(
+                (o.at - centre).length() > b.world as f32 + 40e3,
+                "{:?}",
+                o.at
+            );
         }
         // From over the far side of the world, those over the mouth hide.
         b.ship = [0.0, 0.0, b.centre * 2.0 + 400_000.0];

@@ -8,9 +8,9 @@
 //! timed).
 
 use super::system::{Kind, System};
-use super::tour::{Phase, Tour};
 #[cfg(test)]
 use super::tour::BaseStage;
+use super::tour::{Phase, Tour};
 use super::voyage::{self, Event};
 use super::{Solar, system_for, tour};
 
@@ -73,7 +73,10 @@ fn orbits(tour: &Tour) -> Vec<(Kind, f64)> {
                 Some(m) => planet.moons.get(m)?.kind,
                 None => planet.kind,
             };
-            let s = tour.segments.iter().find(|s| s.phase == Phase::High(*stop))?;
+            let s = tour
+                .segments
+                .iter()
+                .find(|s| s.phase == Phase::High(*stop))?;
             Some((kind, s.start + s.duration * 0.5))
         })
         .collect()
@@ -82,18 +85,27 @@ fn orbits(tour: &Tour) -> Vec<(Kind, f64)> {
 /// Tour seeds that between them orbit every kind of world any tour does,
 /// greedily, the fewest first found: each with the kinds it is for.
 fn world_cover() -> Vec<(u64, Vec<(Kind, f64)>)> {
-    let tours: Vec<(u64, Vec<(Kind, f64)>)> = (0..SEARCH).map(|seed| (seed, orbits(&seeded(seed)))).collect();
+    let tours: Vec<(u64, Vec<(Kind, f64)>)> = (0..SEARCH)
+        .map(|seed| (seed, orbits(&seeded(seed))))
+        .collect();
     let mut wanted: Vec<Kind> = Kind::ALL
         .iter()
         .copied()
-        .filter(|k| tours.iter().any(|(_, o)| o.iter().any(|(kind, _)| kind == k)))
+        .filter(|k| {
+            tours
+                .iter()
+                .any(|(_, o)| o.iter().any(|(kind, _)| kind == k))
+        })
         .collect();
     let mut cover = Vec::new();
     while !wanted.is_empty() {
         let Some((seed, orbits)) = tours
             .iter()
             .max_by_key(|(seed, o)| {
-                let new = wanted.iter().filter(|k| o.iter().any(|(kind, _)| kind == *k)).count();
+                let new = wanted
+                    .iter()
+                    .filter(|k| o.iter().any(|(kind, _)| kind == *k))
+                    .count();
                 (new, std::cmp::Reverse(*seed))
             })
             .cloned()
@@ -175,7 +187,11 @@ impl Solar {
         if k == 0 || self.diagnosis.is_none() {
             let begun = std::time::Instant::now();
             let steps = plan();
-            tracing::info!(steps = steps.len(), ms = begun.elapsed().as_millis() as u64, "benchmark plan for the solar tour");
+            tracing::info!(
+                steps = steps.len(),
+                ms = begun.elapsed().as_millis() as u64,
+                "benchmark plan for the solar tour"
+            );
             if let Some(d) = self.diagnosis.take()
                 && let Some(kept) = d.kept
             {
@@ -238,25 +254,52 @@ mod tests {
         let took = begun.elapsed();
         let again = plan();
         assert_eq!(steps.len(), again.len());
-        assert!(steps.iter().zip(&again).all(|(a, b)| a.label == b.label && a.t == b.t && a.source == b.source));
+        assert!(
+            steps
+                .iter()
+                .zip(&again)
+                .all(|(a, b)| a.label == b.label && a.t == b.t && a.source == b.source)
+        );
         for event in Event::ALL {
-            assert_eq!(steps.iter().filter(|s| s.source == Source::Event(event)).count(), 2, "{event:?}");
+            assert_eq!(
+                steps
+                    .iter()
+                    .filter(|s| s.source == Source::Event(event))
+                    .count(),
+                2,
+                "{event:?}"
+            );
         }
         for stage in BaseStage::ALL {
             let name = format!("starbase {stage:?}");
             assert!(steps.iter().any(|s| s.label.contains(&name)), "{stage:?}");
         }
-        let worlds: Vec<&str> = steps.iter().filter(|s| s.label.starts_with("world")).map(|s| s.label.as_str()).collect();
+        let worlds: Vec<&str> = steps
+            .iter()
+            .filter(|s| s.label.starts_with("world"))
+            .map(|s| s.label.as_str())
+            .collect();
         // Every kind any tour orbits; moons only ever seen from their
         // planet's orbit are in those steps' frames.
-        let orbited: std::collections::HashSet<Kind> =
-            (0..SEARCH).flat_map(|seed| orbits(&seeded(seed))).map(|(kind, _)| kind).collect();
+        let orbited: std::collections::HashSet<Kind> = (0..SEARCH)
+            .flat_map(|seed| orbits(&seeded(seed)))
+            .map(|(kind, _)| kind)
+            .collect();
         for kind in orbited.iter() {
-            assert!(worlds.iter().any(|w| w.contains(kind.name())), "{kind:?} in {worlds:?}");
+            assert!(
+                worlds.iter().any(|w| w.contains(kind.name())),
+                "{kind:?} in {worlds:?}"
+            );
         }
         assert!(orbited.len() >= 10);
-        let systems: std::collections::HashSet<String> = steps.iter().map(|s| format!("{:?}", s.source)).collect();
-        println!("{} steps over {} tours, {} kinds of world, planned in {took:?}", steps.len(), systems.len(), worlds.len());
+        let systems: std::collections::HashSet<String> =
+            steps.iter().map(|s| format!("{:?}", s.source)).collect();
+        println!(
+            "{} steps over {} tours, {} kinds of world, planned in {took:?}",
+            steps.len(),
+            systems.len(),
+            worlds.len()
+        );
         for s in &steps {
             println!("  {:?} {} t={:.1}", s.source, s.label, s.t);
         }

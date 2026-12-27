@@ -1480,7 +1480,11 @@ fn starbase_orbiters() {
     std::fs::create_dir_all(&dir).expect("a screenshot directory");
     let gpu = crate::gpu::headless().expect("a GPU adapter");
     let seed = (0..600u64)
-        .find(|&s| Tour::new(System::generate(s), System::generate(s + 1)).base.is_some())
+        .find(|&s| {
+            Tour::new(System::generate(s), System::generate(s + 1))
+                .base
+                .is_some()
+        })
         .expect("a tour with a starbase");
     let mut solar = Solar::with_seed(&gpu, seed);
     wait_for_models(&mut solar, &gpu);

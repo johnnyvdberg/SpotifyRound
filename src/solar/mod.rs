@@ -19,8 +19,8 @@
 mod bake;
 
 mod bodies;
-mod diagnose;
 pub mod console;
+mod diagnose;
 mod encounters;
 mod frame;
 pub mod labels;

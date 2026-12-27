@@ -735,7 +735,10 @@ impl Visual for Microscope {
         (self.origin, self.offset, self.pending) = (slide as i64, slide as i64, 0);
         self.since = clock - (CHANGE + held);
         let s = &SLIDES[index];
-        Some((format!("{} · {}", s.name, s.objectives[objective].0), Some(clock)))
+        Some((
+            format!("{} · {}", s.name, s.objectives[objective].0),
+            Some(clock),
+        ))
     }
 
     fn hud(&self) -> Option<Hud> {

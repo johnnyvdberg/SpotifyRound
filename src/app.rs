@@ -110,12 +110,14 @@ pub fn run(settings: Settings) -> Result<()> {
     visuals::spawn(
         window.as_weak(),
         graphics,
-        shared.visualizer_active.clone(),
-        shared.idle_scene.clone(),
-        shared.idle_scenes.clone(),
-        shared.idle_travel.clone(),
-        shared.idle_orders.clone(),
-        shared.diagnose.clone(),
+        visuals::Controls {
+            running: shared.visualizer_active.clone(),
+            scene: shared.idle_scene.clone(),
+            available: shared.idle_scenes.clone(),
+            travel: shared.idle_travel.clone(),
+            orders: shared.idle_orders.clone(),
+            diagnose: shared.diagnose.clone(),
+        },
     );
 
     runtime.block_on(shared.bootstrap());
@@ -2400,6 +2402,12 @@ impl Shared {
     /// A tap on the visuals: back to the player, and stay there until playback
     /// changes.
     fn dismiss_visualizer(self: &Arc<Self>) {
+        // A benchmark asked for and not yet begun (the scenes still
+        // building) is forgotten, not run at the next screensaver.
+        self.diagnose
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         {
             let mut model = self.lock();
             model.idle.dismiss();

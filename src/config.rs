@@ -180,10 +180,15 @@ pub fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     {
         use std::io::Write as _;
         use std::os::unix::fs::OpenOptionsExt;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // One name per write, so two writes of the same file at once (a
+        // token refresh during a login) never share or remove each other's.
+        static WRITES: AtomicU64 = AtomicU64::new(0);
         let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".{}.tmp", std::process::id()));
+        let n = WRITES.fetch_add(1, Ordering::Relaxed);
+        name.push(format!(".{}.{n}.tmp", std::process::id()));
         let staged = path.with_file_name(name);
-        // Left by a crash of a process with the same id: never reuse it.
+        // Left by a crash of an earlier process with the same id: never reuse it.
         let _ = fs::remove_file(&staged);
         let written = fs::OpenOptions::new()
             .write(true)
@@ -213,7 +218,8 @@ mod tests {
     #[test]
     fn private_files_are_never_readable_by_others() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("spotify-round-private-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("spotify-round-private-{}", std::process::id()));
         let path = dir.join("nested").join("tokens.json");
         write_private(&path, b"first").unwrap();
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;

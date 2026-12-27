@@ -3419,7 +3419,10 @@ impl Visual for Nautilus {
         self.visit?;
         let id = *self.seabed.order.get(step)?;
         let clock = crate::voyage::leg_seconds(step, 0.5);
-        Some((format!("sea {:02} · {}", step + 1, sea_title(id)), Some(clock)))
+        Some((
+            format!("sea {:02} · {}", step + 1, sea_title(id)),
+            Some(clock),
+        ))
     }
 
     fn seas(&self) -> Option<(Vec<&'static str>, usize)> {

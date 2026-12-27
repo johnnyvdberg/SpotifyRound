@@ -22,7 +22,9 @@
 //!   (`frame_ms`); every frame's raw figures are kept.
 //! - The V3D's own engine counters over the step (`gpu_stats`): binning
 //!   (geometry) and render (pixels) busy time a frame. Timer queries where
-//!   the adapter has them instead (`gpu_timer_ms`).
+//!   the adapter has them instead (`gpu_timer_ms`, with
+//!   `SPOTIFY_ROUND_PROFILE=1`; only the Nautilus draws in a profiled pass,
+//!   so it is empty for the other scenes).
 //! - The SoC's temperature, clocks and throttling at each step, to tell a
 //!   slow step from a hot or throttled machine.
 //! - A baseline before the first step: the GPU busy time a second with no
@@ -57,9 +59,10 @@ pub struct Request {
 
 /// The diagnostics folder beside the config file at `config`.
 pub fn folder_for(config: &Path) -> PathBuf {
-    config
-        .parent()
-        .map_or_else(|| PathBuf::from("diagnostics"), |dir| dir.join("diagnostics"))
+    config.parent().map_or_else(
+        || PathBuf::from("diagnostics"),
+        |dir| dir.join("diagnostics"),
+    )
 }
 
 /// Figures over a run of times, ms.
@@ -114,7 +117,9 @@ pub struct Step {
     /// The V3D's binning and render engines' busy time a frame.
     pub gpu_bin_ms: Option<f32>,
     pub gpu_render_ms: Option<f32>,
-    /// Timer queries' GPU time, the last frame's, where the adapter has them.
+    /// Timer queries' GPU time, the median of the step's frames, where the
+    /// adapter has them and the scene draws in a profiled pass (the
+    /// Nautilus); `None` otherwise, never another step's.
     pub gpu_timer_ms: Option<f32>,
     pub over_budget: usize,
     pub over_double: usize,
@@ -138,12 +143,17 @@ pub struct Clocks {
 }
 
 fn read(path: &str) -> Option<String> {
-    std::fs::read_to_string(path).ok().map(|s| s.trim().to_owned())
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_owned())
 }
 
 /// `vcgencmd`'s answer, where it is installed.
 fn vcgencmd(args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("vcgencmd").args(args).output().ok()?;
+    let out = std::process::Command::new("vcgencmd")
+        .args(args)
+        .output()
+        .ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
@@ -397,7 +407,11 @@ mod tests {
         };
         let mut report = Report {
             started_unix: 7,
-            steps: vec![step("Solar", "a", 10.0), step("Solar", "b", 30.0), step("Globe", "c", 5.0)],
+            steps: vec![
+                step("Solar", "a", 10.0),
+                step("Solar", "b", 30.0),
+                step("Globe", "c", 5.0),
+            ],
             ..Report::default()
         };
         report.summarise();

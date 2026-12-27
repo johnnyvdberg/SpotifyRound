@@ -55,7 +55,19 @@ pub struct Mark {
 }
 
 impl Drop for Mark {
+    /// Back to the pool only once the GPU has reached it: a mark given up
+    /// on (`wait_for` timed out) still has its callback to come, which would
+    /// fill in the slot for whichever later mark had it. Such a slot is let
+    /// go, and freed when the callback runs.
     fn drop(&mut self) {
+        let reached = self
+            .slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some();
+        if !reached {
+            return;
+        }
         self.pool
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -170,6 +182,16 @@ impl Graphics {
             .last_gpu_ms
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// [`Graphics::gpu_ms`], taken: `None` until a profiled pass reports
+    /// again. For a benchmark, so a step never reads an earlier one's.
+    pub fn take_gpu_ms(&self) -> Option<f32> {
+        self.profiler.as_ref()?;
+        self.last_gpu_ms
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
     }
 
     /// The pipeline cache to create pipelines with, where there is one.
