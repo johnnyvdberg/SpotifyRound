@@ -192,9 +192,13 @@ impl Scene {
         } else {
             available & ((1u64 << Self::ALL.len()) - 1)
         };
-        if mask == 0 {
-            return Self::ALL[0];
-        }
+        // Nothing built yet (the first minute after start-up): any scene,
+        // which is then built first while the screen says it is starting.
+        let mask = if mask == 0 {
+            (1u64 << Self::ALL.len().min(63)) - 1
+        } else {
+            mask
+        };
         let count = mask.count_ones();
         let mut roll = rand::rng().next_u32() % count;
         for scene in Self::ALL {
@@ -311,10 +315,17 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
             // shaders: on the Pi that takes a while.
             let (finished, built) = std::sync::mpsc::channel();
             let builder = gpu.clone();
+            let wanted = scene.clone();
             let started = std::thread::Builder::new()
                 .name("visualizer build".into())
                 .spawn(move || {
-                    for candidate in Scene::ALL {
+                    // The scene wanted now first (the one the visualizer is
+                    // waiting to show), then the rest in order.
+                    let mut left: Vec<Scene> = Scene::ALL.to_vec();
+                    while !left.is_empty() {
+                        let want = wanted.load(Ordering::Relaxed);
+                        let at = left.iter().position(|s| s.index() == want).unwrap_or(0);
+                        let candidate = left.remove(at);
                         let begun = Instant::now();
                         let renderer = candidate.build(&builder);
                         let seconds = begun.elapsed().as_secs_f32();
@@ -334,12 +345,17 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
             let mut renderers: Vec<Option<Box<dyn Visual>>> =
                 (0..Scene::ALL.len()).map(|_| None).collect();
             let mut mask = 0u64;
+            // Scenes that could not be built: never waited for.
+            let mut failed = 0u64;
             let mut building = true;
+            // The scene the screen says is starting (`set_idle_starting`).
+            let mut starting: Option<usize> = None;
             let mut slots = 0;
             // Take in whatever finished building since last time, and show the UI
             // its render targets. Returns false once the window has gone.
             let take_built = |renderers: &mut Vec<Option<Box<dyn Visual>>>,
                                   mask: &mut u64,
+                                  failed: &mut u64,
                                   building: &mut bool,
                                   slots: &mut usize| {
                 let mut fresh = false;
@@ -350,6 +366,8 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
                                 *mask |= 1 << candidate.index();
                                 renderers[candidate.index()] = Some(renderer);
                                 fresh = true;
+                            } else {
+                                *failed |= 1 << candidate.index();
                             }
                         }
                         Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -420,17 +438,34 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
             let mut notice: Option<Instant> = None;
 
             loop {
-                if !take_built(&mut renderers, &mut mask, &mut building, &mut slots) {
+                if !take_built(&mut renderers, &mut mask, &mut failed, &mut building, &mut slots) {
                     return;
                 }
-                if mask == 0 {
-                    if !building {
+                if mask == 0 && !building {
+                    return;
+                }
+                // The scene wanted still being built: the screen says it is
+                // starting (its picture, from the chooser), rather than show
+                // black or another scene and cut to it when it is ready.
+                let wanted = scene.load(Ordering::Relaxed).min(Scene::ALL.len() - 1);
+                let waiting = (mask & (1 << wanted) == 0 && failed & (1 << wanted) == 0 && building)
+                    || mask == 0;
+                let now_starting = (waiting && running.load(Ordering::Relaxed)).then_some(wanted);
+                if now_starting != starting {
+                    starting = now_starting;
+                    let shown = starting.map_or(-1, |s| s as i32);
+                    if ui
+                        .upgrade_in_event_loop(move |ui| ui.set_idle_starting(shown))
+                        .is_err()
+                    {
                         return;
                     }
-                    // Nothing to draw yet.
-                    std::thread::sleep(Duration::from_millis(100));
+                }
+                if waiting {
+                    std::thread::sleep(Duration::from_millis(50));
                     last = Instant::now();
                     deadline = last;
+                    active = usize::MAX;
                     continue;
                 }
                 if !running.load(Ordering::Relaxed) {
@@ -1329,8 +1364,10 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_mask_still_offers_a_scene() {
-        assert_eq!(Scene::random(0), Scene::ALL[0]);
+    fn an_empty_mask_offers_any_scene() {
+        let picked: std::collections::HashSet<usize> =
+            (0..400).map(|_| Scene::random(0).index()).collect();
+        assert_eq!(picked.len(), Scene::ALL.len(), "{picked:?}");
     }
 
     #[test]

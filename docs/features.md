@@ -70,6 +70,11 @@ Swipe down on the player to summon the visualiser, swipe left or right on the di
 the next sea or back (on the telescope to the next target, on the microscope to the next slide),
 and tap anywhere to fade back.
 
+Right after start-up the scenes are still being built (on the Pi, a few seconds each). The one
+wanted is built first, and until it is ready the screen shows its picture from the chooser and says
+it is starting, rather than staying black or showing another scene and cutting away from it. A
+screensaver that comes up before anything is built picks from every scene, not always the Earth.
+
 **Run benchmark**, at the foot of the screensaver chooser, sends every scene through everything it
 shows, always the same frames, timing each step, and writes a report beside the config file (see
 [docs/benchmarking.md](benchmarking.md#the-in-app-benchmark)).

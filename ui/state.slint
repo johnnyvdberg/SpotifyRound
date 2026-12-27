@@ -149,6 +149,10 @@ export global Idle {
     // in the scene at zero opacity: hiding and showing it again leaves stale
     // pixels behind on some compositors.
     in-out property <float> fade: 0;
+    // The scene waiting to show while it is still being built (its index in
+    // the chooser's order), or -1: the screen shows its picture and says it
+    // is starting.
+    in-out property <int> starting: -1;
     // Which visualisation is showing, and the size to draw its frame at. Scenes
     // are picked at random from the renderers that are available.
     in-out property <int> scene: 0;

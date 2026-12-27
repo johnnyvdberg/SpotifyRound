@@ -234,6 +234,9 @@ pub trait WindowExt: Sized {
     /// The seas of the dive's circuit in order, and the one it is in or bound
     /// for; none for a scene without a journey.
     fn set_seas(&self, names: &[&str], here: usize);
+    /// The scene the visualizer is waiting to show while it is still being
+    /// built (`Scene::index`), or -1 for none.
+    fn set_idle_starting(&self, scene: i32);
     /// The text a scene lays over its frame; empty strings hide it.
     fn set_idle_hud(&self, hud: &crate::solar::Hud);
     /// What the ship's terminal shows; none for a scene without one, which
@@ -409,6 +412,10 @@ impl WindowExt for AppWindow {
         }
         // Kept while hidden too, so a long press saves where the dive is now.
         stats.set_place(place.into());
+    }
+
+    fn set_idle_starting(&self, scene: i32) {
+        self.global::<Idle>().set_starting(scene);
     }
 
     fn set_seas(&self, names: &[&str], here: usize) {
@@ -1180,6 +1187,14 @@ mod preview {
         window.global::<App>().set_choosing(true);
         save(&window, &soft, "14-scene-picker");
         window.global::<App>().set_choosing(false);
+
+        // A scene still being built after start-up: its picture, and that
+        // it is starting.
+        window.set_idle(true, 1.0);
+        window.set_idle_starting(1);
+        save(&window, &soft, "15-scene-starting");
+        window.set_idle_starting(-1);
+        window.set_idle(false, 0.0);
 
         // ---- the solar tour, with its HUD ----
         let (pixels, hud, labels) = crate::solar::tests::render_once(11, "-high-orbit");

@@ -106,7 +106,7 @@ export component IdleScreen inherits Rectangle {
         height: Idle.frame-size;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        visible: Idle.fade > 0;
+        visible: Idle.fade > 0 && Idle.starting < 0;
 
         Image {
             width: 100%;
@@ -116,6 +116,58 @@ export component IdleScreen inherits Rectangle {
         }
 
 
+    }
+
+    // While the scene wanted is still being built (the first minute after
+    // start-up on the Pi): its window from the chooser, breathing, and its
+    // name, so the screen says what is coming instead of staying black.
+    if Idle.starting >= 0 && Idle.fade > 0 : Rectangle {
+        property <[image]> pictures: [
+            @image-url("../images/scenes/earth.png"),
+            @image-url("../images/scenes/nautilus.png"),
+            @image-url("../images/scenes/solar.png"),
+            @image-url("../images/scenes/observatory.png"),
+            @image-url("../images/scenes/microscope.png"),
+        ];
+        property <[string]> names: [
+            "The Earth", "The Nautilus", "The Solar tour", "The Observatory", "The Microscope",
+        ];
+        // A slow breath, 2.4 s round.
+        property <float> breath: 0.5 + 0.5 * Math.sin(animation-tick() / 2400ms * 360deg);
+        width: 100%;
+        height: 100%;
+        opacity: Idle.fade;
+
+        Image {
+            x: (parent.width - self.width) / 2;
+            y: 380px;
+            width: 260px;
+            height: 260px;
+            source: parent.pictures[Idle.starting];
+            opacity: 0.72 + 0.28 * parent.breath;
+        }
+        Text {
+            x: 0;
+            y: 676px;
+            width: parent.width;
+            text: parent.names[Idle.starting];
+            color: Theme.ink;
+            font-family: Theme.font;
+            font-size: 30px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+        Text {
+            x: 0;
+            y: 722px;
+            width: parent.width;
+            text: "Starting…";
+            color: Theme.ink;
+            opacity: 0.45 + 0.35 * parent.breath;
+            font-family: Theme.font;
+            font-size: 20px;
+            horizontal-alignment: center;
+        }
     }
 
     // A scene's heads-up display, at the top of the circle, on one line: its
