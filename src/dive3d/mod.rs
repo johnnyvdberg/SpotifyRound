@@ -61,10 +61,6 @@ const ICE_BAKE_SIZE: f32 = 64.0;
 const ICE_BAKE_RES: u32 = 512;
 const ICE_BAKE_HALF: f32 = ICE_BAKE_SIZE * 0.5;
 
-/// The size the sea is rendered at before Slint scales it to the panel. The
-/// low-spec references all expose this (URP's Render Scale, Godot's
-/// `scaling_3d/scale`); one draws it whole by default and a benchmark can ask
-/// for less with `SPOTIFY_ROUND_RENDER_SCALE`.
 /// The benchmark's moments of the salon, on the visit's own circuit: the
 /// first leg seen from the bow and from the stern, and the first crossing
 /// between windows, as the shutters close (the salon drawn and the sea
@@ -72,7 +68,7 @@ const ICE_BAKE_HALF: f32 = ICE_BAKE_SIZE * 0.5;
 /// with them all shut.
 fn salon_steps(seed: f32, order: &[usize]) -> Vec<(String, f64)> {
     use crate::voyage::{LEG, leg_seconds};
-    use helm::windows::{TRANSIT, Window, window};
+    use helm::windows::{Window, crossing, first_change, window};
     let legs = order.len() as i64;
     let title = |leg: i64| sea_title(order[leg.rem_euclid(legs) as usize]);
     let mut steps = Vec::new();
@@ -84,10 +80,8 @@ fn salon_steps(seed: f32, order: &[usize]) -> Vec<(String, f64)> {
             ));
         }
     }
-    if let Some(b) = (1..legs).find(|&b| window(seed, b - 1) != window(seed, b)) {
-        // As `windows::look` has it: border `b` is centred 0.05 of a leg
-        // before the leg begins, the crossing `TRANSIT` long about it.
-        let at = |s: f64| leg_seconds(0, b as f64 - 0.05 + (s - 0.5) * TRANSIT / LEG);
+    if let Some(b) = first_change(seed, legs) {
+        let at = |s: f64| leg_seconds(0, crossing(b, s) / LEG);
         let way = format!("{:?} to {:?}", window(seed, b - 1), window(seed, b)).to_lowercase();
         steps.push((format!("salon, shutters closing · {way}"), at(0.30)));
         steps.push((format!("salon, shuttered · {way}"), at(0.50)));
@@ -95,6 +89,10 @@ fn salon_steps(seed: f32, order: &[usize]) -> Vec<(String, f64)> {
     steps
 }
 
+/// The size the sea is rendered at before Slint scales it to the panel. The
+/// low-spec references all expose this (URP's Render Scale, Godot's
+/// `scaling_3d/scale`); one draws it whole by default and a benchmark can ask
+/// for less with `SPOTIFY_ROUND_RENDER_SCALE`.
 fn render_size() -> u32 {
     let scale = std::env::var("SPOTIFY_ROUND_RENDER_SCALE")
         .or_else(|_| std::env::var("DIVE3D_RENDER_SCALE"))
@@ -2499,6 +2497,10 @@ impl Nautilus {
         let pose = self.helm.steer(&self.seabed, voyage, seconds);
         self.seconds = seconds;
         self.pose = Some(pose);
+        // Behind the salon's shutters nothing outside it is built, streamed
+        // or drawn: no seabed, tunnel, ice or open water (`world::build`
+        // places the salon alone).
+        let outside = !pose.blind();
         let t = seconds.rem_euclid(6_000.0) as f32;
         let world = World {
             seabed: &self.seabed,
@@ -2531,7 +2533,7 @@ impl Nautilus {
         // re-bake only when the camera has moved far enough that the margin
         // is gone (16 of the 64 units).
         let camera = [pose.pos[0], pose.pos[2]];
-        let stale = self.ice_visit != Some(visit)
+        let stale = outside && self.ice_visit != Some(visit)
             || match self.ice_centre {
                 None => true,
                 Some(c) => (camera[0] - c[0]).hypot(camera[1] - c[1]) > 16.0,
@@ -2567,11 +2569,15 @@ impl Nautilus {
         phase.next(tracing::trace_span!("dive3d terrain"));
         self.terrain.set_coarse(self.skips(part::COARSE_SEABED));
         let ground = &self.ground;
-        let tiles = self.terrain.update(&world, |slot, points| {
-            let at = slot as usize * terrain::VERTICES * std::mem::size_of::<terrain::Point>();
-            gpu.queue
-                .write_buffer(ground, at as u64, bytemuck::cast_slice(points));
-        });
+        let tiles = if outside {
+            self.terrain.update(&world, |slot, points| {
+                let at = slot as usize * terrain::VERTICES * std::mem::size_of::<terrain::Point>();
+                gpu.queue
+                    .write_buffer(ground, at as u64, bytemuck::cast_slice(points));
+            })
+        } else {
+            Vec::new()
+        };
         #[cfg(test)]
         let terrain_done = clock.elapsed();
         phase.next(tracing::trace_span!("dive3d order"));
@@ -2850,7 +2856,7 @@ impl Nautilus {
         // The tunnel is in world space already: one instance that moves nothing.
         let tunnel_count = self.frame.tunnel_indices.len().min(MAX_TUNNEL_INDICES) as u32;
         let tunnel_fits =
-            !pose.blind && tunnel_count > 0 && self.frame.tunnel.len() <= MAX_TUNNEL_VERTICES;
+            outside && tunnel_count > 0 && self.frame.tunnel.len() <= MAX_TUNNEL_VERTICES;
         let tunnel_drawn = tunnel_fits && all.len() < MAX_INSTANCES;
         let tunnel_instance = all.len() as u32;
         if tunnel_drawn {
@@ -3107,13 +3113,11 @@ impl Nautilus {
                 // What is fully there goes first, so the seabed behind it, and
                 // every other model, can be skipped before it is shaded.
                 pass.set_vertex_buffer(1, this.instances.slice(..));
-                // Behind the salon's shutters the seabed is not drawn.
-                let tiles: &[_] = if pose.blind { &[] } else { &tiles };
                 let draw_terrain = |pass: &mut wgpu::RenderPass| {
                     pass.set_pipeline(&this.terrain_pipeline);
                     pass.set_vertex_buffer(0, this.ground.slice(..));
                     pass.set_index_buffer(this.ground_indices.slice(..), wgpu::IndexFormat::Uint32);
-                    for &slot in tiles {
+                    for &slot in &tiles {
                         let base = slot as i32 * terrain::VERTICES as i32;
                         pass.draw_indexed(0..this.ground_count, base, 0..1);
                     }
@@ -3306,7 +3310,7 @@ impl Nautilus {
                 // The open water, before the things that fade into it: it
                 // shades only the pixels nothing solid has covered, and the
                 // fading models blend over it.
-                if !this.skips(part::BACKGROUND) {
+                if outside && !this.skips(part::BACKGROUND) {
                     pass.set_pipeline(if this.skips(part::CHEAP_WATER) {
                         &this.background_cheap
                     } else if this.skips(part::SHIMMER_WATER) {

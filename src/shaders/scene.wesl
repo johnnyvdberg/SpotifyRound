@@ -1061,8 +1061,8 @@ fn vs_model(v: Model, i: Instance) -> Lit {
         // the band a stone takes it to would be all of it. Its height is
         // its matrix's reach up (the models span -1 to 1), and the band's
         // top (`fs_model`, 0.05 over the line) is brought down to match.
-        let rise = abs(i.m1.x) + abs(i.m1.y) + abs(i.m1.z);
-        out.floor_y -= max(0.05 - 0.6 * rise, 0.0);
+        let stands = abs(c0.y) + abs(c1.y) + abs(c2.y);
+        out.floor_y -= max(0.05 - 0.6 * stands, 0.0);
     }
     // The foot of a grounded thing, where it is bedded in the sand, is lit
     // as the sand round it is, from above, and the sand's colour it takes

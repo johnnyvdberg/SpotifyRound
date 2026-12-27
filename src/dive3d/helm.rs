@@ -80,11 +80,15 @@ pub struct Pose {
     pub indoors: bool,
     /// How far shut each window's iron shutters are, port, bow and stern.
     pub shutters: [f32; 3],
-    /// Whether all three are shut: then no sea is placed or drawn.
-    pub blind: bool,
 }
 
 impl Pose {
+    /// Whether all three shutters are shut: then nothing outside the salon
+    /// is placed or drawn.
+    pub fn blind(&self) -> bool {
+        self.shutters == [1.0; 3]
+    }
+
     /// A level boat at (x, y), for tests that need a pose without a voyage.
     #[cfg(test)]
     pub fn level(x: f32, y: f32) -> Self {
@@ -104,7 +108,6 @@ impl Pose {
             ],
             indoors: false,
             shutters: [0.0; 3],
-            blind: false,
         }
     }
 }
@@ -689,19 +692,18 @@ impl Helm {
         // of, not the eye's turn: across the salon it changes once, behind
         // the shutters, rather than turning with the eye and the scenery
         // near the track coming and going as it does.
-        let (st, ct) = look.keeping().turn().sin_cos();
+        let (sk, ck) = look.keeping().turn().sin_cos();
         Pose {
             pos,
             basis,
             vel,
-            abeam: [ct * sa + st * ca, ct * ca - st * sa],
+            abeam: [ck * sa + sk * ca, ck * ca - sk * sa],
             depth: depth_reading(pos[1]),
-            lane: ct < 0.7,
+            lane: ck < 0.7,
             view: eye.view,
             hull: [middle, nose, up, port],
             indoors: eye.indoors,
             shutters: windows::Window::ALL.map(|w| look.shut(w)),
-            blind: look.blind(),
         }
     }
 

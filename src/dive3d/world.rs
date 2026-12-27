@@ -2856,7 +2856,7 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
     frame.clear();
     // With the salon's shutters all shut nothing of the sea shows: the
     // salon alone, and the cache kept for when they open.
-    if world.pose.blind {
+    if world.pose.blind() {
         salon(world, frame);
         return;
     }

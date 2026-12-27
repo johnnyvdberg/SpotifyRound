@@ -210,7 +210,7 @@ impl Look {
     /// The window whose way the sea is kept clear for: the first until
     /// the shutters are all shut, the second from then on.
     pub fn keeping(&self) -> Window {
-        if self.settled() || self.s >= 0.5 {
+        if self.s >= 0.5 * (SHUT[1] + SHUT[2]) {
             self.to
         } else {
             self.from
@@ -232,20 +232,35 @@ impl Look {
         }
     }
 
-    /// Whether all three are shut, and nothing of the sea shows.
+    /// Whether all three are shut, and nothing of the sea shows: as
+    /// [`super::Pose::blind`] reads them.
+    #[cfg(test)]
     pub fn blind(&self) -> bool {
         !self.settled() && (SHUT[1]..=SHUT[2]).contains(&self.s)
     }
 }
 
+/// How far before leg `b` begins, in legs, the border into it is centred:
+/// the middle of the blend into it (`voyage::Biome::graded`).
+const BORDER: f64 = 0.05;
+
+/// How far along the voyage the eye is `s` of the way across border `b`'s
+/// crossing (`look`'s inverse).
+pub fn crossing(b: i64, s: f64) -> f64 {
+    (b as f64 - BORDER) * LEG + (s - 0.5) * TRANSIT
+}
+
+/// The first border in the first `legs` at which the window changes.
+pub fn first_change(seed: f32, legs: i64) -> Option<i64> {
+    (1..legs).find(|&b| window(seed, b - 1) != window(seed, b))
+}
+
 /// Which window the eye is at `x` along the voyage, or how far it is on its
 /// way from one to the next.
 pub fn look(seed: f32, x: f64) -> Look {
-    // Border `b` is in the middle of the blend into leg `b`
-    // (`voyage::Biome::graded`).
-    let u = x / LEG + 0.05;
+    let u = x / LEG + BORDER;
     let b = u.round() as i64;
-    let s = ((x - (b as f64 - 0.05) * LEG) / TRANSIT + 0.5) as f32;
+    let s = ((x - crossing(b, 0.5)) / TRANSIT + 0.5) as f32;
     if (0.0..1.0).contains(&s) {
         let (from, to) = (window(seed, b - 1), window(seed, b));
         if from != to {
@@ -388,15 +403,15 @@ mod tests {
                         to,
                         s: k as f32 / 1000.0,
                     };
-                    if look.blind() {
-                        assert!(Window::ALL.iter().all(|&w| look.shut(w) >= 1.0 - 1e-6));
-                    }
+                    // `Pose::blind` reads the shutters themselves.
+                    let shut = Window::ALL.map(|w| look.shut(w)) == [1.0; 3];
+                    assert_eq!(look.blind(), shut, "{look:?}");
                     if look.keeping() != kept {
                         assert!(look.blind(), "{from:?} to {to:?} changes at {}", look.s);
                         kept = look.keeping();
                     }
-                    let glass = eye(&look).at == from.glass() || eye(&look).at == to.glass();
-                    if glass {
+                    let at = eye(&look).at;
+                    if at == from.glass() || at == to.glass() {
                         assert!(look.shut(from) == 0.0 || look.shut(to) == 0.0);
                     }
                 }
@@ -429,14 +444,14 @@ mod tests {
         let legs: Vec<Window> = (0..72).map(|n| window(seed, n)).collect();
         let changes = legs.windows(2).filter(|p| p[0] != p[1]).count();
         assert!((10..40).contains(&changes), "{changes} changes in 72 legs");
-        for w in [Window::Port, Window::Bow, Window::Stern] {
+        for w in Window::ALL {
             assert!(legs.contains(&w), "{w:?} never used");
         }
         for b in 1..72_i64 {
             if legs[b as usize - 1] == legs[b as usize] {
                 continue;
             }
-            let centre = (b as f64 - 0.05) * LEG;
+            let centre = crossing(b, 0.5);
             for (dx, w) in [(-0.5, legs[b as usize - 1]), (0.5, legs[b as usize])] {
                 let edge = look(seed, centre + dx * TRANSIT + dx.signum() * 1e-3);
                 assert_eq!(eye(&edge).at, w.glass());
@@ -455,10 +470,8 @@ mod tests {
     #[test]
     fn the_eye_crosses_at_its_own_pace() {
         let seed = 0.37;
-        let b = (1..72)
-            .find(|&b| window(seed, b - 1) != window(seed, b))
-            .unwrap();
-        let centre = (b as f64 - 0.05) * LEG;
+        let b = first_change(seed, 72).unwrap();
+        let centre = crossing(b, 0.5);
         let (from, to) = (window(seed, b - 1), window(seed, b));
         // At cruising pace it keeps step with the voyage.
         let dt = 1.0 / 60.0;
@@ -498,8 +511,8 @@ mod tests {
     /// On its way the eye stays inside the salon, clear of its walls.
     #[test]
     fn the_eye_keeps_inside_the_salon() {
-        for from in [Window::Port, Window::Bow, Window::Stern] {
-            for to in [Window::Port, Window::Bow, Window::Stern] {
+        for from in Window::ALL {
+            for to in Window::ALL {
                 if from == to {
                     continue;
                 }
