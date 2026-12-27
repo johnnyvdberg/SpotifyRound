@@ -418,31 +418,6 @@ fn smooth_rate(a: f32, b: f32, v: f32) -> f32 {
     6.0 * t * (1.0 - t) / (b - a)
 }
 
-/// One bubble of a stream that sheds one every `life / stream` seconds: how
-/// far through its life it is, which cohort it came from (for its size and
-/// spread), and how bright it is. The brightness reaches nothing at both ends
-/// of its life, so a bubble is never seen to pop when the stream recycles it.
-struct Bubble {
-    age: f32,
-    cohort: i32,
-    fade: f32,
-}
-
-/// The `index`th bubble of `stream`, at time `t`, each living `life`
-/// seconds: a fixed age for every (t, index), a continuous life, and no
-/// per-frame reconsideration of where it was born. It rises and drifts from
-/// where it was shed, so its own stream's spacing follows its emitter's way.
-fn bubble(index: i32, stream: i32, t: f32, life: f32) -> Bubble {
-    let cycle = t / life + index as f32 / stream as f32;
-    let cohort = cycle.floor() as i32;
-    let age = (cycle - cohort as f32) * life;
-    Bubble {
-        age,
-        cohort,
-        fade: smooth(0.0, 0.08 * life, age) * smooth(life, 0.86 * life, age),
-    }
-}
-
 /// The line the voyage follows across the seabed: a gentle meander in z.
 /// Everything — the biome borders, the far mountains, the cave's tunnel and
 /// the lanes the swimmers keep to — is laid out about it.
@@ -1639,44 +1614,14 @@ impl World<'_> {
 }
 
 /// The least water between a bubble and the salon window: any nearer and a
-/// bubble a few centimetres across is a ring across the glass. Bubbles fade
-/// out over [`BUBBLE_FADE`] units before they reach it, so one that drifts in
-/// is gone before it is huge.
-const BUBBLE_CLEAR: f32 = 1.2;
-const BUBBLE_FADE: f32 = 0.1;
-
-/// How clear of the window's near water a bubble anchored at `p` is: nothing
-/// within [`BUBBLE_CLEAR`], easing in to one by [`BUBBLE_CLEAR`] +
-/// [`BUBBLE_FADE`].
-fn window_near(w: &World, p: [f32; 3]) -> f32 {
-    let d = [
-        p[0] - w.pose.pos[0],
-        p[1] - w.pose.pos[1],
-        p[2] - w.pose.pos[2],
-    ];
-    let distance = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    smooth(BUBBLE_CLEAR, BUBBLE_CLEAR + BUBBLE_FADE, distance)
-}
-
-/// How much of a bubble at `p` is inside the window: one well within it, easing
-/// to nothing just before the cone's side or the near water, so a bubble that
-/// drifts across the brass fades rather than blinking out of the sprite list.
-fn window_fade(w: &World, p: [f32; 3], radius: f32) -> f32 {
-    let d = [
-        p[0] - w.pose.pos[0],
-        p[1] - w.pose.pos[1],
-        p[2] - w.pose.pos[2],
-    ];
-    let dot = |a: [f32; 3]| a[0] * d[0] + a[1] * d[1] + a[2] * d[2];
-    let [right, up, out] = w.pose.basis;
-    let z = dot(out);
-    if z + radius < 0.08 {
-        return 0.0;
-    }
-    let reach = VIEW * z.max(0.0) * 1.08 + radius * 1.1;
-    let lateral = dot(right).hypot(dot(up));
-    smooth(reach, 0.9 * reach, lateral) * window_near(w, p)
-}
+/// bubble a few centimetres across is a ring across the glass. The sprite
+/// shader fades every bubble out over [`BUBBLE_FADE`] before it comes this
+/// near (`vs_sprite`, whose own constants `bubble_constants_match_the_shader`
+/// holds to these), so none is ever on the glass, whoever shed it.
+#[allow(dead_code)]
+pub const BUBBLE_CLEAR: f32 = 1.2;
+#[allow(dead_code)]
+pub const BUBBLE_FADE: f32 = 0.1;
 
 /// The lengths of a frame's lists at one moment.
 struct Mark {
@@ -1688,6 +1633,32 @@ struct Mark {
 }
 
 /// Everything to draw in one frame.
+/// A stream of bubbles from one source ([`Frame::bubbles`]).
+pub struct Bubbles {
+    /// Where they come from, now.
+    pub from: [f32; 3],
+    /// The source's way through the water, x and z, in units a second.
+    pub way: [f32; 2],
+    /// The stream's typical bubble radius in units (one is about 11 m):
+    /// each is from a third of it to two and a half times, most small.
+    pub radius: f32,
+    /// How bright, 0 to 1, with whatever fades the source has.
+    pub bright: f32,
+    /// Seconds from one breath out to the next, each a burst; 0 for a
+    /// steady stream.
+    pub breath: f32,
+    /// For foam too fine to see a bubble of (a wake, a trail): how far
+    /// across a puff of it spreads by the end of its life, in units; each
+    /// sprite is then a soft puff rather than a bubble. 0 for bubbles big
+    /// enough to glint on their own.
+    pub cloud: f32,
+    /// Seconds each lives: long enough to rise out of sight.
+    pub life: f32,
+    /// This stream's own draw, 0 to 1, kept from frame to frame.
+    pub seed: f32,
+    pub count: u32,
+}
+
 pub struct Frame {
     /// Opaque instances per model.
     pub solid: Vec<Vec<Instance>>,
@@ -2068,33 +2039,34 @@ impl Frame {
         });
     }
 
-    /// A bubble anchored where it was shed: the shader owns its age from the
-    /// camera clock (`phase`/`life`), so the placer emits a camera-static
-    /// anchor and the placer can enter the cache.
-    fn bubble_sprite(
-        &mut self,
-        p: [f32; 3],
-        size: f32,
-        colour: [f32; 3],
-        phase: f32,
-        life: f32,
-        wave: f32,
-    ) {
+    /// A stream of bubbles: one sprite each, all of whose life is the sprite
+    /// shader's (`vs_sprite`, BUBBLE). Each is let go where the source was
+    /// when it was shed, carried on a little by the water the source
+    /// dragged, then rises at its size's terminal speed, the big ones
+    /// wobbling and flattening, spreading as a plume does, until it leaves
+    /// at the surface or the ice, or its life ends. It never pops (its whole
+    /// path is a function of the clock, and it is born and dies faded out)
+    /// and never comes onto the glass (the shader fades it out by
+    /// [`BUBBLE_CLEAR`]).
+    fn bubbles(&mut self, b: &Bubbles) {
         // Faded with the edge of the reach of what is being placed.
-        let colour = colour.map(|c| c * edge());
-        self.sprites.push(Sprite {
-            place: [p[0], p[1], p[2], size],
-            tint: [colour[0], colour[1], colour[2], BUBBLE],
-            stretch: [1.0, phase, life, wave],
-        });
-    }
-
-    fn streak(&mut self, p: [f32; 3], size: f32, colour: [f32; 3], stretch: f32) {
-        self.sprites.push(Sprite {
-            place: [p[0], p[1], p[2], size],
-            tint: [colour[0], colour[1], colour[2], GLOW],
-            stretch: [stretch, 0.0, 0.0, 0.0],
-        });
+        let bright = b.bright * edge();
+        if bright <= 0.001 {
+            return;
+        }
+        for k in 0..b.count {
+            self.sprites.push(Sprite {
+                place: [b.from[0], b.from[1], b.from[2], b.radius],
+                tint: [bright, b.way[0], b.way[1], BUBBLE],
+                // A puff's spread in place of a breath: a wake is steady.
+                stretch: [
+                    if b.cloud > 0.0 { -b.cloud } else { b.breath },
+                    k as f32 / b.count as f32,
+                    b.life,
+                    b.seed,
+                ],
+            });
+        }
     }
 
     fn light(&mut self, pos: [f32; 3], range: f32, colour: [f32; 3]) {
@@ -9476,7 +9448,7 @@ fn divers(w: &World, f: &mut Frame) {
         let stride = x / (size * 0.56) * TAU + fd * 1.9;
         f.fade = fade_in * show;
         let mark = f.mark();
-        diver(w, f, feet, size, stride, d == 0);
+        diver(f, feet, size, stride, d == 0, WALK, hash(k as i32, d, 151));
         f.turn_since(&mark, feet, heading);
     }
     f.fade = fade_in;
@@ -9627,7 +9599,8 @@ impl Route {
     }
 }
 
-fn diver(w: &World, f: &mut Frame, feet: [f32; 3], s: f32, stride: f32, lamp: bool) {
+#[allow(clippy::too_many_arguments)]
+fn diver(f: &mut Frame, feet: [f32; 3], s: f32, stride: f32, lamp: bool, walk: f32, seed: f32) {
     let show = f.fade;
     let at = |dx: f32, dy: f32, dz: f32| [feet[0] + dx * s, feet[1] + dy * s, feet[2] + dz * s];
     let bob = 0.012 * stride.cos().abs();
@@ -9747,25 +9720,20 @@ fn diver(w: &World, f: &mut Frame, feet: [f32; 3], s: f32, stride: f32, lamp: bo
             [0.16, 0.15, 0.14],
         );
     }
-    // A trail of bubbles from the helmet's exhaust: each is let go where it
-    // was, rises and fades in and out through its own life, so the trail
-    // never snaps back to the helmet.
-    let exhaust = at(-0.056, 0.918 + bob, 0.044);
-    let life = 2.2;
-    for b in 0..5 {
-        let bubble = bubble(b, 5, w.t + feet[0] * 0.37, life);
-        let rise = bubble.age / life;
-        let q = add(exhaust, [-0.05 * rise, 0.1 * s + rise * 0.35, 0.01 * rise]);
-        let fade = bubble.fade * window_fade(w, q, 0.012) * show;
-        if fade > 0.001 {
-            f.sprite(
-                q,
-                0.008 + rise * 0.006,
-                [0.40 * fade, 0.62 * fade, 0.62 * fade],
-                BUBBLE,
-            );
-        }
-    }
+    // The helmet's exhaust: a burst of bubbles with every breath out, left
+    // in the water as the diver walks on, the big ones wobbling up ahead of
+    // a haze of small ones.
+    f.bubbles(&Bubbles {
+        from: at(-0.056, 0.95 + bob, 0.044),
+        way: [walk, 0.0],
+        radius: 0.0008,
+        bright: show,
+        breath: 3.6 + 1.2 * seed,
+        cloud: 0.0,
+        life: 9.0,
+        seed,
+        count: 72,
+    });
 }
 
 /// A species of schooling fish: where it lives, how big it is and how fast
@@ -11285,30 +11253,19 @@ fn polar(w: &World, f: &mut Frame) {
                 )
                 .moving(anim::FLAP, phase, side * 0.9, TAU * 2.2);
             }
-            // Bubbles shed off her flippers: the anchor is where it was let
-            // go, and the shader ages the bubble from the camera clock
-            // (bubble_sprite), so the trail is camera-static and cacheable.
-            let was0 = px - 0.04;
-            let y0 = top - 0.25 - hash(k, d + 6, 360) * 0.45 + 0.06 * (was0 * 3.5 + phase).sin();
-            let anchor = [was0, y0, p[2]];
-            // The same fade the other trails get: the bubbles come in with
-            // the window's edge as the boat turns, rather than all at once
-            // the frame the penguin's body first falls inside the cone; and
-            // with the penguin itself, when its pod is fading in.
-            let fade = window_fade(w, anchor, 0.012) * show;
-            if fade <= 0.001 {
-                continue;
-            }
-            for b in 0..5 {
-                f.bubble_sprite(
-                    anchor,
-                    0.005 + 0.0015 * b as f32,
-                    [0.45 * fade, 0.65 * fade, 0.70 * fade],
-                    b as f32 / 5.0,
-                    1.05,
-                    phase,
-                );
-            }
+            // Air from her feathers: a fine silver trail of small bubbles
+            // left behind her as she flies, rising slowly to the ice.
+            f.bubbles(&Bubbles {
+                from: p,
+                way: [0.24, 0.0],
+                radius: 0.0002,
+                bright: fade_in * show,
+                breath: 0.0,
+                cloud: 0.012,
+                life: 3.0,
+                seed: hash(k, d + 12, 360),
+                count: 28,
+            });
         }
     }
     for (k, x) in procession(w, 0.07, 6.0, 370) {
@@ -11996,50 +11953,22 @@ fn submarines(w: &World, f: &mut Frame) {
             )
             .glowing(glow);
         }
-        // The bubbles her screw throws off, left behind in the water as she
-        // goes on, rising as they drift. Where a bubble was let go is read
-        // back along her own track, sampled a few seconds apart: spacing is
-        // her speed through the water, the trail bends as she turns, and if
-        // she loses her way the bubbles gather and rise instead of trailing.
+        // Her screw's wake: a churn of small bubbles left in the water
+        // behind her, rising slowly as she goes on; none when she has no
+        // way on her.
         let screw = to_world(mesh::SUB_SCREW);
-        let track = [
-            head,
-            at(t - 2.0, true),
-            at(t - 4.0, true),
-            at(t - 6.0, true),
-        ];
-        let was_at = |age: f32| -> [f32; 3] {
-            let s = (age * 0.5).clamp(0.0, 3.0);
-            let step = (s.floor() as usize).min(2);
-            let part = s - step as f32;
-            let (a, b) = (track[step], track[step + 1]);
-            [0, 1, 2].map(|r| a[r] + (b[r] - a[r]) * part)
-        };
-        let churn = smooth(0.02, 0.25, water_speed);
-        for k in 0..28 {
-            let life = 6.0;
-            let shed = bubble(k, 28, t, life);
-            let age = shed.age;
-            let n = shed.cohort;
-            let was = was_at(age);
-            let spread = (0.015 + 0.02 * age) * (0.7 + 0.6 * churn);
-            let q = [
-                screw[0] + was[0] - head[0] + (hash(n, k, 510) - 0.5) * spread,
-                screw[1] + was[1] - head[1]
-                    + (0.045 + 0.02 * churn) * age
-                    + (hash(n, k, 511) - 0.5) * spread,
-                screw[2] + was[2] - head[2] + (hash(n, k, 512) - 0.5) * spread,
-            ];
-            let alpha = shed.fade * fading * window_fade(w, q, 0.02);
-            if alpha > 0.001 {
-                f.sprite(
-                    q,
-                    0.005 + 0.007 * hash(k, n, 513) + 0.002 * churn,
-                    [0.32 * alpha, 0.62 * alpha, 0.65 * alpha],
-                    BUBBLE,
-                );
-            }
-        }
+        let before = at(t - 2.0, true);
+        f.bubbles(&Bubbles {
+            from: screw,
+            way: [(head[0] - before[0]) * 0.5, (head[2] - before[2]) * 0.5],
+            radius: 0.0003,
+            bright: fading * smooth(0.02, 0.25, water_speed),
+            breath: 0.0,
+            cloud: 0.09,
+            life: 8.0,
+            seed: hash(slot, visit, 501),
+            count: 90,
+        });
     }
 
     // In dark water her searchlight sweeps the sea ahead of her, and the
@@ -12363,58 +12292,9 @@ fn particles(w: &World, f: &mut Frame) {
             }
         }
     }
-    // The Nautilus sheds no bubbles of her own: a hull stream just below the
-    // glass put rings across it. The water's way past the window is read from
-    // the sea itself, and the speed of a passage from the rush below.
-    let [right, up, out] = w.pose.basis;
-    let v = w.pose.vel;
-    let in_boat = |a: f32, b: f32, d: f32| {
-        [
-            c[0] + right[0] * a + up[0] * b + out[0] * d,
-            c[1] + right[1] * a + up[1] * b + out[1] * d,
-            c[2] + right[2] * a + up[2] * b + out[2] * d,
-        ]
-    };
-    // In a fast passage the water streams past the glass: a rush of bubbles
-    // beyond the near water, streaking across the window instead of blooming
-    // on it. The stream keeps a fixed shape as its strength grows and ebbs: no
-    // bubble is re-phased by the count changing, and the cut-off end only ever
-    // fades in or out.
-    let speed = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    let rush = smooth(0.08, 0.5, speed);
-    if rush > 0.0 {
-        let life = 0.9;
-        let stream = 220;
-        let count = (rush * stream as f32) as i32;
-        for k in 0..count {
-            let shed = bubble(k, stream, w.t * 1.7, life);
-            let age = shed.age;
-            let n = shed.cohort;
-            let d = BUBBLE_CLEAR + 0.25 + hash(n, k, 420) * 1.1;
-            // The spread grows with the distance, so the rush keeps the angles
-            // it had when it was close and still crosses the whole window.
-            let start = in_boat(
-                (hash(n, k, 421) - 0.3) * 1.6 * d,
-                (hash(n, k, 422) - 0.5) * 1.6 * VIEW * d,
-                d,
-            );
-            let p = [
-                start[0] - v[0] * age,
-                start[1] + age * 0.1,
-                start[2] - v[2] * age,
-            ];
-            let edge = smooth(count as f32, (count - 24).max(1) as f32, k as f32);
-            let alpha = rush * edge * shed.fade * window_fade(w, p, 0.01);
-            if alpha > 0.001 {
-                f.streak(
-                    p,
-                    0.008 + 0.014 * hash(k, n, 423),
-                    [0.35 * alpha, 0.55 * alpha, 0.58 * alpha],
-                    1.0 + speed * 20.0,
-                );
-            }
-        }
-    }
+    // The Nautilus sheds no bubbles of her own, and a fast passage throws
+    // none at the glass: the water's way past the window shows in the snow
+    // streaking by (`vs_sprite`, from the boat's way in `Globals::view`).
 }
 
 /// The seagrass meadow (V9): beds of grass over a shoaling shelf, cushion
@@ -14134,9 +14014,11 @@ mod tests {
         );
     }
 
+    /// A bubble's own path is the shader's, a function of the clock; what
+    /// the world gives it is its stream's source, which must not jump. A
+    /// source near the glass moves on smoothly from frame to frame.
     #[test]
     fn bubbles_never_pop() {
-        // Moments of visit 0 with a trail near the glass: the forest's
         // Moments of visit 0 with a trail near the glass: the forest's
         // walking party, and a sister submarine coming up on the shallows.
         // The exact seconds are the ones the encounters run on in the
@@ -14176,12 +14058,7 @@ mod tests {
                     .sprites
                     .iter()
                     .filter(|s| (s.tint[3] - BUBBLE).abs() < 0.5)
-                    .map(|s| {
-                        (
-                            [s.place[0], s.place[1], s.place[2]],
-                            s.tint[0].max(s.tint[1]).max(s.tint[2]),
-                        )
-                    })
+                    .map(|s| ([s.place[0], s.place[1], s.place[2]], s.tint[0]))
                     .collect();
                 seen += now.len();
                 if i > 0 {
@@ -14308,144 +14185,26 @@ mod tests {
         assert_eq!(missed, 0, "{missed} instances would have popped in");
     }
 
-    /// No bubble is ever drawn on the glass. Over every leg of the circuit and
-    /// a swipe's passage, every BUBBLE sprite stands at least [`BUBBLE_CLEAR`]
-    /// from the window, and every bright one has one of the frame before
-    /// within its own drift — the `bubbles_never_pop` pattern — so dropping the
-    /// hull's stream left the other trails whole.
+    /// The bubbles' clearance from the glass is the shader's to keep, by
+    /// the same constants the world's placers are told of.
     #[test]
-    fn bubbles_keep_off_the_glass() {
-        let seed = 0.0f32;
-        let seabed = Seabed::new(0, seed);
-        let span = crate::voyage::LEG / crate::voyage::SPEED;
-        // Every sprite's own drift is under a hundredth of a unit between
-        // these frames, so the 0.03 pop threshold still holds.
-        let step = 1.0 / 30.0;
-        // All fourteen legs, then the swipe's passage and the sea beyond it.
-        let sail = span * crate::voyage::BIOMES as f64;
-        let swipe = ((sail - 5.0) / step) as i32;
-        let frames = ((sail + 8.0 - 5.0) / step) as i32;
-        // The voyage in stretches, one a thread. Each steers the boat from
-        // the start (cheap) so its pose is exactly the one sailed straight
-        // through, then builds its stretch, from the frame before it so the
-        // first frame has one to compare with.
-        let threads = std::thread::available_parallelism()
-            .map_or(4, usize::from)
-            .max(2) as i32;
-        let stretch = (frames + threads - 1) / threads;
-        let sail_stretch = |from: i32, to: i32| {
-            let mut voyage = Voyage::default();
-            let mut helm = super::super::helm::Helm::default();
-            let mut frame = Frame::new();
-            // One cache for the stretch, as the scene keeps one: a fresh one
-            // a frame placed everything that stands still all over again.
-            let mut cache = StaticCache::default();
-            let mut last: Vec<([f32; 3], f32)> = Vec::new();
-            let (mut seen, mut nearest, mut pops) = (0usize, f32::MAX, 0usize);
-            let mut worst = 0.0f32;
-            let built_from = (from - 1).max(0);
-            for i in 0..to {
-                let seconds = 5.0 + f64::from(i) * step;
-                if i == swipe {
-                    voyage.travel(2, seconds);
-                }
-                let at = voyage.advance(seconds, seed);
-                let pose = helm.steer(&seabed, at, seconds);
-                if i < built_from {
-                    continue;
-                }
-                let speed =
-                    (pose.vel[0].powi(2) + pose.vel[1].powi(2) + pose.vel[2].powi(2)).sqrt();
-                let world = World {
-                    seabed: &seabed,
-                    pose,
-                    t: seconds as f32,
-                    slack: 0.0,
-                };
-                build(&world, &mut frame, &mut cache);
-                let now: Vec<([f32; 3], f32)> = frame
-                    .sprites
-                    .iter()
-                    .filter(|s| (s.tint[3] - BUBBLE).abs() < 0.5)
-                    .map(|s| {
-                        (
-                            [s.place[0], s.place[1], s.place[2]],
-                            s.tint[0].max(s.tint[1]).max(s.tint[2]),
-                        )
-                    })
-                    .collect();
-                if i < from {
-                    // The frame before the stretch: only to compare with.
-                    last = now;
-                    continue;
-                }
-                seen += now.len();
-                for &(p, _) in &now {
-                    let d = ((p[0] - pose.pos[0]).powi(2)
-                        + (p[1] - pose.pos[1]).powi(2)
-                        + (p[2] - pose.pos[2]).powi(2))
-                    .sqrt();
-                    nearest = nearest.min(d);
-                    assert!(
-                        d >= BUBBLE_CLEAR - 0.03,
-                        "a bubble {d:.3} from the window at {seconds:.1} s"
-                    );
-                }
-                // A swipe runs the voyage's clock fast, so the whole sea moves
-                // under the window; only the cruise is held to a bubble's drift.
-                if i > 0 && speed < 0.2 {
-                    for &(p, _) in now.iter().filter(|(_, bright)| *bright > 0.15) {
-                        let cam = ((p[0] - pose.pos[0]).powi(2)
-                            + (p[1] - pose.pos[1]).powi(2)
-                            + (p[2] - pose.pos[2]).powi(2))
-                        .sqrt();
-                        // A party walking in at the edge of its seven-unit range
-                        // appears whole, which is the placer, not a bubble bursting.
-                        // The glass is at about one unit; 1.25 is still just
-                        // outside it, where a sub's screw trail may enter whole.
-                        if cam > 1.20 {
-                            continue;
-                        }
-                        let d = last
-                            .iter()
-                            .map(|q| {
-                                ((p[0] - q.0[0]).powi(2)
-                                    + (p[1] - q.0[1]).powi(2)
-                                    + (p[2] - q.0[2]).powi(2))
-                                .sqrt()
-                            })
-                            .fold(f32::MAX, f32::min);
-                        if d > 0.03 {
-                            pops += 1;
-                            worst = worst.max(d);
-                            println!(
-                                "a bright bubble jumped {d:.3} at {seconds:.2} s ({cam:.2} from the window)"
-                            );
-                        }
-                    }
-                }
-                last = now;
-            }
-            (seen, nearest, pops, worst)
+    fn bubble_constants_match_the_shader() {
+        let shader = include_str!("../shaders/scene.wesl");
+        let value = |name: &str| -> f32 {
+            let line = shader
+                .lines()
+                .find(|l| l.starts_with(&format!("const {name}: f32 = ")))
+                .unwrap_or_else(|| panic!("no {name} in the shader"));
+            line.rsplit(' ')
+                .next()
+                .unwrap()
+                .trim_end_matches(';')
+                .parse()
+                .unwrap()
         };
-        let results: Vec<(usize, f32, usize, f32)> = std::thread::scope(|scope| {
-            let runs: Vec<_> = (0..threads)
-                .map(|k| {
-                    let (from, to) = (k * stretch, ((k + 1) * stretch).min(frames));
-                    scope.spawn(move || sail_stretch(from, to))
-                })
-                .collect();
-            runs.into_iter()
-                .map(|run| run.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-                .collect()
-        });
-        let seen: usize = results.iter().map(|r| r.0).sum();
-        let nearest = results.iter().map(|r| r.1).fold(f32::MAX, f32::min);
-        let pops: usize = results.iter().map(|r| r.2).sum();
-        let worst = results.iter().map(|r| r.3).fold(0.0, f32::max);
-        assert!(seen > 500, "only {seen} bubbles in the whole circuit");
-        println!("nearest bubble {nearest:.3} from the window, {seen} seen");
-        assert_eq!(pops, 0, "{pops} bubbles jumped, worst {worst:.3}");
+        assert_eq!(value("BUBBLE_CLEAR"), BUBBLE_CLEAR);
+        assert_eq!(value("BUBBLE_FADE"), BUBBLE_FADE);
+        assert_eq!(value("PIXELS"), super::super::SIZE as f32);
     }
 
     /// The biome profiles are periodic over the heightmap's 64 units, so the

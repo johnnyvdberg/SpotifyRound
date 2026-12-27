@@ -1246,7 +1246,7 @@ mod effect {
         (
             "bubbles",
             BUBBLES,
-            "sprite kind 1 (BUBBLE): hull, screw, penguins",
+            "sprite kind 1 (BUBBLE): diver helmets, screw wakes, penguins",
         ),
         (
             "glows",
@@ -3830,7 +3830,9 @@ fn globals(w: &World, frame: &Frame) -> Globals {
     }
     let mut g = Globals {
         camera: [cam[0], cam[1], cam[2], w.t],
-        view: [world::VIEW, NEAR, 0.0, 0.0],
+        // The boat's way through the water, x and z, for the streaks of
+        // what it passes (`vs_sprite`).
+        view: [world::VIEW, NEAR, pose.vel[0], pose.vel[2]],
         right: v4(right),
         up: v4(up),
         out: v4(out),

@@ -18,7 +18,8 @@ import package::common::smooth01;
 struct Globals {
     // xyz: camera position; w: seconds.
     camera: vec4<f32>,
-    // x: half the view's extent at unit distance; y: near plane.
+    // x: half the view's extent at unit distance; y: near plane; zw: the
+    // boat's way through the water, x and z, units a second.
     view: vec4<f32>,
     // The window's right, up and outward directions in the world.
     right: vec4<f32>,
@@ -414,6 +415,15 @@ fn switched(bit: u32) -> bool {
 const SIGHT_SCALE: f32 = 1.09977;
 // How much further than the sight a light shows (`world::LIGHT_SIGHT`).
 const LIGHT_SIGHT: f32 = 2.0;
+// Bubbles keep this far off the glass, fading out over the last
+// BUBBLE_FADE (`world::BUBBLE_CLEAR`, `world::BUBBLE_FADE`).
+const BUBBLE_CLEAR: f32 = 1.2;
+const BUBBLE_FADE: f32 = 0.1;
+// The frame's height in pixels (`dive3d::SIZE`), for what is too small to
+// cover one.
+const PIXELS: f32 = 1080.0;
+// How long the eye smears what streaks past, in seconds.
+const SHUTTER: f32 = 0.033;
 // How much shorter the haze's way is looking straight up (`world::UP_CLEAR`).
 const UP_CLEAR: f32 = 0.6;
 
@@ -1819,12 +1829,82 @@ fn vs_sprite(
     );
     let corner = corners[index];
     let kind = u32(tint.w + 0.5);
-    // Bubbles age from the camera clock: the anchor is the shed point, and
-    // the shader reproduces the trail's offset/fade so the placer can cache.
     var p = place.xyz;
+    var radius = place.w;
+    var widen = stretch.x;
+    var squash = 1.0;
     var bubble_fade = 1.0;
     var ember = vec3<f32>(1.0);
-    if (stretch.z > 0.0) {
+    var colour = tint.rgb;
+    if (kind == 1u) {
+        // A bubble of a stream (`world::Frame::bubbles`): `place` is its
+        // source now and the stream's typical radius, `tint` the brightness
+        // and the source's way (x, z), `stretch` the breath's period, the
+        // bubble's phase in the stream, its life and the stream's seed. Its
+        // whole path is a function of the clock.
+        widen = 1.0;
+        let life = stretch.z;
+        let cycle = g.camera.w / life + stretch.y;
+        let cohort = floor(cycle);
+        let age = (cycle - cohort) * life;
+        let id = i32(stretch.y * 4096.0);
+        let salt = u32(stretch.w * 65536.0);
+        let h0 = hash(i32(cohort), id, salt);
+        let h1 = hash(i32(cohort), id, salt + 1u);
+        let h2 = hash(i32(cohort), id, salt + 2u);
+        let h3 = hash(i32(cohort), id, salt + 3u);
+        // Many small, a few large, as a breath or a wake breaks up.
+        radius = place.w * (0.33 + 2.2 * h0 * h0 * h0);
+        // Its terminal rise, by its size (a unit is about 11 m): about
+        // 0.12 m/s a millimetre across, 0.25 by two and a half, and no more
+        // than 0.3 for the big wobbling ones.
+        let across_mm = radius * 22000.0;
+        let rise = clamp(0.05 + 0.08 * across_mm, 0.08, 0.30) / 11.0;
+        // Let go where the source was, and carried on by the water it
+        // dragged until that stops (0.4 s).
+        let drag = 0.4;
+        let carried = age - drag * (1.0 - exp(-age / drag));
+        let up_by = rise * age;
+        // A plume opens as it rises, and wanders.
+        let a = h1 * TAU;
+        let cone = (0.12 + 0.22 * h2) * up_by;
+        let wander = 0.10 * up_by * sin(age * 1.3 + h3 * TAU);
+        // The big ones zigzag and spiral, four times a second, and flatten.
+        let big = smooth01(1.6, 3.5, across_mm);
+        let spin = age * 25.0 + h3 * TAU;
+        let wobble = 2.0 * radius * big;
+        p = place.xyz - vec3<f32>(tint.y, 0.0, tint.z) * carried
+            + vec3<f32>(
+                cos(a) * cone - sin(a) * wander + wobble * cos(spin),
+                up_by,
+                sin(a) * cone + cos(a) * wander + wobble * sin(spin),
+            );
+        squash = 1.0 - big * (0.28 + 0.08 * sin(spin * 2.0));
+        // Born at the mouth, gone at the end of its life.
+        var f = smooth01(0.0, 0.08, age) * smooth01(life, 0.8 * life, age);
+        // A wake's or a trail's foam: each sprite a puff of bubbles too
+        // fine to see apart, spreading as it rises and thinning as it
+        // spreads, a pale streak in the water.
+        let cloud = max(-stretch.x, 0.0);
+        if (cloud > 0.0) {
+            let spread_out = 0.25 + 0.75 * sqrt(age / life);
+            radius = cloud * spread_out * (0.6 + 0.8 * h0);
+            f *= 0.2 * 0.25 / spread_out;
+            squash = 1.0;
+        }
+        // Shed only on the breath out.
+        if (stretch.x > 0.0) {
+            let breath = fract((g.camera.w - age) / stretch.x + stretch.w * 7.0);
+            f *= smooth01(0.0, 0.05, breath) * smooth01(0.42, 0.30, breath);
+        }
+        // Burst at the surface, or gathered under the ice.
+        let top = select(g.levels.x, g.levels.z, g.world.w > 0.5);
+        f *= smooth01(top, top - 0.01, p.y);
+        // Never on the glass.
+        f *= smooth01(BUBBLE_CLEAR, BUBBLE_CLEAR + BUBBLE_FADE, length(p - g.camera.xyz));
+        bubble_fade = f * tint.x;
+        colour = vec3<f32>(0.62, 0.80, 0.86);
+    } else if (stretch.z > 0.0) {
         if (kind == 2u) {
             let t = g.camera.w;
             if (stretch.w > 0.5) {
@@ -1834,7 +1914,7 @@ fn vs_sprite(
                 // A sea pen's blink: a half-wave gated by the biome's share.
                 bubble_fade = max(sin(t * stretch.z + stretch.y), 0.0);
             }
-        } else if (kind == 0u && stretch.z > 0.0) {
+        } else if (kind == 0u) {
             // MOTE: sediment falling from a lip, fading as it goes.
             let age = fract(g.camera.w * 0.07 + stretch.y / 18.0 + stretch.z * 7.0);
             let spread = 0.03 + 0.25 * age;
@@ -1857,38 +1937,62 @@ fn vs_sprite(
             let warm = smooth01(0.0, 0.3, tint.r - tint.b);
             ember = mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.75 - 0.45 * rise, 1.6 - 1.5 * rise), warm)
                 * (1.0 + warm * (0.6 * (1.0 - rise) + 0.25 * sin(waver * 3.1)));
-        } else {
-            let cycle = g.camera.w / stretch.z + stretch.y;
-            let age = (cycle - floor(cycle)) * stretch.z;
-            bubble_fade = smooth01(0.0, 0.08 * stretch.z, age)
-                * smooth01(stretch.z, 0.86 * stretch.z, age);
-            let was0 = p.x;
-            let was = was0 - 0.24 * age;
-            p.x = was;
-            p.y += 0.015 * age + 0.06 * (sin(was * 3.5 + stretch.w) - sin(was0 * 3.5 + stretch.w));
         }
     }
     var clip = project(p);
-    // Grown in view space, so the sprite always faces the window.
-    // Drawn out along the view's horizontal for bubbles streaking past.
-    clip.x += corner.x * place.w * stretch.x / g.view.x;
-    clip.y += corner.y * place.w / g.view.x;
     var out: Sprite;
+    var shown = kind;
+    // What is smaller than a pixel is drawn a pixel across: a bubble a few
+    // millimetres across is a glint, not a disc. A sprite stands for the
+    // cluster of bubbles round it, so it dims less than its own share of
+    // the pixel would, down to a quarter, as a stream's sparkle does.
+    if (kind == 1u && stretch.x < 0.0) {
+        shown = 4u;
+    } else if (kind == 1u) {
+        let pixel = 2.0 * g.view.x * max(clip.w, g.view.y) / PIXELS;
+        let drawn = max(radius, 0.75 * pixel);
+        bubble_fade *= max(radius / drawn, 0.25);
+        if (radius < 0.7 * drawn) {
+            shown = 4u;
+        }
+        radius = drawn;
+    }
+    // Grown in view space, so the sprite always faces the window; what
+    // hangs still in the water (snow, bubbles) streaks across it as the
+    // boat goes by, drawn out along its way over the screen.
+    var spread = vec2<f32>(corner.x * radius * widen, corner.y * radius * squash);
+    if ((kind == 0u && stretch.z <= 0.0) || kind == 1u) {
+        let past = -vec3<f32>(g.view.z, 0.0, g.view.w) * SHUTTER;
+        let smear = vec2<f32>(dot(g.right.xyz, past), dot(g.up.xyz, past));
+        let long = length(smear);
+        if (long > 0.25 * radius) {
+            let along = smear / long;
+            spread = along * corner.x * (radius + 0.5 * long)
+                + vec2<f32>(-along.y, along.x) * corner.y * radius;
+            bubble_fade *= radius / (radius + 0.5 * long);
+        }
+    }
+    clip.x += spread.x / g.view.x;
+    clip.y += spread.y / g.view.x;
     out.position = clip;
     out.corner = corner;
-    let d = length(place.xyz - g.camera.xyz);
-    // Snow and the like show where the searchlight catches them.
+    let d = length(p - g.camera.xyz);
+    // Snow, bubbles and the like show where the searchlight catches them.
     var lit = 1.0;
-    if (kind == 0u) {
-        let to = place.xyz - lamp_origin();
+    if (kind == 0u || kind == 1u) {
+        let to = p - lamp_origin();
         let cone = smooth01(0.80, 0.95, dot(normalize(to), g.lamp.xyz));
         lit = 0.25 + 2.5 * cone * g.lamp.w / (1.0 + dot(to, to) * 0.08) + g.sun.w * 0.6;
+        // Foam scatters the light it is in, but is never a lamp itself.
+        if (shown == 4u && kind == 1u) {
+            lit = min(lit, 1.0);
+        }
     }
     // A glow is a light: it carries further through the water than shapes
     // do, as far as `world::lit_cells` places them.
     let reach = select(1.0, LIGHT_SIGHT, kind == 2u);
-    out.colour = tint.rgb * ember * lit * (1.0 - fog_of(d / reach)) * bubble_fade;
-    out.kind = kind;
+    out.colour = colour * ember * lit * (1.0 - fog_of(d / reach)) * bubble_fade;
+    out.kind = shown;
     return out;
 }
 
@@ -1900,14 +2004,17 @@ fn fs_sprite(in: Sprite) -> @location(0) vec4<f32> {
     }
     var a = 0.0;
     switch (in.kind) {
-        // A soft mote: marine snow, krill, plankton, embers.
-        case 0u, 3u: {
+        // A soft mote: marine snow, krill, plankton, embers; and a bubble
+        // too small to show its ring.
+        case 0u, 3u, 4u: {
             a = (1.0 - smooth01(0.0, 1.0, r));
         }
-        // A bubble: a bright ring with a glint.
+        // A bubble: a thin bright rim where it turns the light, brightest
+        // on top, toward the surface; a glint up there; and a faint body.
         case 1u: {
-            a = smooth01(0.6, 0.9, r) * (1.0 - smooth01(0.9, 1.0, r)) * 0.8
-                + (1.0 - smooth01(0.0, 0.3, length(in.corner - vec2<f32>(-0.35, 0.35)))) * 0.9;
+            let rim = smooth01(0.70, 0.92, r) * (1.0 - smooth01(0.92, 1.0, r));
+            let glint = 1.0 - smooth01(0.0, 0.22, length(in.corner - vec2<f32>(-0.25, 0.50)));
+            a = rim * (0.45 + 0.45 * in.corner.y) + glint * 0.9 + 0.08;
         }
         // A wide glow round a light.
         default: {
