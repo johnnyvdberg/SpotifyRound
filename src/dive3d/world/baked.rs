@@ -19,9 +19,12 @@
 //! scenery is placed on: a lock round the table, and each thread keeps the
 //! chunks it last read, so a run of lookups over the same ground takes no
 //! lock at all. Where that thread places, the frame leaves the baking to it
-//! ([`leave_baking`]): a chunk not baked yet is worked out exactly there,
-//! which costs no more than before, rather than baked in the frame, which
-//! cost several chunks' worth in one frame now and then.
+//! ([`leave_baking`]): where a chunk is not baked yet it works out just the
+//! four samples round the point, the same blend of the same samples the
+//! chunk will hold, rather than bake it in the frame, which cost several
+//! chunks' worth in one frame now and then. Only its own placing of the
+//! still scenery, when nothing else covers the window, bakes ([`baking`]).
+//! Whoever asks, and whether baked yet or not, the seabed is the same.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -88,6 +91,15 @@ pub fn bake_here(bakes: bool) {
     BAKES.set(bakes);
 }
 
+/// `work`, baking what it reads that is not baked yet, whatever this
+/// thread does otherwise.
+pub fn baking<T>(work: impl FnOnce() -> T) -> T {
+    let was = BAKES.replace(true);
+    let done = work();
+    BAKES.set(was);
+    done
+}
+
 impl Baked {
     /// The height at (x, z), blended between the four samples round it, the
     /// chunk there baked from `exact` if it is not yet.
@@ -120,7 +132,18 @@ impl Baked {
         let chunk = match kept {
             Some(chunk) => chunk,
             None if BAKES.get() => self.bake(key, exact),
-            None => return exact(x, z),
+            // The same four samples the chunk would hold, worked out here:
+            // the height is the same baked or not, whoever asks, whenever.
+            None => {
+                let at = |i: i32, j: i32| exact(i as f32 * TEXEL, j as f32 * TEXEL);
+                let corners = [
+                    at(iu, iv),
+                    at(iu + 1, iv),
+                    at(iu, iv + 1),
+                    at(iu + 1, iv + 1),
+                ];
+                return super::super::heightmap::bilerp(corners, tu, tv);
+            }
         };
         let value = blend(&chunk, at);
         LAST.with_borrow_mut(|last| {
@@ -139,6 +162,8 @@ impl Baked {
         let chunk: Chunk = (0..SIDE * SIDE)
             .map(|n| {
                 let (i, j) = ((n % SIDE) as i32, (n / SIDE) as i32);
+                // As the frame's own four samples are worked out, where
+                // it does not bake: from the same whole texel numbers.
                 exact((x0 + i) as f32 * TEXEL, (z0 + j) as f32 * TEXEL)
             })
             .collect();

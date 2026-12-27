@@ -2913,7 +2913,11 @@ impl StaticCache {
             };
             #[cfg(not(test))]
             let exact = false;
-            let placed = place_static(world, exact, self.spare.take().unwrap_or_default());
+            // Baking what it reaches, as the worker would: four exact
+            // samples a lookup cost the first frame of a visit four times
+            // what a chunk's share does.
+            let spare = self.spare.take().unwrap_or_default();
+            let placed = baked::baking(|| place_static(world, exact, spare));
             self.adopt(placed);
         }
         let Some(seabed) = &self.worker else {
@@ -13674,7 +13678,8 @@ mod tests {
     /// drawn seabed's vertices, and close to it between them where the
     /// seabed is not a cliff, across the
     /// chunks' edges as within them; a thread that leaves the baking to
-    /// another reads the exact height where nothing is baked yet.
+    /// another reads the same height where nothing is baked yet as where it
+    /// is.
     #[test]
     fn the_baked_seabed_is_the_exact_one() {
         let seabed = Seabed::new(0, super::super::seed_of(0));
@@ -13704,7 +13709,8 @@ mod tests {
             let seabed = Seabed::new(0, super::super::seed_of(0));
             baked::leave_baking();
             let (x, z) = (x0 + 0.031, 0.017);
-            assert_eq!(seabed.ground(x, z), seabed.ground_exact(x, z));
+            let unbaked = seabed.ground(x, z);
+            assert_eq!(unbaked, baked::baking(|| seabed.ground(x, z)));
         })
         .join()
         .unwrap();

@@ -2779,9 +2779,20 @@ The height is now baked (`world/baked.rs`):
 - **Locking:** each thread keeps the four chunks it read last, so most
   lookups take no lock.
 - **Who bakes:** with the static scenery placed on its own thread, the frame
-  thread leaves the baking to it. Where nothing is baked yet, it works the
-  height out exactly. When the frame thread baked too, the worst frames rose
-  to 3.6-5.1 ms and the first frame of a visit cost 23-33 ms.
+  thread leaves the baking to it. When the frame thread baked too, the worst
+  frames rose to 3.6-5.1 ms. Only its own placing of the still scenery, when
+  nothing else covers the window, bakes (`baked::baking`). That is the first
+  frame of a visit, which now costs 19-32 ms against 3-9.5 ms. It comes in
+  the same frame as `Seabed::new`, which takes 90-120 ms.
+- **The same either way:** the seabed's height is, by definition, the blend
+  of the exact samples on the lattice. Where a chunk is not baked yet, the
+  frame thread works out the four samples around the point itself (about
+  1 µs). That is the same blend of the same samples the chunk will hold, bit
+  for bit. So whoever asks, and whenever, gets the same height. An earlier
+  version used the exact height there instead, and the code review found
+  that things placed in the frame could then step when the worker baked
+  under them, and that a build placed in step disagreed with the worker's
+  next.
 - **Unchanged:** the terrain keeps the exact height at its vertices. Its
   coarse levels reach thirty units, far past what is baked.
 
