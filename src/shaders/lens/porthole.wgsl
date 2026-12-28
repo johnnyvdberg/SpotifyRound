@@ -50,6 +50,15 @@ struct Params {
     // the waves break.
     glint: vec4<f32>,
     foam: vec4<f32>,
+    // The rain: how hard it falls (0..1), seconds (wrapping), the
+    // streaks' slant.
+    rain: vec4<f32>,
+    // Drops on the glass: middle, radius and the trail it has left above
+    // it, field units.
+    drops: array<vec4<f32>, 64>,
+    // For each of the panel's 8 x 8 squares, row by row, which drops (a
+    // bit each, two words) reach into it (`porthole::tiles`).
+    tiles: array<vec4<u32>, 32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Params;
@@ -67,6 +76,11 @@ const BAKE_SIZE: vec2<f32> = vec2<f32>(1024.0, 768.0);
 // The wave tile's side in texels, its first row and column a copy of its
 // last's neighbours, so it repeats without a seam.
 const TILE: f32 = 256.0;
+
+fn rain_shown() -> bool {
+    // The squall and the gale.
+    return CONDITION == 2 || CONDITION == 3;
+}
 
 fn stars_shown() -> bool {
     // Calm dawn, the moonlit night, high latitude.
@@ -189,11 +203,14 @@ fn sea(d: vec3<f32>) -> vec3<f32> {
     let reach = u.view.w / max(down, 1e-4);
     let at = d.xz * reach;
     // Two layers of the tile, the swell and the chop across it; each fades
-    // flat where its waves are too small to see, before they would shimmer.
+    // flat where a pixel's footprint on the sea (which grows with the
+    // square of the distance, looking along it) outgrows its waves, before
+    // they would shimmer.
     let big = wave_tile(at / u.waves.z + u.wave_shift.xy);
     let small = wave_tile(rotate(at, 0.9) / u.waves.w + u.wave_shift.zw);
-    let far_big = exp(-reach / (u.waves.z * 14.0));
-    let far_small = exp(-reach / (u.waves.w * 10.0));
+    let footprint = reach * reach * u.view.z * u.frame.w / u.view.w;
+    let far_big = exp(-footprint * 30.0 / u.waves.z);
+    let far_small = exp(-footprint * 30.0 / u.waves.w);
     let slope = big.xy * (u.waves.x * far_big) + rotate(small.xy, -0.9) * (u.waves.y * far_small);
     let n = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     var r = reflect(d, n);
@@ -317,6 +334,61 @@ fn density(az: f32, e: f32) -> f32 {
     return mix(n * 1.03, 0.5 + 0.5 * (u.bake.y - 0.5), smoothstep(10.0, 60.0, reach) * 0.5);
 }
 
+// A drop on the glass over `p`, if any: how far it bends the view (a bead
+// shows the scene behind it small and upside down), and how it shades and
+// catches the light: its rim darker, a highlight at its top left.
+struct Drop {
+    bend: vec2<f32>,
+    shade: f32,
+    shine: f32,
+};
+
+fn drop_at(p: vec2<f32>, position: vec2<f32>) -> Drop {
+    var out = Drop(vec2<f32>(0.0), 1.0, 0.0);
+    let square = min(vec2<u32>(position / (u.frame.xy * 0.25)), vec2<u32>(7u));
+    let slot = square.y * 8u + square.x;
+    let words = u.tiles[slot / 2u];
+    var near = select(words.xy, words.zw, (slot & 1u) == 1u);
+    let pixel = u.frame.w;
+    for (var word = 0u; word < 2u; word++) {
+        var bits = near[word];
+        loop {
+            if (bits == 0u) {
+                break;
+            }
+            let i = word * 32u + firstTrailingBit(bits);
+            bits &= bits - 1u;
+            let drop = u.drops[i];
+            let q = p - drop.xy;
+            // A bead, and the thinning trail it has left above it.
+            let along = select(0.0, clamp(q.y / drop.w, 0.0, 1.0), drop.w > 1e-4);
+            let w = drop.z * (1.0 - 0.65 * along);
+            let off = q - vec2<f32>(0.0, along * drop.w);
+            let dist = length(off);
+            if (dist < w) {
+                let n = off / w;
+                let cover = smoothstep(w, w - 1.5 * pixel, dist);
+                let lens = mix(5.0, 1.5, along);
+                out.bend = -(n * w * lens + off) * cover;
+                let rim = smoothstep(0.55, 1.0, dot(n, n));
+                out.shade = 1.0 - 0.45 * rim * cover;
+                let spot = n - vec2<f32>(-0.35, 0.4);
+                out.shine = exp(-dot(spot, spot) * 25.0) * cover * (1.0 - along);
+            }
+        }
+    }
+    return out;
+}
+
+// Rain falling outside: thin slanted streaks, fast.
+fn rain_streaks(p: vec2<f32>) -> f32 {
+    let q = rotate(p, u.rain.z) * vec2<f32>(160.0, 5.0) + vec2<f32>(0.0, u.rain.y * 9.0);
+    let cell = floor(q);
+    let h = hash21(vec2<f32>(cell.x, cell.y - 200.0 * floor(cell.y / 200.0)));
+    let across = 1.0 - abs(fract(q.x) - 0.5) * 2.0;
+    return step(1.0 - 0.06 * u.rain.x, h) * across * across;
+}
+
 @fragment
 fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     let p = field_position(in.position.xy, u.frame);
@@ -325,13 +397,24 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
         return encode(OUTSIDE);
     }
     // The bevel bends the view a little outwards at the edge.
-    let bent = p * (1.0 + 0.05 * smoothstep(0.88, 1.0, sqrt(r2)));
+    var bent = p * (1.0 + 0.05 * smoothstep(0.88, 1.0, sqrt(r2)));
+    var drop = Drop(vec2<f32>(0.0), 1.0, 0.0);
+    if (rain_shown()) {
+        drop = drop_at(p, in.position.xy);
+        bent += drop.bend;
+    }
     let d = ray(bent);
     var col: vec3<f32>;
     if (d.y >= 0.0) {
         col = sky(d, true);
     } else {
         col = sea(d);
+    }
+    if (rain_shown()) {
+        // The streaks, and the wet glass dulling what is behind it.
+        col += u.cloud_lit.rgb * 0.08 * rain_streaks(p);
+        col = mix(col, u.horizon.rgb, 0.12 * u.rain.x);
+        col = col * drop.shade + u.cloud_lit.rgb * 0.6 * drop.shine;
     }
     return encode(porthole_edge(col, p));
 }

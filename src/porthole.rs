@@ -77,6 +77,159 @@ pub(crate) struct Params {
     wave_shift: [f32; 4],
     glint: [f32; 4],
     foam: [f32; 4],
+    rain: [f32; 4],
+    drops: [[f32; 4]; DROPS],
+    /// For each of the panel's [`TILES`]² squares, row by row, which drops
+    /// (a bit each, two words) reach into it: a pixel looks at those alone.
+    tiles: [[u32; 4]; TILES * TILES / 2],
+}
+
+/// Drops on the glass, at most.
+const DROPS: usize = 64;
+/// The panel is split into this many squares a side for [`Params::tiles`].
+const TILES: usize = 8;
+
+/// Which drops reach into each of the panel's squares: each drop's bead
+/// and the trail above it, a box round them.
+fn tiles(drops: &[[f32; 4]]) -> [[u32; 4]; TILES * TILES / 2] {
+    let mut masks = [[0u32; 4]; TILES * TILES / 2];
+    let c = SIZE as f32 * 0.5;
+    let side = SIZE as f32 / TILES as f32;
+    for (i, &[x, y, r, trail]) in drops.iter().enumerate() {
+        // Its box in pixels, a pixel round it.
+        let x0 = c + (x - r) * FIELD - 2.0;
+        let x1 = c + (x + r) * FIELD + 2.0;
+        let y0 = c - (y + trail + r) * FIELD - 2.0;
+        let y1 = c - (y - r) * FIELD + 2.0;
+        let span = |a: f32, b: f32| {
+            let lo = (a / side).floor().max(0.0) as usize;
+            let hi = ((b / side).floor() as usize).min(TILES - 1);
+            lo..=hi
+        };
+        for ty in span(y0, y1) {
+            for tx in span(x0, x1) {
+                let slot = ty * TILES + tx;
+                masks[slot / 2][(slot % 2) * 2 + i / 32] |= 1 << (i % 32);
+            }
+        }
+    }
+    masks
+}
+
+/// A drop on the glass, field units.
+#[derive(Clone, Copy, Debug)]
+struct Drop {
+    at: [f32; 2],
+    radius: f32,
+    /// How fast it runs down, field units a second; 0 while it clings.
+    speed: f32,
+    /// The trail it has left above it.
+    trail: f32,
+}
+
+/// The rain on the glass: drops landing, clinging, and once big enough
+/// running down, gathering the ones in their way and leaving a trail.
+#[derive(Default)]
+struct Glass {
+    drops: Vec<Drop>,
+    /// The voyage's clock the drops are for.
+    clock: Option<f64>,
+}
+
+impl Glass {
+    /// The drops `dt` seconds on, in rain of `rain` (0..1) blown at
+    /// `slant`, from `dice`.
+    fn step(&mut self, dt: f32, rain: f32, slant: f32, dice: &mut Dice) {
+        // New drops, more in harder rain; the oldest bead gives way to
+        // them when the glass is full.
+        let mut landing = rain * 10.0 * dt;
+        while landing > 0.0 {
+            if dice.next() < landing {
+                let r = dice.range(0.0, 1.0).sqrt();
+                let a = dice.range(0.0, std::f32::consts::TAU);
+                let drop = Drop {
+                    at: [r * a.cos(), r * a.sin()],
+                    radius: 0.007 + 0.022 * dice.next().powi(3),
+                    speed: 0.0,
+                    trail: 0.0,
+                };
+                if self.drops.len() < DROPS {
+                    self.drops.push(drop);
+                } else if let Some(i) = self.drops.iter().position(|d| d.speed == 0.0) {
+                    self.drops.remove(i);
+                    self.drops.push(drop);
+                }
+            }
+            landing -= 1.0;
+        }
+        for d in &mut self.drops {
+            if d.speed == 0.0 {
+                // Rain on a bead feeds it; a dry glass dries it.
+                d.radius += (rain * 0.004 * dice.next() - 0.0006) * dt;
+                if d.radius > 0.03 {
+                    d.speed = 0.02;
+                }
+            } else {
+                d.speed = (d.speed + 0.25 * dt).min(0.32);
+                d.at[0] += slant * d.speed * dt + 0.004 * (dice.next() - 0.5);
+                d.at[1] -= d.speed * dt;
+                d.trail = (d.trail + d.speed * dt).min(0.22);
+                // It leaves water behind it.
+                d.radius -= 0.004 * dt;
+            }
+        }
+        // A running drop gathers the beads in its way.
+        for i in 0..self.drops.len() {
+            if self.drops[i].speed == 0.0 {
+                continue;
+            }
+            for j in 0..self.drops.len() {
+                if i == j || self.drops[j].radius <= 0.0 {
+                    continue;
+                }
+                let (a, b) = (self.drops[i], self.drops[j]);
+                let (dx, dy) = (a.at[0] - b.at[0], a.at[1] - b.at[1]);
+                if dx * dx + dy * dy < (a.radius + b.radius).powi(2) {
+                    self.drops[i].radius = (a.radius.powi(2) + b.radius.powi(2)).sqrt().min(0.042);
+                    self.drops[j].radius = 0.0;
+                }
+            }
+        }
+        self.drops
+            .retain(|d| d.radius > 0.005 && d.at[0].hypot(d.at[1]) < 1.05);
+    }
+
+    /// The drops at the voyage's `clock`, the rain at each moment given by
+    /// `rain`: stepped on from where they were, or after a jump (a swipe,
+    /// a new visit), made afresh from the half-minute before.
+    fn follow(&mut self, clock: f64, rain: impl Fn(f64) -> (f32, f32)) {
+        const STEP: f64 = 1.0 / 30.0;
+        let from = match self.clock {
+            Some(last) if (0.0..5.0).contains(&(clock - last)) => last,
+            _ => {
+                self.drops.clear();
+                clock - 30.0
+            }
+        };
+        let mut dice = Dice::new(clock.to_bits());
+        let mut at = from;
+        while at < clock {
+            let dt = STEP.min(clock - at);
+            at += dt;
+            let (r, slant) = rain(at);
+            self.step(dt as f32, r, slant, &mut dice);
+        }
+        self.clock = Some(clock);
+    }
+
+    /// The drops as the shader takes them.
+    fn uniforms(&self) -> [[f32; 4]; DROPS] {
+        let mut out = [[0.0; 4]; DROPS];
+        for (slot, d) in out.iter_mut().zip(&self.drops) {
+            *slot = [d.at[0], d.at[1], d.radius, d.trail];
+        }
+        out
+    }
 }
 
 /// The parts of the day, as bits, for which conditions suit which.
@@ -199,6 +352,10 @@ struct Weather {
     waves: [f32; 4],
     smooth: f32,
     breaking: f32,
+    /// How hard it rains at the stop's height (0..1), and the wind's slant
+    /// on the drops and the streaks.
+    rain: f32,
+    slant: f32,
 }
 
 const WEATHERS: [Weather; 8] = [
@@ -223,6 +380,8 @@ const WEATHERS: [Weather; 8] = [
         waves: [0.5, 0.02, 70.0, 6.0],
         smooth: 1400.0,
         breaking: 9.0,
+        rain: 0.0,
+        slant: 0.0,
     },
     Weather {
         condition: Condition::TradeWinds,
@@ -245,6 +404,8 @@ const WEATHERS: [Weather; 8] = [
         waves: [1.4, 0.3, 34.0, 7.0],
         smooth: 500.0,
         breaking: 1.3,
+        rain: 0.0,
+        slant: 0.0,
     },
     Weather {
         condition: Condition::Squall,
@@ -266,7 +427,9 @@ const WEATHERS: [Weather; 8] = [
         haze: [0.85, 0.88, 0.92],
         waves: [2.0, 0.45, 30.0, 6.0],
         smooth: 300.0,
-        breaking: 1.3,
+        breaking: 1.48,
+        rain: 1.0,
+        slant: 0.25,
     },
     Weather {
         condition: Condition::Gale,
@@ -288,7 +451,9 @@ const WEATHERS: [Weather; 8] = [
         haze: [0.8, 0.84, 0.86],
         waves: [4.0, 0.6, 40.0, 7.0],
         smooth: 200.0,
-        breaking: 1.18,
+        breaking: 1.3,
+        rain: 0.55,
+        slant: 0.6,
     },
     Weather {
         condition: Condition::Fog,
@@ -311,6 +476,8 @@ const WEATHERS: [Weather; 8] = [
         waves: [0.4, 0.05, 50.0, 6.0],
         smooth: 1000.0,
         breaking: 9.0,
+        rain: 0.0,
+        slant: 0.0,
     },
     Weather {
         condition: Condition::MoonlitNight,
@@ -333,6 +500,8 @@ const WEATHERS: [Weather; 8] = [
         waves: [0.8, 0.15, 40.0, 6.0],
         smooth: 700.0,
         breaking: 1.55,
+        rain: 0.0,
+        slant: 0.0,
     },
     Weather {
         condition: Condition::HighLatitude,
@@ -355,6 +524,8 @@ const WEATHERS: [Weather; 8] = [
         waves: [1.2, 0.25, 36.0, 6.0],
         smooth: 600.0,
         breaking: 1.5,
+        rain: 0.0,
+        slant: 0.0,
     },
     Weather {
         condition: Condition::Landfall,
@@ -377,6 +548,8 @@ const WEATHERS: [Weather; 8] = [
         waves: [0.8, 0.12, 45.0, 6.0],
         smooth: 800.0,
         breaking: 1.55,
+        rain: 0.0,
+        slant: 0.0,
     },
 ];
 
@@ -421,8 +594,8 @@ fn grey(a: [f32; 3]) -> [f32; 3] {
 
 impl Light {
     /// The sky with the sun at elevation `sun` and the moon at `moon`
-    /// (radians) under `weather`.
-    fn new(sun: f32, moon: f32, weather: &Weather) -> Self {
+    /// (radians) under `weather`, with `overcast` over it.
+    fn new(sun: f32, moon: f32, weather: &Weather, overcast: f32) -> Self {
         let s = sun.sin();
         let day = smooth(-0.12, 0.2, s);
         // Twilight: the sun near the horizon, either side.
@@ -450,7 +623,7 @@ impl Light {
         let mut cloud_shade = mix3([0.006, 0.008, 0.013], [0.42, 0.47, 0.56], day);
         cloud_shade = mix3(cloud_shade, [0.28, 0.2, 0.28], twilight * 0.7);
         // Cloud over everything: greyer, darker, the sun's glow damped.
-        let o = weather.overcast;
+        let o = overcast;
         if o > 0.0 {
             zenith = mix3(zenith, scale3(grey(horizon), 0.75), o);
             horizon = mix3(horizon, scale3(grey(horizon), 0.8), o);
@@ -491,6 +664,7 @@ pub struct Porthole {
     clock: f64,
     course: f32,
     origin: [f32; 2],
+    glass: Glass,
 }
 
 impl Porthole {
@@ -519,6 +693,7 @@ impl Porthole {
             clock: 0.0,
             course: 0.0,
             origin: [0.0; 2],
+            glass: Glass::default(),
         })
     }
 
@@ -562,6 +737,21 @@ impl Porthole {
         };
         let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0x2545_f491_4f6c_dd1d));
         pool[((dice.next() * pool.len() as f32) as usize).min(pool.len() - 1)]
+    }
+
+    /// How hard it rains at the voyage's `clock`, and the wind's slant on
+    /// the drops: a squall's rain comes in a while after its cloud and eases
+    /// as it passes.
+    fn rain_at(seed: u64, clock: f64) -> (f32, f32) {
+        let stop = (clock / HOLD).floor() as i64;
+        let weather = Self::condition_of(seed, stop).weather();
+        let into = (clock - stop as f64 * HOLD) as f32;
+        let rain = if weather.condition == Condition::Squall {
+            smooth(20.0, 40.0, into) * (1.0 - smooth(80.0, 98.0, into))
+        } else {
+            1.0
+        };
+        (weather.rain * rain, weather.slant)
     }
 
     /// Draw `params` into `frame`, baking the clouds first if they are not
@@ -627,12 +817,21 @@ impl Porthole {
         let (moon_bearing, moon_elevation) = moon_at(f);
         let sun = direction(sun_bearing, sun_elevation);
         let moon = direction(moon_bearing, moon_elevation);
-        let light = Light::new(sun_elevation, moon_elevation, weather);
+        // A squall comes in over the stop: the cloud closing, the rain
+        // starting, and passing on at its end.
+        let into = (clock - stop as f64 * HOLD) as f32;
+        let (rain, slant) = Self::rain_at(seed, clock);
+        let overcast = if condition == Condition::Squall {
+            weather.overcast * (0.45 + 0.55 * smooth(5.0, 35.0, into))
+        } else {
+            weather.overcast
+        };
+        let light = Light::new(sun_elevation, moon_elevation, weather, overcast);
         // The clouds are lit by the sun, or by the moon once it is dark.
         let (lamp, lamp_strength) = if sun_elevation > -0.08 {
-            (sun, 1.0 - weather.overcast)
+            (sun, 1.0 - overcast)
         } else {
-            (moon, 0.4 * (1.0 - weather.overcast))
+            (moon, 0.4 * (1.0 - overcast))
         };
 
         // The ship's motion: a roll that lifts and drops the horizon, and a
@@ -657,7 +856,8 @@ impl Porthole {
 
         let water = scale3(weather.water, 0.04 + 0.96 * light.day);
         let water = mix3(water, scale3(light.horizon, 0.08), 0.3);
-        let haze = 3.0 / weather.visibility;
+        let haze = 3.0 / weather.visibility * (1.0 + 2.0 * rain);
+        self.glass.follow(clock, |at| Self::rain_at(seed, at));
 
         // The waves: the swell's tile carried past by the ship's way and
         // running in towards it, the chop's at an angle across it.
@@ -675,13 +875,14 @@ impl Porthole {
             ]
         };
         let [bx, bz] = travel(long, 0.0);
+        let drops = self.glass.uniforms();
         let [cx, cz] = travel(short, 0.9);
         let (glint, glint_light) = if sun_elevation > -0.03 {
             (light.sun, 0.05)
         } else {
             (light.moon, 0.6 * smooth(-0.05, 0.2, moon_elevation.sin()))
         };
-        let clear = 1.0 - weather.overcast;
+        let clear = 1.0 - overcast;
         let glint = scale3(glint, glint_light * clear * clear);
         let foam = scale3(mix3(light.horizon, light.cloud_lit, 0.5), 0.9);
         Params {
@@ -689,23 +890,23 @@ impl Porthole {
             view: [tilt, pitch, LENS, EYE],
             sun: [sun[0], sun[1], sun[2], 0.0095],
             sun_light: [
-                light.sun[0] * (1.0 - weather.overcast),
-                light.sun[1] * (1.0 - weather.overcast),
-                light.sun[2] * (1.0 - weather.overcast),
+                light.sun[0] * (1.0 - overcast),
+                light.sun[1] * (1.0 - overcast),
+                light.sun[2] * (1.0 - overcast),
                 1.6,
             ],
             moon: [moon[0], moon[1], moon[2], 0.0085],
             moon_light: [
-                light.moon[0] * (1.0 - weather.overcast),
-                light.moon[1] * (1.0 - weather.overcast),
-                light.moon[2] * (1.0 - weather.overcast),
+                light.moon[0] * (1.0 - overcast),
+                light.moon[1] * (1.0 - overcast),
+                light.moon[2] * (1.0 - overcast),
                 0.03,
             ],
             zenith: [
                 light.zenith[0],
                 light.zenith[1],
                 light.zenith[2],
-                light.stars * (1.0 - weather.overcast),
+                light.stars * (1.0 - overcast),
             ],
             horizon: [light.horizon[0], light.horizon[1], light.horizon[2], haze],
             glow: [light.glow[0], light.glow[1], light.glow[2], 0.0],
@@ -737,6 +938,9 @@ impl Porthole {
             wave_shift: [bx, bz, cx, cz],
             glint: [glint[0], glint[1], glint[2], weather.smooth],
             foam: [foam[0], foam[1], foam[2], weather.breaking],
+            rain: [rain, (clock % 1000.0) as f32, slant * 0.4, 0.0],
+            drops,
+            tiles: tiles(&drops[..self.glass.drops.len()]),
         }
     }
 
