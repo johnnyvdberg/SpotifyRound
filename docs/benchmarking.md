@@ -176,6 +176,7 @@ scene as fast as it goes and logs the frame rate; `DIVE3D_STATS=1` logs the dive
 | Test or script | Writes |
 | --- | --- |
 | `deploy/shots.sh run NAME` / `compare A B` | Every place of `dive3d::places::all` (`dive3d::tests::screenshots`), and an HTML page of before, after and the difference, most-changed first. `shots.sh pi` renders them on the Pi's driver. |
+| `dive3d::tests::models_sheet` | every model alone before the window, in a labelled grid (`DIVE3D_MODELS=models.png`, `DIVE3D_MODELS_ONLY=…`). |
 | `dive3d::tests::scenes_sheet` | `docs/dive3d-scenes.png` and `.html` (`DIVE3D_SHEET=docs/dive3d-scenes.png`). |
 | `dive3d::tests::quality_sheet` | `docs/dive3d-lighting.png`, the same scenes under each lighting path. |
 | `dive3d::tests::previews` | One frame of every sea to `DIVE3D_PREVIEW_DIR`; also what shader-db compiles from. |

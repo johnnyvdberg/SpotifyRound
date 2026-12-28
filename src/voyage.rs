@@ -353,6 +353,17 @@ impl Biome {
         ORDER.iter().position(|&b| b == id).unwrap_or(0)
     }
 
+    /// One of the two seas, dithered by the blend with `h` (0 to 1): what
+    /// is placed cell by cell takes one or the other, so the change between
+    /// them is a mix rather than a seam.
+    pub fn dithered(&self, h: f32) -> usize {
+        if f64::from(h) < self.w {
+            self.b
+        } else {
+            self.a
+        }
+    }
+
     /// How much of biome `id` there is here, 0 to 1.
     pub fn weight(&self, id: usize) -> f64 {
         let mut weight = 0.0;

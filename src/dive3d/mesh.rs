@@ -1338,20 +1338,7 @@ impl Model {
                     none,
                 )
             }
-            Model::Sponge => lathe(
-                &[
-                    (0.8, 0.0),
-                    (1.0, 0.5),
-                    (0.9, 0.95),
-                    (0.75, 1.0),
-                    (0.55, 0.85),
-                    (0.4, 0.3),
-                ],
-                10,
-                |_, _| 1.0,
-                |y, _| if y > 0.95 { [0.4, 0.35, 0.3] } else { [1.0; 3] },
-                |y| [0.0, y],
-            ),
+            Model::Sponge => sponge(),
             Model::Crystal => crystal(),
             Model::CrystalCluster => crystal_cluster(),
             Model::Coral => coral(),
@@ -2021,6 +2008,36 @@ fn dolphin(narwhal: bool) -> Mesh {
     m.with_aux(|p| [p[0] * 2.0, 0.0])
 }
 
+/// A sponge: a barrel open at the top, its rim rolled into a dark throat,
+/// ridges twisting up its wall. Stretched thin it is a tube sponge, so the
+/// shape stays near a cylinder and the ridges are what give it its grain.
+/// The profile runs up the outside and back down the inside, whose own
+/// heights mark it for the dark.
+fn sponge() -> Mesh {
+    const INSIDE: [f32; 2] = [0.85, 0.3];
+    lathe(
+        &[
+            (0.8, 0.0),
+            (1.0, 0.5),
+            (0.9, 0.95),
+            (0.75, 1.0),
+            (0.55, INSIDE[0]),
+            (0.4, INSIDE[1]),
+        ],
+        16,
+        |y, a| 1.0 + 0.12 * y.min(1.0) * (a * 7.0 + y * 1.5).cos(),
+        |y, a| {
+            if y > 0.95 || INSIDE.contains(&y) {
+                [0.4, 0.35, 0.3]
+            } else {
+                // Paler on the ridges, the grooves between them shaded.
+                [0.85 + 0.15 * (a * 7.0 + y * 1.5).cos(); 3]
+            }
+        },
+        |y| [0.0, y],
+    )
+}
+
 fn penguin() -> Mesh {
     let mut m = loft(
         -0.42,
@@ -2052,6 +2069,8 @@ fn penguin() -> Mesh {
     )
     .map(|p| [p[1] + 0.40, p[0] + 0.01, p[2]], |n| [n[1], n[0], n[2]]);
     m.append(beak);
+    // No flippers: `world::polar` gives each penguin its own pair, beating
+    // (`anim::FLAP`), which the body's mesh cannot.
     m.with_aux(|p| [p[0] * 2.0, 0.0])
 }
 

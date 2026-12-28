@@ -112,6 +112,32 @@ pub static NO_SIGHT_CULL: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 /// that place a part of their own (`part::LIFE`). Always 0 in the kiosk.
 pub static SKIPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Tests only: the model ([`Model::ALL`]'s index) the model sheet stands
+/// alone before the window in place of the whole scene, or `usize::MAX`.
+#[cfg(test)]
+pub static STAGE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+/// Tests only: [`STAGE`]'s model, turned three-quarters on and scaled to
+/// fill most of the window, a little way out from the glass.
+#[cfg(test)]
+fn stage(w: &World, f: &mut Frame, index: usize) {
+    let model = Model::ALL[index];
+    let [lo, hi] = mesh::bounds(index);
+    let centre = [0.0, 1.0, 2.0].map(|k: f32| (lo[k as usize] + hi[k as usize]) * 0.5);
+    let size = (0..3).map(|k| hi[k] - lo[k]).fold(1e-4f32, f32::max);
+    let k = 0.55 / size;
+    let out = w.pose.basis[2];
+    let p = [0, 1, 2].map(|i| w.pose.pos[i] + out[i] * 1.0);
+    // Broadside, a little toward the window: most models are long in x.
+    let yaw = out[2].atan2(out[0]) + PI * 0.5 + 0.45;
+    let mut rows = place(p, yaw, -0.25, 0.0, [k; 3]);
+    for row in &mut rows {
+        row[3] -= row[0] * centre[0] + row[1] * centre[1] + row[2] * centre[2];
+    }
+    f.style(None);
+    f.put(model, rows, [0.78, 0.74, 0.68]);
+}
+
 /// Whether a benchmark asked to leave out `part` (one of `dive3d::part`).
 fn skipping(part: u64) -> bool {
     SKIPPED.load(std::sync::atomic::Ordering::Relaxed) & part != 0
@@ -3391,6 +3417,14 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
     if world.pose.blind() {
         salon(world, frame);
         return;
+    }
+    #[cfg(test)]
+    {
+        let staged = STAGE.load(std::sync::atomic::Ordering::Relaxed);
+        if staged != usize::MAX {
+            stage(world, frame, staged);
+            return;
+        }
     }
     let basalt = fixed(Surface::Basalt, 3.0);
     let copper = carried(Surface::Copper, 1.0);
@@ -9829,7 +9863,8 @@ pub mod element {
     /// The blue hole's ledges' sponges and fans, and the boulders on its
     /// floor.
     pub const HOLE_LIFE: u32 = 25;
-    /// What grows on the rock that rises beside the way (`world::rock_life`).
+    /// What grows on the rock that rises beside the way (`world::rock_life`):
+    /// the still kinds; the swaying ones carry their phase in its place.
     pub const ROCK_LIFE: u32 = 26;
 }
 
@@ -9979,7 +10014,7 @@ fn divers(w: &World, f: &mut Frame) {
     // Keep the party on the side the window looks out on, or it walks behind
     // the hull where nobody can see it.
     let side = if w.pose.basis[2][2] >= 0.0 { 1.0 } else { -1.0 };
-    let b = w.biome(lead, lane(lead, 1.5, side));
+    let b = w.biome(lead, lane(lead, DIVER_LANE, side));
     let share = (b.weight(FOREST) + b.weight(ATLANTIS)) as f32;
     if share < 0.5 || hash(k as i32, 0, 150) < 0.2 {
         return;
@@ -9988,8 +10023,10 @@ fn divers(w: &World, f: &mut Frame) {
     f.fade = fade_in;
     // The party walks a lane beside the corridor and steps round what stands
     // in it: each diver treads the same path as the one in front.
-    let obstacles = obstacles(w, f, lead - 3.0, lead + 2.0, lane(lead, 1.5, side));
-    let route = Route::plan(&obstacles, lead - 3.0, lead + 2.0, |x| lane(x, 1.5, side));
+    let obstacles = obstacles(w, f, lead - 3.0, lead + 2.0, lane(lead, DIVER_LANE, side));
+    let route = Route::plan(&obstacles, lead - 3.0, lead + 2.0, |x| {
+        lane(x, DIVER_LANE, side)
+    });
     let path = |x: f32| route.at(x);
     for d in 0..3 {
         let fd = d as f32;
@@ -10050,11 +10087,7 @@ fn obstacles(w: &World, f: &Frame, x0: f32, x1: f32, lane: f32) -> Vec<[f32; 4]>
             let e = i.anim[1] as u32;
             if matches!(
                 e,
-                element::MOSAICS
-                    | element::NEAR_DETAIL
-                    | element::ROCK_LIFE
-                    | element::CANALS
-                    | element::HALOCLINE
+                element::MOSAICS | element::NEAR_DETAIL | element::CANALS | element::HALOCLINE
             ) || hx.max(hz) < 0.025
                 || hx.min(hz) > 0.8
             {
@@ -13669,24 +13702,47 @@ fn hole_life(w: &World, f: &mut Frame, at: &dyn Fn([f32; 3]) -> [f32; 3]) {
 }
 
 /// One kind of life on the rock beside the way ([`rock_life`]): its model,
-/// colour, size range, glow, and how it sways (0 for not at all).
+/// how it sits ([`bed`]), colour, size range (before [`LIFE_SCALE`]), glow,
+/// and how it sways (0 for not at all).
 struct Life {
     model: Model,
+    bed: &'static Bed,
     colour: [f32; 3],
     size: (f32, f32),
     glow: f32,
     sway: f32,
 }
 
-const fn life(model: Model, colour: [f32; 3], size: (f32, f32), glow: f32, sway: f32) -> Life {
+/// What grows up from the rock, upright whatever its slope.
+const fn grows(model: Model, colour: [f32; 3], size: (f32, f32), glow: f32, sway: f32) -> Life {
     Life {
         model,
+        bed: &bed::GROWN,
         colour,
         size,
         glow,
         sway,
     }
 }
+
+/// What lies on the rock along its slope: stars, shells, urchins, a jar.
+const fn lies(model: Model, colour: [f32; 3], size: (f32, f32)) -> Life {
+    Life {
+        model,
+        bed: &bed::FLAT,
+        colour,
+        size,
+        glow: 0.0,
+        sway: 0.0,
+    }
+}
+
+/// [`ROCK_LIFE`]'s sizes are those of the strewn things near the window;
+/// on the rock across the way they are this much larger, to read there.
+const LIFE_SCALE: f32 = 2.6;
+
+/// The divers' lane out from the corridor ([`divers`]).
+const DIVER_LANE: f32 = 1.5;
 
 /// Per sea, the share of the rock's cells that carry something, and what:
 /// each sea's own growth where its floor rises out of the plain, so the walls,
@@ -13695,98 +13751,98 @@ const fn life(model: Model, colour: [f32; 3], size: (f32, f32), glow: f32, sway:
 const ROCK_LIFE: [(f32, &[Life]); BIOMES] = [
     // Shallows: sea stars, pale anemones and bushes on the sunlit rock.
     (0.45, &[
-        life(Model::Star, [0.85, 0.30, 0.16], (0.035, 0.06), 0.0, 0.0),
-        life(Model::Anemone, [0.90, 0.62, 0.62], (0.05, 0.09), 0.1, 0.05),
-        life(Model::CoralBush, [0.80, 0.55, 0.35], (0.06, 0.10), 0.1, 0.015),
+        lies(Model::Star, [0.85, 0.30, 0.16], (0.035, 0.06)),
+        grows(Model::Anemone, [0.90, 0.62, 0.62], (0.05, 0.09), 0.1, 0.05),
+        grows(Model::CoralBush, [0.80, 0.55, 0.35], (0.06, 0.10), 0.1, 0.015),
     ]),
     // Kelp forest: purple urchins grazing, white plumose anemones.
     (0.5, &[
-        life(Model::Urchin, [0.32, 0.14, 0.38], (0.025, 0.04), 0.0, 0.0),
-        life(Model::Anemone, [0.92, 0.88, 0.80], (0.05, 0.09), 0.1, 0.05),
-        life(Model::Star, [0.82, 0.40, 0.18], (0.035, 0.05), 0.0, 0.0),
+        lies(Model::Urchin, [0.32, 0.14, 0.38], (0.025, 0.04)),
+        grows(Model::Anemone, [0.92, 0.88, 0.80], (0.05, 0.09), 0.1, 0.05),
+        lies(Model::Star, [0.82, 0.40, 0.18], (0.035, 0.05)),
     ]),
     // Wrecks: plumose anemones and orange whips on the cold rock.
     (0.5, &[
-        life(Model::Anemone, [0.94, 0.91, 0.86], (0.06, 0.11), 0.15, 0.05),
-        life(Model::SeaWhip, [0.80, 0.38, 0.20], (0.14, 0.24), 0.2, 0.08),
-        life(Model::Fan, [0.70, 0.30, 0.25], (0.10, 0.18), 0.1, 0.0),
+        grows(Model::Anemone, [0.94, 0.91, 0.86], (0.06, 0.11), 0.15, 0.05),
+        grows(Model::SeaWhip, [0.80, 0.38, 0.20], (0.14, 0.24), 0.2, 0.08),
+        grows(Model::Fan, [0.70, 0.30, 0.25], (0.10, 0.18), 0.1, 0.0),
     ]),
     // Atlantis: fans and broken amphorae on its hills.
     (0.3, &[
-        life(Model::Fan, [0.62, 0.26, 0.50], (0.10, 0.16), 0.1, 0.0),
-        life(Model::Amphora, [0.55, 0.30, 0.18], (0.06, 0.08), 0.0, 0.0),
+        grows(Model::Fan, [0.62, 0.26, 0.50], (0.10, 0.16), 0.1, 0.0),
+        lies(Model::Amphora, [0.55, 0.30, 0.18], (0.06, 0.08)),
     ]),
     // The cave: crystals glowing where its floor climbs to the walls.
     (0.4, &[
-        life(Model::CrystalCluster, [0.70, 0.45, 0.95], (0.05, 0.09), 0.6, 0.0),
-        life(Model::CrystalCluster, [0.45, 0.80, 0.95], (0.04, 0.07), 0.6, 0.0),
+        grows(Model::CrystalCluster, [0.70, 0.45, 0.95], (0.05, 0.09), 0.6, 0.0),
+        grows(Model::CrystalCluster, [0.45, 0.80, 0.95], (0.04, 0.07), 0.6, 0.0),
     ]),
     // Abyss: tall red whips and glass sponges, faintly lit.
     (0.45, &[
-        life(Model::SeaWhip, [0.85, 0.32, 0.26], (0.22, 0.38), 0.45, 0.06),
-        life(Model::GlassSponge, [0.90, 0.90, 0.84], (0.14, 0.24), 0.3, 0.0),
-        life(Model::Fan, [0.85, 0.55, 0.30], (0.14, 0.22), 0.35, 0.0),
+        grows(Model::SeaWhip, [0.85, 0.32, 0.26], (0.22, 0.38), 0.45, 0.06),
+        grows(Model::GlassSponge, [0.90, 0.90, 0.84], (0.14, 0.24), 0.3, 0.0),
+        grows(Model::Fan, [0.85, 0.55, 0.30], (0.14, 0.22), 0.35, 0.0),
     ]),
     // Arctic: white anemones, red stars and sponges on the scoured rock.
     (0.4, &[
-        life(Model::Anemone, [0.96, 0.92, 0.88], (0.06, 0.10), 0.1, 0.04),
-        life(Model::Star, [0.80, 0.22, 0.26], (0.04, 0.06), 0.0, 0.0),
-        life(Model::Sponge, [0.86, 0.80, 0.60], (0.06, 0.10), 0.0, 0.0),
+        grows(Model::Anemone, [0.96, 0.92, 0.88], (0.06, 0.10), 0.1, 0.04),
+        lies(Model::Star, [0.80, 0.22, 0.26], (0.04, 0.06)),
+        grows(Model::Sponge, [0.86, 0.80, 0.60], (0.06, 0.10), 0.0, 0.0),
     ]),
     // Trench: whips and fans down its rim's ledges.
     (0.4, &[
-        life(Model::SeaWhip, [0.90, 0.60, 0.30], (0.16, 0.28), 0.3, 0.07),
-        life(Model::Fan, [0.75, 0.62, 0.40], (0.12, 0.20), 0.2, 0.0),
+        grows(Model::SeaWhip, [0.90, 0.60, 0.30], (0.16, 0.28), 0.3, 0.07),
+        grows(Model::Fan, [0.75, 0.62, 0.40], (0.12, 0.20), 0.2, 0.0),
     ]),
     // Coral reef: tables and brains crowning the pinnacles.
     (0.55, &[
-        life(Model::CoralTable, [0.55, 0.70, 0.45], (0.10, 0.18), 0.26, 0.0),
-        life(Model::CoralBrain, [0.80, 0.72, 0.42], (0.08, 0.14), 0.26, 0.0),
-        life(Model::Fan, [0.80, 0.30, 0.55], (0.12, 0.20), 0.2, 0.0),
+        grows(Model::CoralTable, [0.55, 0.70, 0.45], (0.10, 0.18), 0.26, 0.0),
+        grows(Model::CoralBrain, [0.80, 0.72, 0.42], (0.08, 0.14), 0.26, 0.0),
+        grows(Model::Fan, [0.80, 0.30, 0.55], (0.12, 0.20), 0.2, 0.0),
     ]),
-    // Sargasso: drift weed caught on the rock, anemones and fans.
+    // Sargasso: olive weed on the rock, anemones and fans.
     (0.6, &[
-        life(Model::Sargassum, [0.46, 0.40, 0.14], (0.10, 0.16), 0.0, 0.03),
-        life(Model::Anemone, [0.85, 0.70, 0.40], (0.05, 0.08), 0.1, 0.05),
-        life(Model::Fan, [0.85, 0.60, 0.25], (0.10, 0.16), 0.1, 0.0),
+        grows(Model::Seagrass, [0.46, 0.42, 0.16], (0.10, 0.16), 0.0, 0.05),
+        grows(Model::Anemone, [0.85, 0.70, 0.40], (0.05, 0.08), 0.1, 0.05),
+        grows(Model::Fan, [0.85, 0.60, 0.25], (0.10, 0.16), 0.1, 0.0),
     ]),
-    // Vents: tube-worm thickets, and now and then a pale mat.
+    // Vents: tube-worm thickets and white vent clams.
     (0.45, &[
-        life(Model::SeaWhip, [0.92, 0.25, 0.18], (0.10, 0.18), 0.4, 0.05),
-        life(Model::SeaWhip, [0.95, 0.85, 0.80], (0.08, 0.14), 0.2, 0.05),
-        life(Model::Sponge, [0.52, 0.48, 0.34], (0.04, 0.07), 0.0, 0.0),
+        grows(Model::SeaWhip, [0.92, 0.25, 0.18], (0.10, 0.18), 0.4, 0.05),
+        grows(Model::SeaWhip, [0.95, 0.85, 0.80], (0.08, 0.14), 0.2, 0.05),
+        lies(Model::Shell, [0.88, 0.85, 0.74], (0.035, 0.05)),
     ]),
     // Brine: mussels round the rock.
-    (0.35, &[life(Model::Shell, [0.30, 0.28, 0.30], (0.03, 0.05), 0.0, 0.0)]),
+    (0.35, &[lies(Model::Shell, [0.30, 0.28, 0.30], (0.03, 0.05))]),
     // Bloom: anemones and whips lit pink and violet.
     (0.45, &[
-        life(Model::Anemone, [0.85, 0.45, 0.80], (0.06, 0.10), 0.5, 0.06),
-        life(Model::SeaWhip, [0.55, 0.40, 0.90], (0.14, 0.24), 0.5, 0.07),
+        grows(Model::Anemone, [0.85, 0.45, 0.80], (0.06, 0.10), 0.5, 0.06),
+        grows(Model::SeaWhip, [0.55, 0.40, 0.90], (0.14, 0.24), 0.5, 0.07),
     ]),
     // The city: the sea taking its slopes back, weed and anemones.
     (0.35, &[
-        life(Model::Seagrass, [0.30, 0.45, 0.20], (0.08, 0.14), 0.0, 0.05),
-        life(Model::Anemone, [0.90, 0.75, 0.55], (0.05, 0.08), 0.15, 0.05),
+        grows(Model::Seagrass, [0.30, 0.45, 0.20], (0.08, 0.14), 0.0, 0.05),
+        grows(Model::Anemone, [0.90, 0.75, 0.55], (0.05, 0.08), 0.15, 0.05),
     ]),
     // Meadow: stars and urchins on the banks.
     (0.3, &[
-        life(Model::Star, [0.90, 0.50, 0.20], (0.035, 0.055), 0.0, 0.0),
-        life(Model::Urchin, [0.20, 0.18, 0.22], (0.025, 0.04), 0.0, 0.0),
+        lies(Model::Star, [0.90, 0.50, 0.20], (0.035, 0.055)),
+        lies(Model::Urchin, [0.20, 0.18, 0.22], (0.025, 0.04)),
     ]),
     // Glass sponges: more of them, and whips, up the walls.
     (0.5, &[
-        life(Model::GlassSponge, [0.92, 0.92, 0.86], (0.14, 0.26), 0.22, 0.0),
-        life(Model::SeaWhip, [0.80, 0.70, 0.50], (0.16, 0.26), 0.2, 0.06),
+        grows(Model::GlassSponge, [0.92, 0.92, 0.86], (0.14, 0.26), 0.22, 0.0),
+        grows(Model::SeaWhip, [0.80, 0.70, 0.50], (0.16, 0.26), 0.2, 0.06),
     ]),
     // The blue hole: violet fans and sponges round its rim.
     (0.35, &[
-        life(Model::Fan, [0.55, 0.30, 0.75], (0.12, 0.20), 0.15, 0.0),
-        life(Model::Sponge, [0.80, 0.55, 0.30], (0.06, 0.10), 0.0, 0.0),
+        grows(Model::Fan, [0.55, 0.30, 0.75], (0.12, 0.20), 0.15, 0.0),
+        grows(Model::Sponge, [0.80, 0.55, 0.30], (0.06, 0.10), 0.0, 0.0),
     ]),
     // The museum's grounds: stars and urchins round the building.
     (0.3, &[
-        life(Model::Star, [0.90, 0.45, 0.20], (0.035, 0.055), 0.0, 0.0),
-        life(Model::Urchin, [0.25, 0.12, 0.30], (0.025, 0.04), 0.0, 0.0),
+        lies(Model::Star, [0.90, 0.45, 0.20], (0.035, 0.055)),
+        lies(Model::Urchin, [0.25, 0.12, 0.30], (0.025, 0.04)),
     ]),
 ];
 
@@ -13796,72 +13852,91 @@ const ROCK_LIFE: [(f32, &[Life]); BIOMES] = [
 /// a third as much, on the level floor near the lane, so the seas with no
 /// rock to speak of have theirs too.
 fn rock_life(w: &World, f: &mut Frame) {
-    for &(ix, iz, x, z) in &cells(w, 0.22, 0.6, 9.0, 1600) {
+    for &(ix, iz, x, z) in &cells(w, 0.28, 0.6, 7.5, 2300) {
         let b = w.biome(x, z);
-        let sea = if hash(ix, iz, 1601) < b.w as f32 {
-            b.b
-        } else {
-            b.a
-        };
-        let (density, kinds) = ROCK_LIFE[sea];
-        if kinds.is_empty() || hash(ix, iz, 1602) >= density {
+        let (density, kinds) = ROCK_LIFE[b.dithered(hash(ix, iz, 2301))];
+        // The cells are coarser than the strewn things': as many to the
+        // square metre as the table says.
+        if hash(ix, iz, 2302) >= density * 1.6 {
             continue;
         }
-        // Clear of the lane the boat keeps to and the one the divers walk
-        // ([`divers`], 1.5 out), which steps round what stands on it.
+        let kind = &kinds[(hash(ix, iz, 2304) * kinds.len() as f32) as usize % kinds.len()];
         let across = (z - corridor(x)).abs();
-        if across < 2.3 {
+        // Larger farther out, where the rock rises, so it reads.
+        let s = (kind.size.0 + (kind.size.1 - kind.size.0) * hash(ix, iz, 2305))
+            * (1.0 + 0.6 * smooth(2.0, 6.0, across))
+            * LIFE_SCALE;
+        // Clear of the boat's lane, and where the divers walk, of all the
+        // way they may stray from theirs: they would step round it. Their
+        // sea is judged at the leader, and the party's way runs from 3
+        // behind to 2 ahead of it ([`divers`]), so a walk here may be led
+        // from as far as 3 on, into the next sea.
+        let walked = [x - 2.0, x + 3.0].into_iter().any(|lead| {
+            let b = w.biome(lead, z);
+            b.weight(FOREST) + b.weight(ATLANTIS) > 0.0
+        });
+        let clear = if walked {
+            DIVER_LANE + Route::STRAY
+        } else {
+            1.6
+        };
+        if across - s * 0.5 < clear {
             continue;
         }
-        let y = w.ground(x, z);
-        let lane = w.ground(x, corridor(x));
+        // Nothing under the museum's halls, where it would come up through
+        // their floor.
+        if b.weight(MUSEUM) > 0.0 && museum::housing(w, x, z, s * 0.5) {
+            continue;
+        }
         // Most where the rock rises; on the level floor a third as much,
         // and only near the lane, where it reads. Reckoned from the lane
         // rather than the window, so the cached scenery is the same
         // wherever the boat is.
-        let risen = smooth(0.15, 0.4, y - lane);
-        let share = if across < 5.0 {
-            0.35 + 0.65 * risen
-        } else {
-            risen
+        let needs = hash(ix, iz, 2303);
+        let y = w.ground(x, z);
+        if !(across < 5.0 && needs < 0.35) {
+            let risen = smooth(0.15, 0.4, y - w.ground(x, corridor(x)));
+            let share = if across < 5.0 {
+                0.35 + 0.65 * risen
+            } else {
+                risen
+            };
+            if needs >= share {
+                continue;
+            }
+        }
+        if !w.visible([x, y + s * 0.5, z], s * 1.2) {
+            continue;
+        }
+        // Held to the rock as its kind is ([`bed`]): nothing on a sheer
+        // face or a lip it would hang off.
+        let Some(seat) = seat(w, x, z, s * 0.4, kind.bed) else {
+            continue;
         };
-        if share <= 0.0 || hash(ix, iz, 1603) >= share {
-            continue;
-        }
-        // Nothing on a sheer face: it would hang off it.
-        let e = 0.08;
-        let slope = (w.ground(x + e, z) - w.ground(x - e, z))
-            .hypot(w.ground(x, z + e) - w.ground(x, z - e))
-            / (2.0 * e);
-        if slope > 3.0 {
-            continue;
-        }
-        let kind = &kinds[(hash(ix, iz, 1604) * kinds.len() as f32) as usize % kinds.len()];
-        // Larger farther out, where the rock rises, so it reads.
-        let s = (kind.size.0 + (kind.size.1 - kind.size.0) * hash(ix, iz, 1605))
-            * (1.0 + 0.6 * smooth(2.0, 6.0, across))
-            * 2.6;
-        // Seated at the lowest ground under it: on a slope its uphill side
-        // sinks into the rock, as growth does.
-        let y = rooted(w, x, z, s * 0.4);
-        if !w.visible([x, y + s * 0.5, z], s) {
-            continue;
-        }
         f.fade = 1.0;
-        let yaw = hash(ix, iz, 1606) * TAU;
-        let tone = 0.85 + 0.3 * hash(ix, iz, 1607);
+        let yaw = hash(ix, iz, 2306) * TAU;
+        let (pitch, roll) = seat.tilt(yaw);
+        let tone = 0.85 + 0.3 * hash(ix, iz, 2307);
         let colour = kind.colour.map(|c| (c * tone).min(1.0));
-        let lift = if kind.model == Model::Star {
-            0.005
-        } else {
-            -0.01
-        };
-        let rows = match kind.model {
-            Model::Amphora => place([x, y + s * 0.3, z], yaw, PI * 0.5, 0.0, [s; 3]),
-            Model::Shell => place([x, y + 0.005, z], yaw, 0.0, 0.0, [s, s, s * 0.8]),
-            _ => place([x, y + lift, z], yaw, 0.0, 0.0, [s; 3]),
-        };
+        // Sunk by its own height, not its scale, and lifted by how far its
+        // model reaches below its origin: a star or an urchin is made about
+        // its middle, and set by its origin it would be wholly buried.
+        let [lo, hi] = mesh::bounds(kind.model.index());
+        let foot = seat.foot(kind.bed, (hi[1] - lo[1]) * s) - lo[1] * s;
+        let rows = place([x, foot, z], yaw, pitch, roll, [s; 3]);
+        // Crystals are glass, as the cave's own are: lit through, with a
+        // crystal's key highlight and warm core (`fs_glass`).
+        if matches!(kind.model, Model::Crystal | Model::CrystalCluster) {
+            f.glass(kind.model, rows, colour)
+                .material(material::CRYSTAL)
+                .glowing(kind.glow)
+                .element(element::ROCK_LIFE);
+            continue;
+        }
         let instance = f.put(kind.model, rows, colour);
+        // A swaying one's phase rides where a still one's element does
+        // ([`element_of`]); the divers' way round things leaves out what
+        // moves anyway.
         if kind.sway > 0.0 {
             instance.moving(anim::SWAY, yaw, kind.sway, 0.6);
         } else {
@@ -13906,14 +13981,7 @@ const STREWN: [(f32, [f32; STREWN_KINDS]); BIOMES] = [
 /// pebble or a star, and turned them into dark, sand-coloured ovals.
 fn near_detail(w: &World, f: &mut Frame) {
     for &(ix, iz, x, z) in &cells(w, 0.16, 0.35, 3.0, 1500) {
-        let b = w.biome(x, z);
-        // Each cell takes one of the two seas it lies between, dithered by
-        // the blend, so the change is a mix rather than a seam.
-        let sea = if hash(ix, iz, 1501) < b.w as f32 {
-            b.b
-        } else {
-            b.a
-        };
+        let sea = w.biome(x, z).dithered(hash(ix, iz, 1501));
         let (density, odds) = STREWN[sea];
         let needs = hash(ix, iz, 1502);
         if needs >= density {

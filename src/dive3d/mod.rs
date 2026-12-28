@@ -5118,6 +5118,70 @@ mod tests {
     /// docs and for comparing a visual change at a glance. Regenerate with
     /// `DIVE3D_SHEET=docs/dive3d-scenes.png cargo test --release
     /// dive3d::tests::scenes_sheet -- --ignored`.
+    /// Every model alone before the window in the shallows' clear water, in
+    /// a grid labelled with its name, for looking each over:
+    /// `DIVE3D_MODELS=sheet.png`.
+    #[test]
+    #[ignore = "writes an image; needs a working GPU adapter"]
+    fn models_sheet() {
+        let Ok(path) = std::env::var("DIVE3D_MODELS") else {
+            return;
+        };
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let mut scene = Nautilus::new(&gpu).expect("a 3D dive");
+        let render = scene.render;
+        // `DIVE3D_MODELS_ONLY=18,21` draws only those, larger.
+        let only: Vec<usize> = std::env::var("DIVE3D_MODELS_ONLY")
+            .ok()
+            .map(|v| v.split(',').filter_map(|n| n.trim().parse().ok()).collect())
+            .unwrap_or_default();
+        let chosen: Vec<usize> = if only.is_empty() {
+            (0..mesh::Model::ALL.len()).collect()
+        } else {
+            only
+        };
+        let tile = if chosen.len() < 13 { 400u32 } else { 200 };
+        let all = chosen.len() as u32;
+        let across = all.min(12);
+        // The museum's exhibits are streamed in only as it nears: drawn on
+        // its leg.
+        let museum = (0..crate::voyage::BIOMES)
+            .find(|&n| {
+                Biome::at((n as f64 + 0.5) * crate::voyage::LEG, seed_of(0)).a == world::MUSEUM
+            })
+            .expect("a museum leg");
+        let rows = all.div_ceil(across);
+        let mut sheet = image::RgbaImage::new(across * tile, rows * tile);
+        let names: Vec<String> = mesh::Model::ALL.iter().map(|m| format!("{m:?}")).collect();
+        for (slot, &n) in chosen.iter().enumerate() {
+            world::STAGE.store(n, std::sync::atomic::Ordering::Relaxed);
+            let at = if mesh::Model::ALL[n].is_streamed() {
+                leg(museum as f64)
+            } else {
+                leg(0.0)
+            };
+            let pixels = scene.read_back(&gpu, at, 0);
+            let image = image::RgbaImage::from_raw(render, render, pixels).expect("a whole frame");
+            let image =
+                image::imageops::resize(&image, tile, tile, image::imageops::FilterType::Triangle);
+            let n = slot as u32;
+            image::imageops::overlay(
+                &mut sheet,
+                &image,
+                i64::from(n % across * tile),
+                i64::from(n / across * tile),
+            );
+        }
+        world::STAGE.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
+        sheet.save(&path).expect("the model sheet");
+        let listed: Vec<String> = names
+            .iter()
+            .enumerate()
+            .map(|(n, name)| format!("{n} {name} {:?}", mesh::bounds(n)))
+            .collect();
+        std::fs::write(format!("{path}.txt"), listed.join("\n")).expect("the names");
+    }
+
     #[test]
     #[ignore = "writes the documentation contact sheet; set DIVE3D_SHEET"]
     fn scenes_sheet() {

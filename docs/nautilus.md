@@ -166,8 +166,12 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
   glowing crystals up the cave's walls, red whips and glass sponges in the abyss, tables and brains
   crowning the reef's pinnacles, weed and fans in the Sargasso, tube-worm thickets at the vents,
   mussels round the brine, lit violet whips in the bloom, weed reclaiming the city's slopes, fans
-  round the blue hole. It keeps 2.3 clear of the lane, off the divers' walk, and the divers do not
-  steer round it; the swaying kinds sway.
+  round the blue hole, stars and urchins round the museum. Each kind is held to the rock by its
+  [`bed`](../src/dive3d/world.rs) row (growth upright, stars, shells and urchins along the slope,
+  nothing on a sheer face or a lip), seated by its own model's height; the cave's crystals are
+  glass. It keeps clear of the boat's lane by its own size and, in the seas the divers walk, of
+  their whole walk (`DIVER_LANE` and their stray), so they never have to step round it; nothing
+  grows under the museum's halls. The swaying kinds sway.
 
 ### Water, light and sky
 
@@ -424,6 +428,7 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
 
 | What | How |
 | --- | --- |
+| Every model alone, for looking each over | `DIVE3D_MODELS=models.png cargo test --release dive3d::tests::models_sheet -- --ignored` (`DIVE3D_MODELS_ONLY=18,21` for a few, larger; the museum's exhibits on its leg) |
 | Every sea, moment and effect | `DIVE3D_SHEET=docs/dive3d-scenes.png cargo test --release dive3d::tests::scenes_sheet -- --ignored`, with the labelled [index](dive3d-scenes.html) |
 | Before/after pictures of every place | `deploy/shots.sh run before`, change, `deploy/shots.sh run after`, `deploy/shots.sh compare before after` (below) |
 | Full-size shots of every place | `DIVE3D_SHOTS_DIR=<dir> cargo test --release dive3d::tests::screenshots -- --ignored`; `DIVE3D_SHOTS=cave` keeps the places whose names contain `cave`, `DIVE3D_SHOTS_SEED=<visit>` shoots another circuit |

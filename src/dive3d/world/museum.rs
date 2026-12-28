@@ -371,6 +371,18 @@ pub fn museum_reach(seabed: &Seabed, x: f32) -> Option<f32> {
     Some((-APPROACH - u).max(u - m.long - APPROACH).max(0.0))
 }
 
+/// Whether (x, z) is within `margin` of the floor of one of the museum's
+/// halls, walls included: what grows on the open seabed keeps out of it.
+pub fn housing(w: &World, x: f32, z: f32, margin: f32) -> bool {
+    Museum::near(&w.seabed.order, w.seabed.seed, x).is_some_and(|m| {
+        let (u, v) = m.local(x, z);
+        m.halls.iter().any(|h| {
+            (h.from - margin..=h.to() + margin).contains(&u)
+                && (-STARBOARD - 0.1 - margin..=h.port + 0.1 + margin).contains(&v)
+        })
+    })
+}
+
 /// The museum's roof over the boat's lane at `x`, the hull's margin under
 /// the door heads, and how far it takes over, for `Seabed::ceiling`.
 pub fn roof(order: &[usize; BIOMES], seed: f32, x: f32) -> Option<(f32, f32)> {
