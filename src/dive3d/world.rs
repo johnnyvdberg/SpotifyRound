@@ -341,13 +341,18 @@ pub fn vnoise(x: f32, z: f32, salt: u32) -> f32 {
 /// [`vnoise`] along `x` at a whole `row`: the same value, from two of its
 /// four corners, since the other two weigh nothing there.
 pub fn vnoise1(x: f32, row: i32, salt: u32) -> f32 {
+    vnoise1_slope(x, row, salt).0
+}
+
+/// [`vnoise1`] and its slope along `x`.
+pub fn vnoise1_slope(x: f32, row: i32, salt: u32) -> (f32, f32) {
     let fx = x.floor();
     let ix = fx as i32;
     let tx = x - fx;
     let ux = tx * tx * (3.0 - 2.0 * tx);
     let a = hash(ix, row, salt);
     let b = hash(ix + 1, row, salt);
-    a + (b - a) * ux
+    (a + (b - a) * ux, (b - a) * 6.0 * tx * (1.0 - tx))
 }
 
 /// The ice sheet's three noise fields and its arctic coverage, baked into one
@@ -714,25 +719,32 @@ pub const LAND: [f32; BIOMES] = [
     // meadow, glass sponges, blue hole, museum
     0.1, 0.9, 0.0, 0.0,
 ];
-/// The highest the land may raise the floor in each sea: well under the
-/// surface in the shallow seas, and under the ice.
-pub const LAND_TOP: [f32; BIOMES] = [
-    -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.3, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0,
-    -1.0, -1.0,
-];
+/// The highest the land may raise the floor: a unit under the surface, and
+/// as much again under the arctic's ice as the ice is thick and twice over.
+const LAND_TOP: f32 = -1.0;
+const LAND_UNDER_ICE: f32 = 2.0 * ICE;
 
 /// How far a spur off one side's wall of the [`landscape`] reaches in at
 /// `x`, 0..1; `side` 0 for the side across > 0, 40 for the other.
 fn spur(x: f32, side: i32) -> f32 {
-    smooth(0.45, 0.85, vnoise1(x * 0.33, side + 5, 94))
+    smooth(0.45, 0.85, spur_noise(x, side).0)
+}
+
+/// The noise the spurs off one side's wall come from, and its slope along x.
+fn spur_noise(x: f32, side: i32) -> (f32, f32) {
+    let (v, slope) = vnoise1_slope(x * 0.33, side + 5, 94);
+    (v, slope * 0.33)
 }
 
 /// Which way the helmsman leans off the corridor at `x` to keep to the
 /// valley's floor: away from a spur reaching in, -1..1 toward across > 0.
 /// The spurs' noise itself, not their sharper shape, so the track bends as
 /// gently as a heavy hull turns.
-pub fn valley(x: f32) -> f32 {
-    vnoise1(x * 0.33, 45, 94) - vnoise1(x * 0.33, 5, 94)
+/// With its slope along x.
+pub fn valley(x: f32) -> (f32, f32) {
+    let (far, far_slope) = spur_noise(x, 40);
+    let (near, near_slope) = spur_noise(x, 0);
+    (far - near, far_slope - near_slope)
 }
 
 /// A rise of `v` with `room` left above it: unchanged up to half the room,
@@ -782,15 +794,21 @@ pub fn landscape(x: f32, across: f32, h: f32, sight: f32) -> f32 {
     // Bedded in ledges where the rock lies so, and its face broken by the
     // heightmap's gullies and ridges.
     let bedded = smooth(0.35, 0.65, vnoise1(x * 0.05, side + 6, 97));
-    let ledged = {
-        let k = wall / 0.8;
-        (k.floor() + smooth(0.5, 0.95, k.fract())) * 0.8
+    let wall = if wall > 0.0 && bedded > 0.0 {
+        wall + (super::heightmap::terrace(wall, 0.8, 0.5) - wall) * bedded
+    } else {
+        wall
     };
-    let wall = (wall + (ledged - wall) * bedded) * (0.8 + 0.35 * h);
+    let wall = wall * (0.8 + 0.35 * h);
     // Pinnacles: a rock standing alone, a unit or two high, clear of the
     // lane.
-    let rock = vnoise(x * 0.6, across * 0.6 + 20.0, 96);
-    let pinnacle = 2.0 * smooth(0.78, 0.94, rock) * smooth(2.0, 2.8, d);
+    let clear = smooth(2.0, 2.8, d);
+    let pinnacle = if clear > 0.0 {
+        let rock = vnoise(x * 0.6, across * 0.6 + 20.0, 96);
+        2.0 * smooth(0.78, 0.94, rock) * clear
+    } else {
+        0.0
+    };
     // A saddle across the way, rising from the track to meet the walls.
     let ridge = smooth(0.62, 0.86, vnoise1(x * 0.11, 9, 95));
     let saddle = ridge * (0.8 + 0.6 * smooth(0.0, near, d));
@@ -1278,7 +1296,7 @@ impl Seabed {
         if shaped > 0.0 {
             let sight = Self::by_biome(&g, SIGHT);
             let land = shaped * landscape(x, across, sample[0], sight);
-            let top = Self::by_biome(&g, LAND_TOP);
+            let top = LAND_TOP - LAND_UNDER_ICE * g.weight(ARCTIC) as f32;
             rest + under(land, top - rest)
         } else {
             rest

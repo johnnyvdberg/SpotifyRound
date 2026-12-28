@@ -597,28 +597,12 @@ impl Terrain {
 /// milliseconds in that frame. The threads bake the seabed as this one
 /// does, or leave it as this one does (`world::baked`).
 fn built(w: &World, spacings: &[f32], keys: &[Key]) -> Vec<(Key, Built)> {
-    let one = |&(level, i, j): &Key| ((level, i, j), build(w, spacings[level], i, j));
-    if keys.len() < 8 {
-        return keys.iter().map(one).collect();
-    }
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let _span = tracing::trace_span!("terrain tiles").entered();
+    // Each thread bakes, or leaves it, as this one does.
     let bakes = world::bakes_here();
-    let share = keys.len().div_ceil(threads);
-    std::thread::scope(|scope| {
-        let parts: Vec<_> = keys
-            .chunks(share)
-            .map(|keys| {
-                scope.spawn(move || {
-                    world::bake_here(bakes);
-                    keys.iter().map(one).collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        parts
-            .into_iter()
-            .flat_map(|p| p.join().expect("a tile's build panicked"))
-            .collect()
+    super::par::map(keys, 8, |&(level, i, j)| {
+        world::bake_here(bakes);
+        ((level, i, j), build(w, spacings[level], i, j))
     })
 }
 

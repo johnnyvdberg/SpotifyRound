@@ -348,16 +348,22 @@ fn track(x: f32, phase: f32, open: f32) -> (f32, f32) {
         x * 0.9 + phase * 2.1,
     );
     let (across, slope) = gate(x, open);
-    // Away from the spurs, to keep to the valley's floor.
-    let lean = |x: f32| VALLEY * open * super::world::valley(x);
+    // Away from the spurs, to keep to the valley's floor; none where the
+    // water is not open.
+    let (lean, lean_slope) = if open > 0.0 {
+        let (v, slope) = super::world::valley(x);
+        (VALLEY * open * v, VALLEY * open * slope)
+    } else {
+        (0.0, 0.0)
+    };
     (
-        corridor(x) + 0.07 * a.sin() + 0.035 * b.sin() + WEAVE * open * c.sin() + across + lean(x),
+        corridor(x) + 0.07 * a.sin() + 0.035 * b.sin() + WEAVE * open * c.sin() + across + lean,
         corridor_slope(x)
             + 0.07 * 0.29 * a.cos()
             + 0.035 * 0.67 * b.cos()
             + WEAVE * open * 0.9 * c.cos()
             + slope
-            + (lean(x + 0.05) - lean(x - 0.05)) / 0.1,
+            + lean_slope,
     )
 }
 

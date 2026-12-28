@@ -116,41 +116,31 @@ fn shift(warp: &FastNoiseLite, x: f32, z: f32) -> (f32, f32, [f32; 3]) {
 fn bake<const N: usize>(size: usize, field: impl Fn(f32, f32) -> [f32; N] + Sync) -> Vec<[f32; N]> {
     let mut out = vec![[0.0; N]; size * size];
     let texel = PERIOD / size as f32;
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let rows = size.div_ceil(threads);
-    std::thread::scope(|scope| {
-        for (k, chunk) in out.chunks_mut(rows * size).enumerate() {
-            let field = &field;
-            scope.spawn(move || {
-                for (n, texel_out) in chunk.iter_mut().enumerate() {
-                    let (i, j) = (n % size, k * rows + n / size);
-                    let x = i as f32 * texel;
-                    let mut z = j as f32 * texel;
-                    if z >= PERIOD / 2.0 {
-                        z -= PERIOD;
-                    }
-                    let here = field(x, z);
-                    let edge = PERIOD / 2.0 - z.abs();
-                    *texel_out = if edge < BAND {
-                        // Half and half at the seam, from both sides of it.
-                        let s = 0.5 * smooth(BAND, 0.0, edge);
-                        let there = field(x, z - PERIOD * z.signum());
-                        std::array::from_fn(|c| here[c] + (there[c] - here[c]) * s)
-                    } else {
-                        here
-                    };
-                }
-            });
+    super::par::texels(&mut out, size, |i, j, texel_out| {
+        let x = i as f32 * texel;
+        let mut z = j as f32 * texel;
+        if z >= PERIOD / 2.0 {
+            z -= PERIOD;
         }
+        let here = field(x, z);
+        let edge = PERIOD / 2.0 - z.abs();
+        *texel_out = if edge < BAND {
+            // Half and half at the seam, from both sides of it.
+            let s = 0.5 * smooth(BAND, 0.0, edge);
+            let there = field(x, z - PERIOD * z.signum());
+            std::array::from_fn(|c| here[c] + (there[c] - here[c]) * s)
+        } else {
+            here
+        };
     });
     out
 }
 
-/// A tile's value at texel (i, j), wrapping.
-fn at<const N: usize>(map: &[[f32; N]], i: usize, j: usize, di: i32, dj: i32) -> [f32; N] {
+/// The index of texel (i + di, j + dj) of a [`SIZE`] tile, wrapping.
+fn wrap(i: usize, j: usize, di: i32, dj: i32) -> usize {
     let x = (i as i32 + di).rem_euclid(SIZE as i32) as usize;
     let y = (j as i32 + dj).rem_euclid(SIZE as i32) as usize;
-    map[y * SIZE + x]
+    y * SIZE + x
 }
 
 /// The heightmap and forms for `seed`, as RGBA texels. The heightmap holds
@@ -184,14 +174,14 @@ pub fn generate(seed: u64) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
         let h = (roll * ROLL + ridge * ridge * ridge * 0.8 - canyon * canyon * 0.9) * SCALE + LIFT;
         let p = cylinder(x, z);
         let beds = smooth(0.0, 0.45, bedded.get_noise_3d(p[0], p[1], p[2]));
-        let h = h + (terrace(h, BED) - h) * beds * 0.85;
+        let h = h + (terrace(h, BED, 0.55) - h) * beds * 0.85;
         [h, grain.get_noise_3d(p[0], p[1], p[2]) * GRAIN]
     });
     // Soften the finest grain a touch, as silt would.
     let mut smoothed = vec![0.0f32; SIZE * SIZE];
     for j in 0..SIZE {
         for i in 0..SIZE {
-            let h = |di, dj| at(&raw, i, j, di, dj)[0];
+            let h = |di, dj| raw[wrap(i, j, di, dj)][0];
             smoothed[j * SIZE + i] =
                 (h(0, 0) * 4.0 + h(1, 0) + h(-1, 0) + h(0, 1) + h(0, -1)) / 8.0;
         }
@@ -200,11 +190,7 @@ pub fn generate(seed: u64) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
     let mut map = vec![[0.0f32; 4]; SIZE * SIZE];
     for j in 0..SIZE {
         for i in 0..SIZE {
-            let h = |di: i32, dj: i32| {
-                let x = (i as i32 + di).rem_euclid(SIZE as i32) as usize;
-                let y = (j as i32 + dj).rem_euclid(SIZE as i32) as usize;
-                smoothed[y * SIZE + x]
-            };
+            let h = |di, dj| smoothed[wrap(i, j, di, dj)];
             let gx = (h(1, 0) - h(-1, 0)) / (2.0 * TEXEL);
             let gz = (h(0, 1) - h(0, -1)) / (2.0 * TEXEL);
             let grain = raw[j * SIZE + i][1].clamp(-0.999, 0.999);
@@ -214,12 +200,12 @@ pub fn generate(seed: u64) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
     (map, forms(salt))
 }
 
-/// `h` stepped in beds `step` high: a flat tread, then a steep riser over
-/// the last part of the step, as bedded rock weathers.
-fn terrace(h: f32, step: f32) -> f32 {
+/// `h` stepped in beds `step` high: a flat tread, then a steep riser from
+/// `riser` of the way up the step to near its top, as bedded rock weathers.
+pub fn terrace(h: f32, step: f32, riser: f32) -> f32 {
     let k = h / step;
     let f = k.floor();
-    (f + smooth(0.55, 0.95, k - f)) * step
+    (f + smooth(riser, 0.95, k - f)) * step
 }
 
 /// Gullies cut down every slope of `height`, each texel's own: across a
@@ -234,50 +220,33 @@ fn erode(height: &[f32], salt: i32) -> Vec<f32> {
     // The slope the gullies run down, over a unit or so, so they follow the
     // hill and not its own grain.
     let reach = 4;
-    let grad = |i: usize, j: usize| {
-        let h = |di: i32, dj: i32| {
-            let x = (i as i32 + di).rem_euclid(SIZE as i32) as usize;
-            let y = (j as i32 + dj).rem_euclid(SIZE as i32) as usize;
-            height[y * SIZE + x]
-        };
-        let span = 2.0 * reach as f32 * TEXEL;
-        [
-            (h(reach, 0) - h(-reach, 0)) / span,
-            (h(0, reach) - h(0, -reach)) / span,
-        ]
-    };
+    let span = 2.0 * reach as f32 * TEXEL;
     let mut out = height.to_vec();
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let rows = SIZE.div_ceil(threads);
-    std::thread::scope(|scope| {
-        for (k, chunk) in out.chunks_mut(rows * SIZE).enumerate() {
-            let grad = &grad;
-            scope.spawn(move || {
-                for (n, h) in chunk.iter_mut().enumerate() {
-                    let (i, j) = (n % SIZE, k * rows + n / SIZE);
-                    let g = grad(i, j);
-                    let fall = (g[0] * g[0] + g[1] * g[1]).sqrt();
-                    let steep = smooth(0.04, 0.3, fall);
-                    if steep <= 0.0 {
-                        continue;
-                    }
-                    // Along the contour: the waves vary along it, so their
-                    // crests run down the slope.
-                    let along = [-g[1] / fall, g[0] / fall];
-                    let (x, z) = (i as f32 * TEXEL, j as f32 * TEXEL);
-                    let coarse = gully(x, z, along, GULLY, salt);
-                    let fine = gully(x, z, along, GULLY * 2, salt + 1);
-                    *h += steep * (GULLY_DEPTH * coarse + 0.5 * GULLY_DEPTH * fine);
-                }
-            });
+    super::par::texels(&mut out, SIZE, |i, j, h| {
+        let at = |di, dj| height[wrap(i, j, di, dj)];
+        let g = [
+            (at(reach, 0) - at(-reach, 0)) / span,
+            (at(0, reach) - at(0, -reach)) / span,
+        ];
+        let fall = (g[0] * g[0] + g[1] * g[1]).sqrt();
+        let steep = smooth(0.04, 0.3, fall);
+        if steep <= 0.0 {
+            return;
         }
+        // Along the contour: the waves vary along it, so their crests run
+        // down the slope.
+        let along = [-g[1] / fall, g[0] / fall];
+        let (x, z) = (i as f32 * TEXEL, j as f32 * TEXEL);
+        let coarse = gully(x, z, along, GULLY, salt as u32);
+        let fine = gully(x, z, along, GULLY * 2, salt as u32 + 1);
+        *h += steep * (GULLY_DEPTH * coarse + 0.5 * GULLY_DEPTH * fine);
     });
     out
 }
 
 /// One octave of [`erode`]'s gullies at (x, z): `cells` to the tile, waves
 /// along `along`, -1 in a gully's bed to 1 on the spur between.
-fn gully(x: f32, z: f32, along: [f32; 2], cells: i32, salt: i32) -> f32 {
+fn gully(x: f32, z: f32, along: [f32; 2], cells: i32, salt: u32) -> f32 {
     let scale = cells as f32 / PERIOD;
     let (px, pz) = (x * scale, z * scale);
     let (cx, cz) = (px.floor(), pz.floor());
@@ -287,12 +256,8 @@ fn gully(x: f32, z: f32, along: [f32; 2], cells: i32, salt: i32) -> f32 {
         for di in -1..=1 {
             let ci = (cx as i32 + di).rem_euclid(cells);
             let cj = (cz as i32 + dj).rem_euclid(cells);
-            let h = (ci as u32).wrapping_mul(0x9e37_79b9)
-                ^ (cj as u32).wrapping_mul(0x85eb_ca6b)
-                ^ salt as u32;
-            let h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
-            let jx = (h & 0xffff) as f32 / 65_535.0 - 0.5;
-            let jz = (h >> 16) as f32 / 65_535.0 - 0.5;
+            let jx = super::world::hash(ci, cj, salt) - 0.5;
+            let jz = super::world::hash(ci, cj, salt ^ 0x5bd1) - 0.5;
             let ox = di as f32 + 0.8 * jx - fx;
             let oz = dj as f32 + 0.8 * jz - fz;
             let w = (-2.0 * (ox * ox + oz * oz)).exp();

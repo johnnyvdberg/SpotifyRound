@@ -15,6 +15,7 @@ mod feature_costs;
 mod heightmap;
 mod helm;
 mod mesh;
+mod par;
 #[cfg(test)]
 mod places;
 mod stream;

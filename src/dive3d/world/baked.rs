@@ -117,45 +117,23 @@ impl Baked {
             let corners = [chunk[n], chunk[n + 1], chunk[n + SIDE], chunk[n + SIDE + 1]];
             super::super::heightmap::bilerp(corners, tu, tv)
         };
-        let n = CELLS as i32;
-        let key = (iu.div_euclid(n), iv.div_euclid(n));
-        let at = (iv.rem_euclid(n) as usize) * SIDE + iu.rem_euclid(n) as usize;
-        let last = LAST.with_borrow(|last| {
-            last.iter()
-                .flatten()
-                .find_map(|(id, k, chunk)| (*id == self.id && *k == key).then(|| blend(chunk, at)))
-        });
-        if let Some(value) = last {
+        let (key, at) = locate(iu, iv);
+        if let Some(value) = self.with_kept(key, |chunk| blend(chunk, at)) {
             return value;
         }
-        let kept = self
-            .chunks
-            .read()
-            .expect("a bake panicked")
-            .get(&key)
-            .cloned();
-        let chunk = match kept {
-            Some(chunk) => chunk,
-            None if BAKES.get() => self.bake(key, exact),
-            // The same four samples the chunk would hold, worked out here:
-            // the height is the same baked or not, whoever asks, whenever.
-            None => {
-                let at = |i: i32, j: i32| exact(i as f32 * TEXEL, j as f32 * TEXEL);
-                let corners = [
-                    at(iu, iv),
-                    at(iu + 1, iv),
-                    at(iu, iv + 1),
-                    at(iu + 1, iv + 1),
-                ];
-                return super::super::heightmap::bilerp(corners, tu, tv);
-            }
-        };
-        let value = blend(&chunk, at);
-        LAST.with_borrow_mut(|last| {
-            last.rotate_right(1);
-            last[0] = Some((self.id, key, chunk));
-        });
-        value
+        if BAKES.get() {
+            return blend(&self.bake(key, exact), at);
+        }
+        // The same four samples the chunk would hold, worked out here: the
+        // height is the same baked or not, whoever asks, whenever.
+        let at = |i: i32, j: i32| exact(i as f32 * TEXEL, j as f32 * TEXEL);
+        let corners = [
+            at(iu, iv),
+            at(iu + 1, iv),
+            at(iu, iv + 1),
+            at(iu + 1, iv + 1),
+        ];
+        super::super::heightmap::bilerp(corners, tu, tv)
     }
 
     /// The height at lattice point (i, j) (at `TEXEL` times each): baked,
@@ -163,34 +141,34 @@ impl Baked {
     /// terrain's vertices, whose every level's spacing is a whole number of
     /// texels, are these points.
     pub fn sample(&self, i: i32, j: i32, exact: impl Fn(f32, f32) -> f32) -> f32 {
-        let n = CELLS as i32;
-        let key = (i.div_euclid(n), j.div_euclid(n));
-        let at = (j.rem_euclid(n) as usize) * SIDE + i.rem_euclid(n) as usize;
+        let (key, at) = locate(i, j);
+        self.with_kept(key, |chunk| chunk[at])
+            .unwrap_or_else(|| exact(i as f32 * TEXEL, j as f32 * TEXEL))
+    }
+
+    /// `read` of the chunk at `key`, if it is baked: from this thread's
+    /// last few, or from the table, which then becomes the latest of them.
+    fn with_kept<R>(&self, key: Key, read: impl Fn(&[f32]) -> R) -> Option<R> {
         let last = LAST.with_borrow(|last| {
             last.iter()
                 .flatten()
-                .find_map(|(id, k, chunk)| (*id == self.id && *k == key).then(|| chunk[at]))
+                .find_map(|(id, k, chunk)| (*id == self.id && *k == key).then(|| read(chunk)))
         });
-        if let Some(value) = last {
-            return value;
+        if last.is_some() {
+            return last;
         }
-        let kept = self
+        let chunk = self
             .chunks
             .read()
             .expect("a bake panicked")
             .get(&key)
-            .cloned();
-        match kept {
-            Some(chunk) => {
-                let value = chunk[at];
-                LAST.with_borrow_mut(|last| {
-                    last.rotate_right(1);
-                    last[0] = Some((self.id, key, chunk));
-                });
-                value
-            }
-            None => exact(i as f32 * TEXEL, j as f32 * TEXEL),
-        }
+            .cloned()?;
+        let value = read(&chunk);
+        LAST.with_borrow_mut(|last| {
+            last.rotate_right(1);
+            last[0] = Some((self.id, key, chunk));
+        });
+        Some(value)
     }
 
     /// Bake every chunk within `reach` of (x, z) that is not baked yet:
@@ -212,33 +190,7 @@ impl Baked {
             return;
         }
         let _span = tracing::trace_span!("seabed prefetch").entered();
-        let threads = if missing.len() < 8 {
-            1
-        } else {
-            std::thread::available_parallelism().map_or(1, |n| n.get())
-        };
-        let baked: Vec<(Key, Chunk)> = if threads < 2 {
-            missing.iter().map(|&k| (k, fill(k, &exact))).collect()
-        } else {
-            let share = missing.len().div_ceil(threads);
-            std::thread::scope(|scope| {
-                let exact = &exact;
-                let parts: Vec<_> = missing
-                    .chunks(share)
-                    .map(|keys| {
-                        scope.spawn(move || {
-                            keys.iter()
-                                .map(|&k| (k, fill(k, exact)))
-                                .collect::<Vec<_>>()
-                        })
-                    })
-                    .collect();
-                parts
-                    .into_iter()
-                    .flat_map(|p| p.join().expect("a bake panicked"))
-                    .collect()
-            })
-        };
+        let baked = super::super::par::map(&missing, 8, |&k| (k, fill(k, &exact)));
         let centre = ((x / side).floor() as i32, (z / side).floor() as i32);
         let mut chunks = self.chunks.write().expect("a bake panicked");
         for (key, chunk) in baked {
@@ -254,6 +206,16 @@ impl Baked {
         let mut chunks = self.chunks.write().expect("a bake panicked");
         keep(&mut chunks, key, key, chunk)
     }
+}
+
+/// The chunk holding lattice point (i, j), and the point's place in it.
+fn locate(i: i32, j: i32) -> (Key, usize) {
+    let n = CELLS as i32;
+    let key = (i.div_euclid(n), j.div_euclid(n));
+    (
+        key,
+        (j.rem_euclid(n) as usize) * SIDE + i.rem_euclid(n) as usize,
+    )
 }
 
 /// The chunk at `key`, worked out from `exact`.
