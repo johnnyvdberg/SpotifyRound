@@ -550,7 +550,10 @@ pub(crate) struct Nautilus {
     staged: Vec<Instance>,
     draws: Vec<Draw>,
     sprite_buffer: wgpu::Buffer,
-    sprite_compute: SpriteCompute,
+    sprite_compute: PerItem,
+    /// The instances with their animations' whole-model part folded in
+    /// (`cs_pose`), which every model draw reads.
+    posed: PerItem,
     colour: wgpu::TextureView,
     /// The sea texture itself, for the full-HD UI layer. The view above is
     /// the same texture when multisampling is off.
@@ -688,9 +691,21 @@ fn in_salon(i: &Instance) -> bool {
     i.extra[1] == world::IN_SALON
 }
 
+/// The animation an instance is drawn with once `cs_pose` has folded what
+/// moves the whole of it into its matrix: the shell's hinge and the
+/// flipper's beat are all of theirs, so they draw as still models; the
+/// narwhal keeps only a fluke's beat.
+fn posed_kind(kind: i32) -> i32 {
+    match kind {
+        k if k == world::anim::SHELL as i32 || k == world::anim::FLAP as i32 => 0,
+        k if k == world::anim::NARWHAL as i32 => world::anim::FLUKE as i32,
+        k => k,
+    }
+}
+
 /// The index into [`ANIMS`] of the pipeline for an instance.
 fn anim_slot(i: &Instance) -> usize {
-    let kind = i.anim[0].round() as i32;
+    let kind = posed_kind(i.anim[0].round() as i32);
     ANIMS
         .iter()
         .position(|&a| a == kind)
@@ -725,7 +740,10 @@ fn glass_slot(i: &Instance) -> usize {
     if in_salon(i) {
         return GLASS.len();
     }
-    let (material, anim) = (i.extra[0].round() as i32, i.anim[0].round() as i32);
+    let (material, anim) = (
+        i.extra[0].round() as i32,
+        posed_kind(i.anim[0].round() as i32),
+    );
     GLASS
         .iter()
         .position(|&g| g == (material, anim))
@@ -1489,25 +1507,33 @@ struct Pipelines {
     probes: Option<Probes>,
 }
 
-/// The sprites worked out once a frame (`cs_sprites` in `scene.wesl`): each
-/// sprite's path, light and fade were the whole of `vs_sprite`, worked out
-/// at each of its six corners, and twice on the Pi (its binning runs the
-/// vertex shader too). The vertex shader now places the corners alone.
-struct SpriteCompute {
+/// Work done once a frame for each item of a buffer, by a compute entry of
+/// `scene.wesl` reading the buffer (group 1, binding 0) and writing `drawn`
+/// (binding 1), which the draws take in its place: what the vertex shader
+/// worked out for every vertex, and twice on the Pi (its binning runs the
+/// vertex shader too), that is the same for all of an item's vertices.
+///
+/// - `cs_sprites`: each sprite's path, light and fade, which were the whole
+///   of `vs_sprite` at each of its six corners; it now places the corners.
+/// - `cs_pose`: what of each model instance's animation moves the whole of
+///   it, folded into its matrix.
+struct PerItem {
     pipeline: wgpu::ComputePipeline,
     group: [wgpu::BindGroup; 2],
-    /// The sprites as drawn, `vs_sprite`'s instances.
+    /// The items as drawn.
     drawn: wgpu::Buffer,
 }
 
-impl SpriteCompute {
+impl PerItem {
     const WORKGROUP: u32 = 64;
 
     fn new(
         device: &wgpu::Device,
         shader: &wgpu::ShaderModule,
         globals: &wgpu::Buffer,
-        sprites: &wgpu::Buffer,
+        items: &wgpu::Buffer,
+        label: &str,
+        entry: &str,
     ) -> Self {
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
             binding,
@@ -1521,7 +1547,7 @@ impl SpriteCompute {
         };
         let layouts = [
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Dive3d sprite globals"),
+                label: Some(label),
                 entries: &[wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -1534,19 +1560,19 @@ impl SpriteCompute {
                 }],
             }),
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Dive3d sprites"),
+                label: Some(label),
                 entries: &[storage(0, true), storage(1, false)],
             }),
         ];
         let drawn = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Dive3d sprites drawn"),
-            size: (MAX_SPRITES * std::mem::size_of::<Sprite>()) as u64,
+            label: Some(label),
+            size: items.size(),
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
         let group = [
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Dive3d sprite globals"),
+                label: Some(label),
                 layout: &layouts[0],
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
@@ -1554,12 +1580,12 @@ impl SpriteCompute {
                 }],
             }),
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Dive3d sprites"),
+                label: Some(label),
                 layout: &layouts[1],
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: sprites.as_entire_binding(),
+                        resource: items.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
@@ -1569,15 +1595,15 @@ impl SpriteCompute {
             }),
         ];
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Dive3d sprites"),
+            label: Some(label),
             bind_group_layouts: &[Some(&layouts[0]), Some(&layouts[1])],
             immediate_size: 0,
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Dive3d sprites"),
+            label: Some(label),
             layout: Some(&layout),
             module: shader,
-            entry_point: Some("cs_sprites"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             cache: None,
         });
@@ -1588,10 +1614,10 @@ impl SpriteCompute {
         }
     }
 
-    /// Work out the first `count` sprites of the sprite buffer.
+    /// Work out the first `count` items.
     fn dispatch(&self, encoder: &mut wgpu::CommandEncoder, count: u32) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("Dive3d sprites"),
+            label: None,
             timestamp_writes: None,
         });
         pass.set_pipeline(&self.pipeline);
@@ -2340,7 +2366,8 @@ impl Nautilus {
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Dive3d instances"),
             size: (MAX_INSTANCES * std::mem::size_of::<Instance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            // Read by `cs_pose`, whose output is what is drawn.
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let sprite_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -2619,7 +2646,22 @@ impl Nautilus {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let sprite_compute = SpriteCompute::new(device, &shader, &globals, &sprite_buffer);
+        let sprite_compute = PerItem::new(
+            device,
+            &shader,
+            &globals,
+            &sprite_buffer,
+            "Dive3d sprites drawn",
+            "cs_sprites",
+        );
+        let posed = PerItem::new(
+            device,
+            &shader,
+            &globals,
+            &instances,
+            "Dive3d instances posed",
+            "cs_pose",
+        );
         let underwater = std::env::var_os("SPOTIFY_ROUND_UNDERWATER").is_some();
         let lowpoly = std::env::var_os("SPOTIFY_ROUND_LOWPOLY").is_some();
         let switches = look_switches(underwater, lowpoly);
@@ -2699,6 +2741,7 @@ impl Nautilus {
             staged: Vec::new(),
             draws: Vec::new(),
             sprite_compute,
+            posed,
             sprite_buffer,
             colour: colour_target,
             sea_texture,
@@ -3358,6 +3401,9 @@ impl Nautilus {
             if !sprites.is_empty() && !this.skips(part::SEA) && !this.skips(part::SPRITES) {
                 this.sprite_compute.dispatch(encoder, sprites.len() as u32);
             }
+            if !this.staged.is_empty() && !this.skips(part::SEA) {
+                this.posed.dispatch(encoder, this.staged.len() as u32);
+            }
             if !this.skips(part::SEA) {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Dive3d sea pass"),
@@ -3423,7 +3469,7 @@ impl Nautilus {
                 }
                 // What is fully there goes first, so the seabed behind it, and
                 // every other model, can be skipped before it is shaded.
-                pass.set_vertex_buffer(1, this.instances.slice(..));
+                pass.set_vertex_buffer(1, this.posed.drawn.slice(..));
                 let draw_terrain = |pass: &mut wgpu::RenderPass| {
                     pass.set_pipeline(&this.terrain_pipeline);
                     pass.set_vertex_buffer(0, this.ground.slice(..));

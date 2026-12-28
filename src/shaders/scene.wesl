@@ -875,7 +875,8 @@ fn animate(p_in: vec3<f32>, aux: vec2<f32>, anim: vec4<f32>, kind: u32) -> vec3<
     } else if (kind == 2u || kind == 3u) {
         // A wave running down the body from head to tail, growing toward it.
         let back = (1.0 - aux.x) * 0.5;
-        let bend = anim.z * back * back * sin(t - back * 4.4) + anim.z * 0.08 * sin(t);
+        // (The whole body's sway with it is `cs_pose`'s.)
+        let bend = anim.z * back * back * sin(t - back * 4.4);
         if (kind == 2u) {
             p.z += bend;
         } else {
@@ -885,33 +886,11 @@ fn animate(p_in: vec3<f32>, aux: vec2<f32>, anim: vec4<f32>, kind: u32) -> vec3<
         let along = aux.x;
         p.x += anim.z * along * sin(t - along * 5.0);
         p.z += anim.z * along * cos(t * 0.8 - along * 4.0 + 1.3);
-    } else if (kind == 6u) {
-        // A shell hinged at its base. The placement used to bake this from
-        // w.t; the shader does it from the same clock, so the instance is
-        // static and cacheable.
-        let a = 0.35 + anim.z * sin(t);
-        let y = p.y * cos(a) - p.z * sin(a);
-        p.z = p.y * sin(a) + p.z * cos(a);
-        p.y = y;
-    } else if (kind == 8u) {
-        // A flipper beating about the forward axis: the polar penguins.
-        let a = anim.z * sin(t);
-        let y = p.y * cos(a) - p.z * sin(a);
-        p.z = p.y * sin(a) + p.z * cos(a);
-        p.y = y;
-    } else if (kind == 9u) {
-        // A narwhal's whole body: a slow bob and yaw around the pod's
-        // formation, with the fluke's beat. The placement used to bake the
-        // first two from w.t.
-        let clock = g.camera.w;
-        p.y += 0.03 * sin(clock * 0.3 + anim.y);
-        let yaw = 0.05 * sin(clock * 0.2 + anim.y);
-        let x = p.x * cos(yaw) + p.z * sin(yaw);
-        p.z = -p.x * sin(yaw) + p.z * cos(yaw);
-        p.x = x;
-        let back = (1.0 - aux.x) * 0.5;
-        p.y += anim.z * back * back * sin(t - back * 4.4);
     }
+    // The shell's hinge (6) and the flipper's beat (8) turn the whole
+    // part, and the narwhal's bob and yaw (9) move the whole body: all in
+    // the instance's matrix (`cs_pose`), which hands them on as still (0)
+    // and as a fluke (3).
     return p;
 }
 
@@ -954,18 +933,12 @@ fn swim(p_in: vec3<f32>, aux: vec2<f32>, anim: vec4<f32>, kind: u32, stretch: f3
     var out: Swim;
     var p = p_in;
     let clock = g.camera.w;
-    // The water's slow set and swell, which the stroke rides on.
-    out.rise = vec3<f32>(0.30 * sin(clock * 0.09 + anim.y), 0.35 * sin(clock * 0.13 + anim.y * 1.7), 0.0);
+    // The water's slow set and swell, which the stroke rides on, is the
+    // instance's (`cs_pose`): only the stroke's own rise is the vertex's.
+    out.rise = vec3<f32>(0.0);
     if (kind == 11u) {
-        // A comb jelly turns slowly about its long axis and bobs, nodding a
-        // little as it goes; its cilia's rainbow is the fragment's.
-        let a = clock * anim.w + anim.y;
-        let c = cos(a);
-        let s = sin(a);
-        p = vec3<f32>(p.x * c + p.z * s, p.y, -p.x * s + p.z * c);
-        let nod = anim.z * 0.4 * sin(clock * 0.7 + anim.y);
-        p.x += nod * (p.y - 0.5);
-        out.rise.y += anim.z * sin(clock * 0.8 + anim.y * 2.0);
+        // A comb jelly: its turn, nod and bob are all the instance's
+        // (`cs_pose`); its cilia's rainbow is the fragment's.
         out.pos = p;
         out.beat = 0.5 + 0.5 * sin(clock * 1.9 + anim.y);
         return out;
@@ -1004,6 +977,93 @@ fn swim(p_in: vec3<f32>, aux: vec2<f32>, anim: vec4<f32>, kind: u32, stretch: f3
     }
     out.pos = p;
     return out;
+}
+
+// An instance as `world` writes it (`Instance`, in a storage buffer).
+struct InstanceData {
+    m0: vec4<f32>,
+    m1: vec4<f32>,
+    m2: vec4<f32>,
+    colour: vec4<f32>,
+    anim: vec4<f32>,
+    extra: vec4<f32>,
+    surface: vec4<f32>,
+    floor: vec4<f32>,
+};
+
+@group(1) @binding(0) var<storage, read> instances_in: array<InstanceData>;
+@group(1) @binding(1) var<storage, read_write> instances_posed: array<InstanceData>;
+
+// Each instance's animation, as far as it moves the whole instance, folded
+// into its matrix once a frame: the vertex shader (run for every vertex,
+// twice on the Pi, which bins with it) is left only what differs along the
+// model. Hinged and turning parts now turn their normals with them too.
+// The kinds it hands on are `mod.rs`'s `posed_kind`.
+@compute @workgroup_size(64)
+fn cs_pose(@builtin(global_invocation_id) id: vec3<u32>) {
+    let index = id.x;
+    if (index >= arrayLength(&instances_posed) || index >= arrayLength(&instances_in)) {
+        return;
+    }
+    var x = instances_in[index];
+    let a = x.anim;
+    let kind = u32(a.x + 0.5);
+    let clock = g.camera.w;
+    let t = clock * a.w + a.y;
+    var c0 = vec3<f32>(x.m0.x, x.m1.x, x.m2.x);
+    var c1 = vec3<f32>(x.m0.y, x.m1.y, x.m2.y);
+    var c2 = vec3<f32>(x.m0.z, x.m1.z, x.m2.z);
+    var o = vec3<f32>(x.m0.w, x.m1.w, x.m2.w);
+    if (kind == 2u) {
+        // A fish's whole body swaying with its wave.
+        o += c2 * (a.z * 0.08 * sin(t));
+    } else if (kind == 3u) {
+        o += c1 * (a.z * 0.08 * sin(t));
+    } else if (kind == 6u || kind == 8u) {
+        // A shell hinged at its base; a flipper beating about the forward
+        // axis: turned about x.
+        let angle = select(a.z * sin(t), 0.35 + a.z * sin(t), kind == 6u);
+        let c = cos(angle);
+        let s = sin(angle);
+        let y = c1 * c + c2 * s;
+        c2 = c2 * c - c1 * s;
+        c1 = y;
+        x.anim.x = 0.0;
+    } else if (kind == 9u) {
+        // A narwhal: a slow bob and yaw round the pod's formation; the
+        // fluke's beat is the vertex's, as any fluke's.
+        o += c1 * (0.03 * sin(clock * 0.3 + a.y));
+        let yaw = 0.05 * sin(clock * 0.2 + a.y);
+        let c = cos(yaw);
+        let s = sin(yaw);
+        let x0 = c0 * c - c2 * s;
+        c2 = c0 * s + c2 * c;
+        c0 = x0;
+        x.anim.x = 3.0;
+    } else if (kind == 5u || kind == 10u || kind == 11u) {
+        // The water's slow set and swell, in the bell's radii.
+        let across = length(c0);
+        var rise = vec3<f32>(0.30 * sin(clock * 0.09 + a.y), 0.35 * sin(clock * 0.13 + a.y * 1.7), 0.0);
+        if (kind == 11u) {
+            // A comb jelly bobs, nods a little (a shear: x by y, about
+            // half its height) and turns slowly about its long axis.
+            rise.y += a.z * sin(clock * 0.8 + a.y * 2.0);
+            let nod = a.z * 0.4 * sin(clock * 0.7 + a.y);
+            c1 += c0 * nod;
+            o -= c0 * (0.5 * nod);
+            let turn = clock * a.w + a.y;
+            let c = cos(turn);
+            let s = sin(turn);
+            let x0 = c0 * c - c2 * s;
+            c2 = c0 * s + c2 * c;
+            c0 = x0;
+        }
+        o += rise * across;
+    }
+    x.m0 = vec4<f32>(c0.x, c1.x, c2.x, o.x);
+    x.m1 = vec4<f32>(c0.y, c1.y, c2.y, o.y);
+    x.m2 = vec4<f32>(c0.z, c1.z, c2.z, o.z);
+    instances_posed[index] = x;
 }
 
 @vertex
