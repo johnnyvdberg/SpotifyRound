@@ -46,6 +46,9 @@ const FIELD: f32 = 520.0;
 const LENS: f32 = 0.577;
 /// The eye's height over the sea, in metres.
 const EYE: f32 = 4.0;
+/// The sun's angular radius as drawn (`sun.w` in the shader): larger than
+/// life, as the moon is.
+const SUN_RADIUS: f32 = 0.02;
 /// The baked texture: the cloud strip over 512 rows, the tiles below
 /// (`BAKE_SIZE` in the shader).
 const BAKE: [u32; 2] = [1024, 768];
@@ -844,13 +847,26 @@ fn ray(p: [f32; 2], view: [f32; 4]) -> [f32; 3] {
 /// The point of the glass the view sees `d` through (`ray` the other way),
 /// if it is ahead.
 fn glass_point(d: [f32; 3], view: [f32; 4]) -> Option<[f32; 2]> {
-    let [ct, st, c, s] = view;
+    let (level, ahead) = on_level(d, view);
+    (ahead > 1e-3).then(|| rolled(level, view))
+}
+
+/// Where `d` (from the eye: x right, y up, z out) falls on the glass held
+/// level, before the roll (`level` in the shader); and how far ahead it is,
+/// at or below 0 if behind.
+fn on_level(d: [f32; 3], view: [f32; 4]) -> ([f32; 2], f32) {
+    let [_, _, c, s] = view;
     let ahead = d[1] * s + d[2] * c;
-    if ahead <= 1e-3 {
-        return None;
-    }
-    let q = [d[0] / ahead / LENS, (d[1] * c - d[2] * s) / ahead / LENS];
-    Some([ct * q[0] - st * q[1], st * q[0] + ct * q[1]])
+    (
+        [d[0] / ahead / LENS, (d[1] * c - d[2] * s) / ahead / LENS],
+        ahead,
+    )
+}
+
+/// The point of the glass that `level` is on, turned by the view's roll.
+fn rolled(level: [f32; 2], view: [f32; 4]) -> [f32; 2] {
+    let [ct, st, _, _] = view;
+    [ct * level[0] - st * level[1], st * level[0] + ct * level[1]]
 }
 
 fn scale3(a: [f32; 3], k: f32) -> [f32; 3] {
@@ -974,6 +990,7 @@ impl Porthole {
                 ],
             }),
             Some(crate::lens::Layering {
+                vertex: "vs_sight",
                 kinds: &sights::KINDS,
             }),
         );
@@ -1258,24 +1275,23 @@ impl Porthole {
         // as the ship sails on. The aurora on a high-latitude night.
         let mut scenery = Vec::new();
         let mut aurora = 0.0;
-        let mut place = |thing: [f32; 4]| scenery.push(thing);
         let by = -into * 0.0012;
         match condition {
             Condition::Landfall => {
-                place([
+                scenery.push([
                     dice.range(-0.2, 0.25) + by,
                     dice.range(0.28, 0.45),
                     dice.range(0.026, 0.045),
                     0.0,
                 ]);
                 if dice.next() < 0.6 {
-                    place([dice.range(-0.6, -0.3) + by, 0.12, 0.012, 0.0]);
+                    scenery.push([dice.range(-0.6, -0.3) + by, 0.12, 0.012, 0.0]);
                 }
-                place([dice.range(-0.4, 0.4) - into * 0.003, 0.022, 0.0045, 2.0]);
+                scenery.push([dice.range(-0.4, 0.4) - into * 0.003, 0.022, 0.0045, 2.0]);
             }
             Condition::HighLatitude => {
                 for _ in 0..2 + (dice.next() * 2.5) as usize {
-                    place([
+                    scenery.push([
                         dice.range(-0.55, 0.55) + by,
                         dice.range(0.03, 0.11),
                         dice.range(0.01, 0.03),
@@ -1355,8 +1371,7 @@ impl Porthole {
             // The lens; and how fast the haze over the horizon thins
             // upwards.
             optics: [LENS, EYE, 1.0 / (haze * 250.0), 0.0],
-            // Larger than life, as the moon is.
-            sun: [sun[0], sun[1], sun[2], sights::SUN_RADIUS],
+            sun: [sun[0], sun[1], sun[2], SUN_RADIUS],
             sun_light: [
                 light.sun[0] * (1.0 - overcast),
                 light.sun[1] * (1.0 - overcast),
@@ -1424,7 +1439,7 @@ impl Porthole {
             beacon,
             shapes,
             scene_look: [
-                0.0,
+                if self.drawn.is_empty() { 0.0 } else { 1.0 },
                 aurora,
                 // Ships' lamps, lit once the sun is out of sight.
                 look.lamps,

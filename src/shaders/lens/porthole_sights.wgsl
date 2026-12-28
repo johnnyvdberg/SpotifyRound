@@ -25,12 +25,6 @@ fn vs_sight(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> S
     return out;
 }
 
-// Point `p` of the glass on the level: turned back by the roll, as `ray`
-// turns it.
-fn level(p: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(u.view.x * p.x + u.view.y * p.y, u.view.x * p.y - u.view.y * p.x);
-}
-
 // The pixel in a shape's own metres, from its anchor `a`.
 fn local(in: SightVarying, a: vec4<f32>) -> vec2<f32> {
     let p = field_position(in.position.xy, u.frame);
@@ -346,12 +340,19 @@ fn fs_sight_streak(in: SightVarying) -> @location(0) vec4<f32> {
     let p = level(field_position(in.position.xy, u.frame));
     let head = s.a.xy;
     let tail = s.a.zw;
-    let along = head - tail;
-    let t = clamp(dot(p - tail, along) / max(dot(along, along), 1e-8), 0.0, 1.0);
-    let off = length(p - (tail + along * t)) / s.b.x;
-    let light = exp(-off * off) * t * t * s.b.y * (1.0 - s.b.z);
+    let near = segment(p, tail, head);
+    let off = near.x / s.b.x;
+    let light = exp(-off * off) * near.y * near.y * s.b.y * (1.0 - s.b.z);
     let r = length(p - head) / (s.b.x * 1.3);
     return vec4<f32>(s.c.rgb * (light + exp(-r * r) * s.b.y * (1.0 - s.b.z)), 0.0);
+}
+
+// How far `p` is from the segment from `a` to `b`, and how far along it
+// (0 to 1) its nearest point is.
+fn segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+    let along = b - a;
+    let t = clamp(dot(p - a, along) / max(dot(along, along), 1e-8), 0.0, 1.0);
+    return vec2<f32>(length(p - a - along * t), t);
 }
 
 // Lightning far off (`a`: where the bolt meets the horizon and where it
@@ -376,9 +377,7 @@ fn fs_sight_bolt(in: SightVarying) -> @location(0) vec4<f32> {
         let f = f32(k) / 7.0;
         let jitter = (hash21(vec2<f32>(f32(k), s.b.x)) - 0.5) * spread * 0.35 * (1.0 - abs(f - 0.5));
         let to = mix(top, base, f) + vec2<f32>(select(jitter, 0.0, k == 7), 0.0);
-        let along = to - last;
-        let t = clamp(dot(p - last, along) / max(dot(along, along), 1e-8), 0.0, 1.0);
-        near = min(near, length(p - last - along * t));
+        near = min(near, segment(p, last, to).x);
         last = to;
     }
     let n = near / s.b.w;
@@ -538,31 +537,30 @@ fn fs_sight_spout(in: SightVarying) -> @location(0) vec4<f32> {
     return paint(colour, max(funnel, spray), s.a.w);
 }
 
-// The green flash (`a`: the sun; `b`: how strong, the sun's radius): the
-// last sliver of the setting sun, or the first of the rising, turned
-// green for a second.
+// The green flash (`b`: how strong): the last sliver of the setting sun,
+// or the first of the rising, turned green for a second.
 @fragment
 fn fs_sight_flash(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
     let d = ray(field_position(in.position.xy, u.frame));
-    let angle = acos(clamp(dot(d, s.a.xyz), -1.0, 1.0));
-    let r = s.b.y;
+    let angle = acos(clamp(dot(d, u.sun.xyz), -1.0, 1.0));
+    let r = u.sun.w;
     let above = smoothstep(-0.0005, 0.0015, d.y);
     let disc = smoothstep(r * 1.2, r * 0.9, angle) * above * s.b.x;
     let glow = exp(-angle / (r * 2.5)) * 0.6 * above * s.b.x;
     return vec4<f32>(vec3<f32>(0.3, 1.0, 0.4) * (disc + glow), disc);
 }
 
-// A bottle afloat, its neck corked (`b`: its tilt, how high it bobs in
-// metres, a seed): dark green glass, mostly under, a glint along it.
+// A bottle afloat, its neck corked (`b`: the cosine and sine of its tilt,
+// how high it bobs in metres, a seed): dark green glass, mostly under, a glint along it.
 @fragment
 fn fs_sight_bottle(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
     let q = local(in, s.a);
     let w = u.frame.w / s.a.z;
-    let c = cos(s.b.x);
-    let sn = sin(s.b.x);
-    let y = q.y - s.b.y;
+    let c = s.b.x;
+    let sn = s.b.y;
+    let y = q.y - s.b.z;
     let r = vec2<f32>(c * q.x + sn * y, c * y - sn * q.x);
     let body = length(max(abs(r - vec2<f32>(-0.05, 0.0)) - vec2<f32>(0.13, 0.0), vec2<f32>(0.0))) - 0.045;
     let neck = length(max(abs(r - vec2<f32>(0.15, 0.0)) - vec2<f32>(0.05, 0.0), vec2<f32>(0.0))) - 0.016;

@@ -50,10 +50,11 @@ pub struct Baking<'a> {
 
 /// A layer a scene draws each frame before the frame itself, which the
 /// frame then reads at binding 3: small shapes (`kinds`, each a fragment
-/// entry point with `vs_sight` as its vertex shader) drawn as instanced
-/// quads over transparent, premultiplied, so each costs pixels only where it
-/// is ([`Lens::render_layered`]).
+/// entry point with `vertex` as its vertex shader) drawn as instanced quads
+/// over transparent, premultiplied, so each costs pixels only where it is
+/// ([`Lens::render_layered`]).
 pub struct Layering<'a> {
+    pub vertex: &'a str,
     pub kinds: &'a [&'a str],
 }
 
@@ -64,6 +65,9 @@ struct Layer {
     /// Binds a stand-in for the layer, which cannot be read while it is
     /// drawn into.
     group: wgpu::BindGroup,
+    /// Whether it was left clear, so a frame with nothing in it need not
+    /// clear it again.
+    clear: std::cell::Cell<bool>,
 }
 
 /// A texture a scene bakes into and its frames sample.
@@ -319,7 +323,7 @@ impl Lens {
                 .map(|&entry| {
                     pipeline(
                         &format!("{label} {entry}"),
-                        "vs_sight",
+                        layering.vertex,
                         entry,
                         wgpu::TextureFormat::Rgba8Unorm,
                         Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
@@ -331,6 +335,7 @@ impl Lens {
                 pipelines,
                 group: group(baked, &stand_in),
                 view,
+                clear: std::cell::Cell::new(false),
             }
         });
         let bind_group = group(baked, layer.as_ref().map_or(&stand_in, |l| &l.view));
@@ -435,7 +440,12 @@ impl Lens {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some(self.label),
             });
-        if let Some(layer) = &self.layer {
+        if let Some(layer) = self
+            .layer
+            .as_ref()
+            .filter(|l| !(shapes.is_empty() && l.clear.get()))
+        {
+            layer.clear.set(shapes.is_empty());
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(self.label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -568,6 +578,11 @@ impl Dice {
     /// A value between `lo` and `hi`.
     pub fn range(&mut self, lo: f32, hi: f32) -> f32 {
         lo + (hi - lo) * self.next()
+    }
+
+    /// 1 or -1, evenly.
+    pub fn sign(&mut self) -> f32 {
+        if self.next() < 0.5 { 1.0 } else { -1.0 }
     }
 
     /// `0..n` in an order shuffled by the dice.

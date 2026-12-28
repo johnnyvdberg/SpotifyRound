@@ -8,7 +8,10 @@
 //! of the glass it covers, drawn by its kind's own small pipeline, so a
 //! sight costs pixels only where it is and no pipeline holds every kind.
 
-use super::{Condition, DAWN, DUSK, EYE, HOLD, LENS, MIDDAY, MIST_IN, MIST_OUT, MORNING, NIGHT};
+use super::{
+    Condition, DAWN, DUSK, EYE, HOLD, LENS, MIDDAY, MIST_IN, MIST_OUT, MORNING, NIGHT, SUN_RADIUS,
+    direction, on_level, rolled, scale3,
+};
 use crate::lens::{Dice, smooth};
 
 /// Shapes a frame may draw (`SHAPES` in the shader).
@@ -74,36 +77,27 @@ impl Eye {
     /// the level glass, and how many field units a metre across is there;
     /// none if it is behind or off the glass.
     fn see(&self, at: [f32; 3]) -> Option<([f32; 2], f32)> {
-        let [_, _, c, s] = self.view;
-        let ahead = at[1] * s + at[2] * c;
-        if ahead < 0.5 {
-            return None;
-        }
-        let level = [at[0] / ahead / LENS, (at[1] * c - at[2] * s) / ahead / LENS];
-        Some((level, 1.0 / (ahead * LENS)))
+        let (level, ahead) = on_level(at, self.view);
+        (ahead >= 0.5).then(|| (level, 1.0 / (ahead * LENS)))
     }
 
     /// Where the direction `bearing` (radians right of straight out) and
     /// `elevation` (its sine) is on the level glass.
     fn toward(&self, bearing: f32, elevation: f32) -> Option<[f32; 2]> {
-        let across = (1.0 - elevation * elevation).max(0.0).sqrt();
-        self.see([
-            bearing.sin() * across * 1e3,
-            elevation * 1e3,
-            bearing.cos() * across * 1e3,
-        ])
-        .map(|(level, _)| level)
+        let d = direction(bearing, elevation.clamp(-1.0, 1.0).asin());
+        self.see(scale3(d, 1e3)).map(|(level, _)| level)
     }
 
     /// The rectangle of the glass that holds the level rectangle `half`
     /// (field units) either side of `level`, turned by the roll, with two
     /// pixels to spare.
     fn area(&self, level: [f32; 2], half: [f32; 2]) -> [f32; 4] {
-        let [ct, st, _, _] = self.view;
         let mut out = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-            let l = [level[0] + sx * half[0], level[1] + sy * half[1]];
-            let p = [ct * l[0] - st * l[1], st * l[0] + ct * l[1]];
+            let p = rolled(
+                [level[0] + sx * half[0], level[1] + sy * half[1]],
+                self.view,
+            );
             out = [
                 out[0].min(p[0]),
                 out[1].min(p[1]),
@@ -123,6 +117,12 @@ impl Eye {
     /// The haze over `range` metres of sea.
     fn haze(&self, range: f32) -> f32 {
         1.0 - (-range * self.haze).exp()
+    }
+
+    /// A shape's anchor (`a` in most kinds): its point on the level glass,
+    /// field units a metre there, and the haze over `range` metres.
+    fn anchor(&self, level: [f32; 2], k: f32, range: f32) -> [f32; 4] {
+        [level[0], level[1], k, self.haze(range)]
     }
 
     /// A shape of `kind` round `level`, reaching `half` (field units) either
@@ -208,6 +208,19 @@ const CLEAR: u8 = bits(&[
     Condition::Landfall,
 ]);
 
+/// Fair weather, where birds and whales are about.
+const FAIR: u8 = bits(&[
+    Condition::CalmDawn,
+    Condition::TradeWinds,
+    Condition::HighLatitude,
+    Condition::Landfall,
+]);
+/// Fair weather in warm waters.
+const WARM: u8 = bits(&[
+    Condition::CalmDawn,
+    Condition::TradeWinds,
+    Condition::Landfall,
+]);
 const SUN_LOW: u8 = DAWN | MORNING | super::AFTERNOON | DUSK;
 
 const ABOUT: [About; 18] = [
@@ -221,12 +234,7 @@ const ABOUT: [About; 18] = [
     },
     About {
         sight: Sight::Gulls,
-        conditions: bits(&[
-            Condition::CalmDawn,
-            Condition::TradeWinds,
-            Condition::HighLatitude,
-            Condition::Landfall,
-        ]),
+        conditions: FAIR,
         when: DAYLIGHT,
         weight: 3.0,
         length: Lasts::Between(40.0, 70.0),
@@ -279,11 +287,7 @@ const ABOUT: [About; 18] = [
     // The uncommon.
     About {
         sight: Sight::Dolphins,
-        conditions: bits(&[
-            Condition::CalmDawn,
-            Condition::TradeWinds,
-            Condition::Landfall,
-        ]),
+        conditions: WARM,
         when: DAYLIGHT,
         weight: 1.2,
         length: Lasts::Between(20.0, 32.0),
@@ -291,12 +295,7 @@ const ABOUT: [About; 18] = [
     },
     About {
         sight: Sight::Whale,
-        conditions: bits(&[
-            Condition::CalmDawn,
-            Condition::TradeWinds,
-            Condition::HighLatitude,
-            Condition::Landfall,
-        ]),
+        conditions: FAIR,
         when: DAYLIGHT,
         weight: 0.9,
         length: Lasts::Between(45.0, 65.0),
@@ -312,12 +311,7 @@ const ABOUT: [About; 18] = [
     },
     About {
         sight: Sight::Gannets,
-        conditions: bits(&[
-            Condition::CalmDawn,
-            Condition::TradeWinds,
-            Condition::HighLatitude,
-            Condition::Landfall,
-        ]),
+        conditions: FAIR,
         when: DAYLIGHT,
         weight: 1.0,
         length: Lasts::Between(25.0, 40.0),
@@ -342,12 +336,7 @@ const ABOUT: [About; 18] = [
     // The rare.
     About {
         sight: Sight::Breach,
-        conditions: bits(&[
-            Condition::CalmDawn,
-            Condition::TradeWinds,
-            Condition::HighLatitude,
-            Condition::Landfall,
-        ]),
+        conditions: FAIR,
         when: DAYLIGHT,
         weight: 0.3,
         length: Lasts::Between(20.0, 30.0),
@@ -363,12 +352,7 @@ const ABOUT: [About; 18] = [
     },
     About {
         sight: Sight::GreenFlash,
-        conditions: bits(&[
-            Condition::CalmDawn,
-            Condition::TradeWinds,
-            Condition::HighLatitude,
-            Condition::Landfall,
-        ]),
+        conditions: FAIR,
         when: DAWN | DUSK,
         weight: 0.3,
         length: Lasts::Stop,
@@ -392,11 +376,7 @@ const ABOUT: [About; 18] = [
     },
     About {
         sight: Sight::Bottle,
-        conditions: bits(&[
-            Condition::CalmDawn,
-            Condition::TradeWinds,
-            Condition::Landfall,
-        ]),
+        conditions: WARM,
         when: DAYLIGHT,
         weight: 0.15,
         length: Lasts::Between(25.0, 35.0),
@@ -509,7 +489,7 @@ impl Planned {
             Sight::Whale => whale(age, self.length, &mut dice, eye, out),
             Sight::Albatross => albatross(age, self.length, &mut dice, eye, out),
             Sight::Gannets => gannets(age, t, self.length, &mut dice, eye, out),
-            Sight::SunDogs => sun_dogs(shown, look.sun, out),
+            Sight::SunDogs => sun_dogs(shown, look.sun, eye, out),
             Sight::Floe => floe(age, self.length, &mut dice, eye, out),
             Sight::Breach => breach(age, &mut dice, eye, out),
             Sight::Waterspout => waterspout(age, self.length, t, &mut dice, eye, out),
@@ -530,7 +510,7 @@ impl Planned {
         rise * rise * (0.85 + 0.15 * (age * 0.7).sin())
     }
 
-    /// The log's words for it, in the ship's time `time`.
+    /// The log's words for it.
     pub fn words(&self) -> String {
         let mut dice = Dice::new(self.seed);
         match self.sight {
@@ -582,7 +562,7 @@ fn gulls(age: f32, t: f32, shown: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec
             dice.range(25.0, 60.0),
         ];
         let radius = dice.range(5.0, 12.0);
-        let speed = dice.range(0.18, 0.35) * if dice.next() < 0.5 { 1.0 } else { -1.0 };
+        let speed = dice.range(0.18, 0.35) * dice.sign();
         let phase = dice.range(0.0, std::f32::consts::TAU);
         let burst = dice.range(0.0, std::f32::consts::TAU);
         let a = t * speed + phase;
@@ -593,9 +573,6 @@ fn gulls(age: f32, t: f32, shown: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec
             centre[1] + 0.25 * radius * (a * 2.0).sin() - drop,
             centre[2] + radius * 0.6 * a.sin(),
         ];
-        let Some((level, k)) = eye.see(at) else {
-            continue;
-        };
         let flapping = (t * 0.45 + burst).sin() > 0.2;
         let flap = if flapping {
             (t * 9.0 + phase).sin()
@@ -603,17 +580,7 @@ fn gulls(age: f32, t: f32, shown: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec
             0.15 + 0.1 * (t * 0.7 + phase).sin()
         };
         let bank = 0.45 * a.cos() * speed.signum();
-        let half = 0.65;
-        let range = (at[0] * at[0] + at[2] * at[2]).sqrt();
-        if let Some(shape) = eye.shape(
-            level,
-            [half * 1.2 * k, half * 1.2 * k],
-            [level[0], level[1], k, eye.haze(range)],
-            [flap, bank.cos(), bank.sin(), half],
-            [0.45, 1.0, 0.8, 0.0],
-        ) {
-            out.push((Kind::Bird, shape));
-        }
+        bird(at, [flap, bank, 0.65], [0.45, 1.0, 0.8, 0.0], eye, out);
     }
 }
 
@@ -621,7 +588,7 @@ fn gulls(age: f32, t: f32, shown: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec
 /// 20 to 50 metres in skimming arcs, rings spreading where they touch.
 fn flying_fish(age: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let n = 5 + (dice.next() * 4.0) as usize;
-    let way = if dice.next() < 0.5 { 1.0 } else { -1.0 };
+    let way = dice.sign();
     let z = dice.range(12.0, 28.0);
     let x0 = dice.range(-0.3, 0.3) * z;
     for i in 0..n {
@@ -636,7 +603,7 @@ fn flying_fish(age: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)
         for (point, at) in [(start, launch), (end, launch + flight)] {
             let ring = age - at;
             if (0.0..2.5).contains(&ring) {
-                splash(point, ring, 1.2, 0.8, 0.0, eye, out);
+                splash(point, ring, [1.2, 0.8, 0.0], eye.haze(point[1]), eye, out);
             }
         }
         if !(0.0..flight).contains(&since) {
@@ -659,7 +626,7 @@ fn flying_fish(age: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)
         if let Some(shape) = eye.shape(
             level,
             [0.25 * k + eye.pixel, 0.25 * k + eye.pixel],
-            [level[0], level[1], k, eye.haze(at[2])],
+            eye.anchor(level, k, at[2]),
             [c * way, s * way, 0.4, 0.9],
             [0.0; 4],
         ) {
@@ -671,7 +638,7 @@ fn flying_fish(age: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)
 /// Which ship: a barque, a steamer or a trawler, and her length.
 fn ship_kind(dice: &mut Dice) -> (usize, f32) {
     let kind = (dice.next() * 3.0) as usize;
-    (kind, [45.0, 80.0, 24.0][kind.min(2)])
+    (kind, [45.0, 80.0, 24.0][kind])
 }
 
 /// A ship crossing the view a kilometre or so off, her lamps lit at night.
@@ -685,10 +652,10 @@ fn ship(
     out: &mut Vec<(Kind, Shape)>,
 ) {
     let (kind, size) = ship_kind(dice);
-    let way = if dice.next() < 0.5 { 1.0 } else { -1.0 };
+    let way = dice.sign();
     let z = dice.range(350.0, 800.0) * if kind == 2 { 0.6 } else { 1.0 };
     let across = z * 0.75;
-    let x = -way * across + way * 2.0 * across * (age / length);
+    let x = crossing(across, way, age / length);
     let Some((level, k)) = eye.see([x, -EYE, z]) else {
         return;
     };
@@ -696,7 +663,7 @@ fn ship(
     if let Some(shape) = eye.shape(
         level,
         [wide * k, size * 0.8 * k],
-        [level[0], level[1], k, eye.haze(z)],
+        eye.anchor(level, k, z),
         [way, lamps, size, t % 1000.0],
         [kind as f32, 0.0, 0.0, 0.0],
     ) {
@@ -755,26 +722,21 @@ fn shooting_stars(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut V
             if let (Some(h), Some(tl)) =
                 (eye.toward(head[0], head[1]), eye.toward(tail[0], tail[1]))
             {
-                let middle = [(h[0] + tl[0]) * 0.5, (h[1] + tl[1]) * 0.5];
-                let half = [
-                    (h[0] - tl[0]).abs() * 0.5 + eye.pixel * 6.0,
-                    (h[1] - tl[1]).abs() * 0.5 + eye.pixel * 6.0,
-                ];
                 let fade = smooth(lasts * 0.6, lasts, since);
                 let (width, bright, colour) = if fireball {
-                    (eye.pixel * 2.5, 4.0, [0.7, 1.0, 0.75, 0.0])
+                    (eye.pixel * 2.5, 4.0, [0.7, 1.0, 0.75])
                 } else {
-                    (eye.pixel * 1.4, 2.5, [0.95, 0.95, 1.0, 0.0])
+                    (eye.pixel * 1.4, 2.5, [0.95, 0.95, 1.0])
                 };
-                if let Some(shape) = eye.shape(
-                    middle,
-                    half,
-                    [h[0], h[1], tl[0], tl[1]],
-                    [width, bright, fade, 0.0],
+                streak(
+                    h,
+                    tl,
+                    eye.pixel * 6.0,
+                    [width, bright, fade],
                     colour,
-                ) {
-                    out.push((Kind::Streak, shape));
-                }
+                    eye,
+                    out,
+                );
             }
         }
         at = next;
@@ -799,25 +761,71 @@ fn glowing_wake(age: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape
                 range + dart[1] * (since - 0.4).max(0.0),
             ];
             if let (Some((h, k)), Some((tl, _))) = (eye.see(head), eye.see(tail)) {
-                let middle = [(h[0] + tl[0]) * 0.5, (h[1] + tl[1]) * 0.5];
                 let width = 0.06 * k + eye.pixel;
-                let half = [
-                    (h[0] - tl[0]).abs() * 0.5 + width * 4.0,
-                    (h[1] - tl[1]).abs() * 0.5 + width * 4.0,
-                ];
-                if let Some(shape) = eye.shape(
-                    middle,
-                    half,
-                    [h[0], h[1], tl[0], tl[1]],
-                    [width, 0.6, smooth(0.4, 0.8, since), 0.0],
-                    [0.15, 0.9, 0.6, 0.0],
-                ) {
-                    out.push((Kind::Streak, shape));
-                }
+                let look = [width, 0.6, smooth(0.4, 0.8, since)];
+                streak(h, tl, width * 4.0, look, [0.15, 0.9, 0.6], eye, out);
             }
         }
         at = next;
     }
+}
+
+/// A bird at `at` (metres from the eye), `[flap, bank, half its span]`,
+/// its wings' look `c` (as `fs_sight_bird` takes it).
+fn bird(
+    at: [f32; 3],
+    [flap, bank, half]: [f32; 3],
+    c: [f32; 4],
+    eye: &Eye,
+    out: &mut Vec<(Kind, Shape)>,
+) {
+    let Some((level, k)) = eye.see(at) else {
+        return;
+    };
+    let range = (at[0] * at[0] + at[2] * at[2]).sqrt();
+    if let Some(shape) = eye.shape(
+        level,
+        [half * 1.2 * k, half * 1.2 * k],
+        eye.anchor(level, k, range),
+        [flap, bank.cos(), bank.sin(), half],
+        c,
+    ) {
+        out.push((Kind::Bird, shape));
+    }
+}
+
+/// A streak of light from `head` back to `tail` (on the level glass),
+/// reaching `spare` either side, of `[width, brightness, fade]` and
+/// `colour`.
+fn streak(
+    head: [f32; 2],
+    tail: [f32; 2],
+    spare: f32,
+    look: [f32; 3],
+    colour: [f32; 3],
+    eye: &Eye,
+    out: &mut Vec<(Kind, Shape)>,
+) {
+    let middle = [(head[0] + tail[0]) * 0.5, (head[1] + tail[1]) * 0.5];
+    let half = [
+        (head[0] - tail[0]).abs() * 0.5 + spare,
+        (head[1] - tail[1]).abs() * 0.5 + spare,
+    ];
+    if let Some(shape) = eye.shape(
+        middle,
+        half,
+        [head[0], head[1], tail[0], tail[1]],
+        [look[0], look[1], look[2], 0.0],
+        [colour[0], colour[1], colour[2], 0.0],
+    ) {
+        out.push((Kind::Streak, shape));
+    }
+}
+
+/// How far across a sight crossing `across` metres either side of
+/// straight out has come, going `way`, `u` of the way through.
+fn crossing(across: f32, way: f32, u: f32) -> f32 {
+    way * across * (2.0 * u - 1.0)
 }
 
 /// How far either side of straight out the glass sees at `range` metres.
@@ -825,57 +833,51 @@ fn reach(range: f32) -> f32 {
     range * LENS
 }
 
-/// A back breaking the surface at `at` (metres, on the sea): `length`
-/// long, `progress` along its arc (0 its head just out, 1 its tail just
-/// in), the arc rising `arch` of its length, its flukes lifted `flukes`,
-/// going `way`, `dark`, its fin `fin` of its length, swimming `deep`.
-#[allow(clippy::too_many_arguments)]
-fn back(
-    at: [f32; 2],
+/// An animal whose back breaks the surface: its length, which way it
+/// swims (+1 to the right), how dark it is, its fin's height and how deep
+/// it swims, for its length.
+struct Body {
     length: f32,
-    progress: f32,
-    arch: f32,
-    flukes: f32,
     way: f32,
     dark: f32,
     fin: f32,
     deep: f32,
-    eye: &Eye,
-    out: &mut Vec<(Kind, Shape)>,
-) {
-    let Some((level, k)) = eye.see([at[0], -EYE, at[1]]) else {
-        return;
-    };
-    let wide = length * 1.8;
-    let tall = length * (arch + fin + 0.5 * flukes) + 0.3;
-    if let Some(shape) = eye.shape(
-        level,
-        [wide * k, tall * k],
-        [level[0], level[1], k, eye.haze(at[1])],
-        [length, progress, arch, flukes],
-        [way, dark, fin, deep],
+}
+
+impl Body {
+    /// Its back breaking the surface at `at` (metres, on the sea),
+    /// `progress` along its arc (0 its head just out, 1 its tail just in),
+    /// the arc rising `arch` of its length, its flukes lifted `flukes`.
+    fn back(
+        &self,
+        at: [f32; 2],
+        progress: f32,
+        arch: f32,
+        flukes: f32,
+        eye: &Eye,
+        out: &mut Vec<(Kind, Shape)>,
     ) {
-        out.push((Kind::Back, shape));
+        let Some((level, k)) = eye.see([at[0], -EYE, at[1]]) else {
+            return;
+        };
+        let wide = self.length * 1.8;
+        let tall = self.length * (arch + self.fin + 0.5 * flukes) + 0.3;
+        if let Some(shape) = eye.shape(
+            level,
+            [wide * k, tall * k],
+            eye.anchor(level, k, at[1]),
+            [self.length, progress, arch, flukes],
+            [self.way, self.dark, self.fin, self.deep],
+        ) {
+            out.push((Kind::Back, shape));
+        }
     }
 }
 
 /// Water thrown up at `at` (metres, on the sea), `since` seconds ago:
-/// `size` metres, `strength`, of the `mode` (0 rings, 1 spray, 2 a blow).
+/// `[size, strength, mode]`, `size` metres, of the `mode` (0 rings, 1
+/// spray, 2 a blow), under `haze`.
 fn splash(
-    at: [f32; 2],
-    since: f32,
-    size: f32,
-    strength: f32,
-    mode: f32,
-    eye: &Eye,
-    out: &mut Vec<(Kind, Shape)>,
-) {
-    splash_hazed(at, since, [size, strength, mode], eye.haze(at[1]), eye, out);
-}
-
-/// A splash as [`splash`] makes it, of `[size, strength, mode]`, under
-/// `haze`.
-fn splash_hazed(
     at: [f32; 2],
     since: f32,
     [size, strength, mode]: [f32; 3],
@@ -908,7 +910,7 @@ fn splash_hazed(
 /// where they go back in.
 fn dolphins(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let n = 3 + (dice.next() * 4.0) as usize;
-    let way = if dice.next() < 0.5 { 1.0 } else { -1.0 };
+    let way = dice.sign();
     let z = dice.range(25.0, 55.0);
     let across = reach(z) * 1.2;
     for _ in 0..n {
@@ -916,32 +918,26 @@ fn dolphins(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Ki
         let period = dice.range(2.4, 3.4);
         let phase = dice.range(0.0, period);
         let size = dice.range(2.0, 2.6);
-        let x = lane[0] - way * across + way * 2.0 * across * age / length;
+        let x = lane[0] + crossing(across, way, age / length);
         let airborne = 1.1;
         let into = (age + phase) % period;
         if into < airborne {
-            back(
-                [x, lane[1]],
-                size,
-                into / airborne,
-                0.4,
-                0.0,
+            Body {
+                length: size,
                 way,
-                0.65,
-                0.14,
-                0.0,
-                eye,
-                out,
-            );
+                dark: 0.65,
+                fin: 0.14,
+                deep: 0.0,
+            }
+            .back([x, lane[1]], into / airborne, 0.4, 0.0, eye, out);
         }
         let since = into - airborne;
         if since < 1.0 {
             splash(
                 [x + way * size * 0.9, lane[1]],
                 since,
-                1.0,
-                0.7,
-                1.0,
+                [1.0, 0.7, 1.0],
+                eye.haze(lane[1]),
                 eye,
                 out,
             );
@@ -952,33 +948,35 @@ fn dolphins(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Ki
 /// A whale off the beam: it blows, rolls its back through, blows again,
 /// and sounds, its flukes raised.
 fn whale(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
-    let way = if dice.next() < 0.5 { 1.0 } else { -1.0 };
+    let way = dice.sign();
     let z = dice.range(70.0, 150.0);
     let x0 = dice.range(-0.5, 0.2) * reach(z);
     let size = dice.range(12.0, 16.0);
     let x = x0 + way * 1.2 * age;
+    let body = Body {
+        length: size,
+        way,
+        dark: 0.85,
+        fin: 0.035,
+        deep: 0.06,
+    };
     let sounds = length - 12.0;
     let mut at = 3.0;
     while at < sounds - 6.0 {
         let since = age - at;
         if (0.0..5.0).contains(&since) {
-            splash([x + way * size * 0.3, z], since, 6.0, 1.0, 2.0, eye, out);
-        }
-        let roll = (since - 0.3) / 6.0;
-        if (0.0..1.0).contains(&roll) {
-            back(
-                [x, z],
-                size,
-                roll,
-                0.07,
-                0.0,
-                way,
-                0.85,
-                0.035,
-                0.06,
+            splash(
+                [x + way * size * 0.3, z],
+                since,
+                [6.0, 1.0, 2.0],
+                eye.haze(z),
                 eye,
                 out,
             );
+        }
+        let roll = (since - 0.3) / 6.0;
+        if (0.0..1.0).contains(&roll) {
+            body.back([x, z], roll, 0.07, 0.0, eye, out);
         }
         at += dice.range(13.0, 17.0);
     }
@@ -986,49 +984,25 @@ fn whale(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind,
     let roll = (age - sounds) / 9.0;
     if (0.0..1.0).contains(&roll) {
         let flukes = smooth(0.45, 0.75, roll) * smooth(1.0, 0.9, roll);
-        back(
-            [x, z],
-            size,
-            roll,
-            0.12,
-            flukes,
-            way,
-            0.85,
-            0.035,
-            0.06,
-            eye,
-            out,
-        );
+        body.back([x, z], roll, 0.12, flukes, eye, out);
     }
 }
 
 /// An albatross gliding on stiff wings, rising and swooping to the wave
 /// tops, banking at each turn, hardly ever a beat.
 fn albatross(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
-    let way = if dice.next() < 0.5 { 1.0 } else { -1.0 };
+    let way = dice.sign();
     let z = dice.range(25.0, 50.0);
     let across = reach(z) * 1.3;
     let swoop = dice.range(0.3, 0.45);
     let a = age * swoop;
     let at = [
-        -way * across + way * 2.0 * across * age / length,
+        crossing(across, way, age / length),
         -EYE + 2.0 + 7.0 * (0.5 + 0.5 * a.sin()),
         z + 8.0 * a.cos(),
     ];
-    let Some((level, k)) = eye.see(at) else {
-        return;
-    };
     let bank = 0.7 * a.cos() * way;
-    let half = 1.6;
-    if let Some(shape) = eye.shape(
-        level,
-        [half * 1.2 * k, half * 1.2 * k],
-        [level[0], level[1], k, eye.haze(at[2])],
-        [-0.12, bank.cos(), bank.sin(), half],
-        [0.12, 0.55, 1.0, 0.0],
-    ) {
-        out.push((Kind::Bird, shape));
-    }
+    bird(at, [-0.12, bank, 1.6], [0.12, 0.55, 1.0, 0.0], eye, out);
 }
 
 /// Gannets wheeling high over a shoal, folding one by one into a dart and
@@ -1047,7 +1021,7 @@ fn gannets(
     for _ in 0..n {
         let radius = dice.range(4.0, 10.0);
         let height = dice.range(12.0, 22.0);
-        let speed = dice.range(0.25, 0.4) * if dice.next() < 0.5 { 1.0 } else { -1.0 };
+        let speed = dice.range(0.25, 0.4) * dice.sign();
         let phase = dice.range(0.0, std::f32::consts::TAU);
         let dives = dice.range(5.0, length - 4.0);
         let fall = 1.2;
@@ -1059,17 +1033,20 @@ fn gannets(
         let since = age - dives;
         if since > fall {
             if since < fall + 1.6 {
-                splash(above, since - fall, 1.6, 1.0, 1.0, eye, out);
+                splash(
+                    above,
+                    since - fall,
+                    [1.6, 1.0, 1.0],
+                    eye.haze(above[1]),
+                    eye,
+                    out,
+                );
             }
             continue;
         }
         let diving = since > 0.0;
         let drop = if diving { (since / fall).powi(2) } else { 0.0 };
         let at = [above[0], -EYE + height * (1.0 - drop), above[1]];
-        let Some((level, k)) = eye.see(at) else {
-            continue;
-        };
-        let half = 0.9;
         let flap = (t * 7.0 + phase).sin()
             * if (t * 0.5 + phase).sin() > 0.0 {
                 1.0
@@ -1081,33 +1058,59 @@ fn gannets(
         } else {
             0.4 * a.cos() * speed.signum()
         };
-        if let Some(shape) = eye.shape(
-            level,
-            [half * 1.2 * k, half * 1.2 * k],
-            [level[0], level[1], k, eye.haze(at[2])],
-            [flap, bank.cos(), bank.sin(), half],
-            [0.3, 0.75, 1.0, if diving { 1.0 } else { 0.0 }],
-        ) {
-            out.push((Kind::Bird, shape));
-        }
+        let dive = if diving { 1.0 } else { 0.0 };
+        bird(at, [flap, bank, 0.9], [0.3, 0.75, 1.0, dive], eye, out);
     }
 }
 
 /// A halo round the sun, sun dogs at its sides, while the sun is low
 /// enough for them to be on the glass.
-fn sun_dogs(shown: f32, sun: [f32; 3], out: &mut Vec<(Kind, Shape)>) {
+fn sun_dogs(shown: f32, sun: [f32; 3], eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     if !(0.0..0.45).contains(&sun[1]) {
         return;
     }
-    out.push((
-        Kind::Halo,
-        Shape {
-            area: [-1.0, -1.0, 1.0, 1.0],
-            a: [sun[0], sun[1], sun[2], shown],
-            b: [0.0; 4],
-            c: [0.0; 4],
-        },
-    ));
+    // Round the halo, 22° off and a little more for the dogs' tails: its
+    // corners on the glass, a ring round the sun; none below the horizon.
+    let across = 1.0 / (sun[0] * sun[0] + sun[2] * sun[2]).sqrt();
+    let right = [sun[2] * across, 0.0, -sun[0] * across];
+    let up = [
+        sun[1] * right[2] - sun[2] * right[1],
+        sun[2] * right[0] - sun[0] * right[2],
+        sun[0] * right[1] - sun[1] * right[0],
+    ];
+    let mut low = [f32::MAX; 2];
+    let mut high = [f32::MIN; 2];
+    for i in 0..12 {
+        let (s, c) = (i as f32 * std::f32::consts::TAU / 12.0).sin_cos();
+        let (s, c) = (s * 0.5, c * 0.5);
+        let d = [
+            sun[0] + c * right[0] + s * up[0],
+            sun[1] + c * right[1] + s * up[1],
+            sun[2] + c * right[2] + s * up[2],
+        ];
+        if let Some((level, _)) = eye.see(scale3(d, 1e3)) {
+            low = [low[0].min(level[0]), low[1].min(level[1])];
+            high = [high[0].max(level[0]), high[1].max(level[1])];
+        }
+    }
+    let Some(horizon) = eye.toward(0.0, -0.01) else {
+        return;
+    };
+    low[1] = low[1].max(horizon[1]);
+    if low[0] > high[0] || low[1] > high[1] {
+        return;
+    }
+    let middle = [(low[0] + high[0]) * 0.5, (low[1] + high[1]) * 0.5];
+    let half = [(high[0] - low[0]) * 0.5, (high[1] - low[1]) * 0.5];
+    if let Some(shape) = eye.shape(
+        middle,
+        half,
+        [sun[0], sun[1], sun[2], shown],
+        [0.0; 4],
+        [0.0; 4],
+    ) {
+        out.push((Kind::Halo, shape));
+    }
 }
 
 /// A floe drifting by close aboard with seals or penguins on it, one
@@ -1119,7 +1122,7 @@ fn floe(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, 
     let seed = dice.range(0.0, 100.0);
     let across = reach(z) + half;
     // Drifting aft as the ship sails on, from the bow to the quarter.
-    let x = across - 2.0 * across * age / length;
+    let x = crossing(across, -1.0, age / length);
     let slides = dice.range(0.3, 0.6) * length;
     let slide = ((age - slides) / 3.0).clamp(-1.0, 1.0);
     let Some((level, k)) = eye.see([x, -EYE, z]) else {
@@ -1128,7 +1131,7 @@ fn floe(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, 
     if let Some(shape) = eye.shape(
         level,
         [(half + 1.5) * k, 1.5 * k],
-        [level[0], level[1], k, eye.haze(z)],
+        eye.anchor(level, k, z),
         [half, penguins, slide, seed],
         [0.0; 4],
     ) {
@@ -1136,43 +1139,59 @@ fn floe(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, 
     }
     let since = (age - slides) / 3.0 - 0.85;
     if since > 0.0 {
-        splash([x + half + 0.8, z], since * 3.0, 0.8, 0.8, 1.0, eye, out);
+        splash(
+            [x + half + 0.8, z],
+            since * 3.0,
+            [0.8, 0.8, 1.0],
+            eye.haze(z),
+            eye,
+            out,
+        );
     }
 }
 
 /// A whale hurling itself clear, turning in the air and crashing back on
 /// its side, twice.
 fn breach(age: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
-    let way = if dice.next() < 0.5 { 1.0 } else { -1.0 };
+    let way = dice.sign();
     let z = dice.range(90.0, 180.0);
     let x = dice.range(-0.5, 0.5) * reach(z);
     let size = dice.range(11.0, 14.0);
     let flight = 3.2;
+    let body = Body {
+        length: size,
+        way,
+        dark: 0.8,
+        fin: 0.02,
+        deep: 0.0,
+    };
     for at in [3.0, 3.0 + dice.range(8.0, 12.0)] {
         let since = age - at;
         if (0.0..flight).contains(&since) {
-            back(
-                [x, z],
-                size,
-                since / flight,
-                0.6,
-                0.0,
-                way,
-                0.8,
-                0.02,
-                0.0,
-                eye,
-                out,
-            );
+            body.back([x, z], since / flight, 0.6, 0.0, eye, out);
         }
         // Water streaming off as it comes out; its head goes back in about
         // two thirds through.
         if (0.0..2.5).contains(&since) {
-            splash([x - way * size * 0.8, z], since, 6.0, 0.8, 1.0, eye, out);
+            splash(
+                [x - way * size * 0.8, z],
+                since,
+                [6.0, 0.8, 1.0],
+                eye.haze(z),
+                eye,
+                out,
+            );
         }
         let crash = since - flight * 0.6;
         if (0.0..5.0).contains(&crash) {
-            splash([x + way * size * 0.8, z], crash, 9.0, 1.0, 1.0, eye, out);
+            splash(
+                [x + way * size * 0.8, z],
+                crash,
+                [9.0, 1.0, 1.0],
+                eye.haze(z),
+                eye,
+                out,
+            );
         }
     }
 }
@@ -1208,9 +1227,6 @@ fn waterspout(
     }
 }
 
-/// The sun's radius as drawn (`sun.w` in the shader).
-pub const SUN_RADIUS: f32 = 0.02;
-
 /// The green flash, for the second the sun's last (or first) sliver
 /// shows over the sea.
 fn green_flash(sun: [f32; 3], eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
@@ -1219,15 +1235,15 @@ fn green_flash(sun: [f32; 3], eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     if strength <= 0.0 {
         return;
     }
-    let Some((level, _)) = eye.see([sun[0] * 1e3, sun[1] * 1e3, sun[2] * 1e3]) else {
+    let Some((level, _)) = eye.see(scale3(sun, 1e3)) else {
         return;
     };
     let half = SUN_RADIUS * 3.0 / LENS;
     if let Some(shape) = eye.shape(
         level,
         [half, half],
-        [sun[0], sun[1], sun[2], 0.0],
-        [strength, SUN_RADIUS, 0.0, 0.0],
+        [0.0; 4],
+        [strength, 0.0, 0.0, 0.0],
         [0.0; 4],
     ) {
         out.push((Kind::Flash, shape));
@@ -1263,7 +1279,7 @@ fn calving(
     let haze = eye.haze(HORIZON).min(0.2);
     let since = age - 2.0;
     if (0.0..10.0).contains(&since) {
-        splash_hazed(at, since, [size, 1.0, 2.0], haze, eye, out);
+        splash(at, since, [size, 1.0, 2.0], haze, eye, out);
     }
 }
 
@@ -1271,7 +1287,7 @@ fn calving(
 fn bottle(age: f32, length: f32, t: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let z = dice.range(11.0, 16.0);
     let across = reach(z) + 1.0;
-    let x = across - 2.0 * across * age / length;
+    let x = crossing(across, -1.0, age / length);
     let seed = dice.range(0.0, 100.0);
     let Some((level, k)) = eye.see([x, -EYE, z]) else {
         return;
@@ -1281,8 +1297,8 @@ fn bottle(age: f32, length: f32, t: f32, dice: &mut Dice, eye: &Eye, out: &mut V
     if let Some(shape) = eye.shape(
         level,
         [0.35 * k, 0.25 * k],
-        [level[0], level[1], k, eye.haze(z)],
-        [tilt, bob, 0.0, seed],
+        eye.anchor(level, k, z),
+        [tilt.cos(), tilt.sin(), bob, seed],
         [0.0; 4],
     ) {
         out.push((Kind::Bottle, shape));

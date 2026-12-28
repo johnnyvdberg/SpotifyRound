@@ -77,7 +77,8 @@ struct Params {
     // A lighthouse on the horizon (in fog): its bearing, which way its
     // beam points (0 at the ship), and how bright it shows.
     beacon: vec4<f32>,
-    // Spare; the aurora's strength, how much ships' lamps show, seconds.
+    // Whether any sight is in the layer (1), the aurora's strength, how
+    // much ships' lamps show, seconds.
     scene_look: vec4<f32>,
     // The mist over the glass at a change of stop: its colour and how
     // thick; the radius it has cleared back to from the rim.
@@ -163,9 +164,14 @@ fn stars_shown() -> bool {
     return STARS;
 }
 
+// Point `p` of the glass on the level: turned back by the roll.
+fn level(p: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(u.view.x * p.x + u.view.y * p.y, u.view.x * p.y - u.view.y * p.x);
+}
+
 // The view ray through field point `p`.
 fn ray(p: vec2<f32>) -> vec3<f32> {
-    let q = vec2<f32>(u.view.x * p.x + u.view.y * p.y, u.view.x * p.y - u.view.y * p.x) * u.optics.x;
+    let q = level(p) * u.optics.x;
     let c = u.view.z;
     let s = u.view.w;
     let d = vec3<f32>(q.x, q.y * c + s, c - q.y * s);
@@ -695,10 +701,13 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     if (on_sea) {
         col = sea_over(water, col);
     }
-    // The sights, over the sea and the sky, seen through the glass.
-    let pixel = vec2<f32>(u.frame.x + bent.x * u.frame.z, u.frame.y - bent.y * u.frame.z);
-    let sight = textureSampleLevel(sights, baked_sampler, pixel / (2.0 * u.frame.xy), 0.0);
-    col = col * (1.0 - sight.a) + sight.rgb;
+    // The sights, over the sea and the sky, seen through the glass; the
+    // layer left unread while nothing is in it.
+    if (u.scene_look.x > 0.5) {
+        let pixel = vec2<f32>(u.frame.x + bent.x * u.frame.z, u.frame.y - bent.y * u.frame.z);
+        let sight = textureSampleLevel(sights, baked_sampler, pixel / (2.0 * u.frame.xy), 0.0);
+        col = col * (1.0 - sight.a) + sight.rgb;
+    }
     if (rain_shown()) {
         // The streaks, and the wet glass dulling what is behind it.
         col += u.cloud_lit.rgb * 0.08 * rain_streaks(p);
