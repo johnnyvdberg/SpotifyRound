@@ -73,6 +73,10 @@ pub(crate) struct Params {
     strip: [f32; 4],
     bake: [f32; 4],
     bake_seed: [f32; 4],
+    waves: [f32; 4],
+    wave_shift: [f32; 4],
+    glint: [f32; 4],
+    foam: [f32; 4],
 }
 
 /// The parts of the day, as bits, for which conditions suit which.
@@ -189,6 +193,12 @@ struct Weather {
     water: [f32; 3],
     /// A tint over the haze (fog's white, the cold of the high latitudes).
     haze: [f32; 3],
+    /// The waves: the swell's and the chop's heights and lengths, metres;
+    /// how smooth the sea is for the glitter; the height (of the wave
+    /// tile's two layers) past which they break.
+    waves: [f32; 4],
+    smooth: f32,
+    breaking: f32,
 }
 
 const WEATHERS: [Weather; 8] = [
@@ -210,6 +220,9 @@ const WEATHERS: [Weather; 8] = [
         pressure: 1022.0,
         water: [0.012, 0.03, 0.05],
         haze: [1.0, 1.0, 1.0],
+        waves: [0.5, 0.02, 70.0, 6.0],
+        smooth: 1400.0,
+        breaking: 9.0,
     },
     Weather {
         condition: Condition::TradeWinds,
@@ -229,6 +242,9 @@ const WEATHERS: [Weather; 8] = [
         pressure: 1018.0,
         water: [0.006, 0.03, 0.08],
         haze: [1.0, 1.0, 1.0],
+        waves: [1.4, 0.3, 34.0, 7.0],
+        smooth: 500.0,
+        breaking: 1.3,
     },
     Weather {
         condition: Condition::Squall,
@@ -248,6 +264,9 @@ const WEATHERS: [Weather; 8] = [
         pressure: 1004.0,
         water: [0.01, 0.025, 0.035],
         haze: [0.85, 0.88, 0.92],
+        waves: [2.0, 0.45, 30.0, 6.0],
+        smooth: 300.0,
+        breaking: 1.3,
     },
     Weather {
         condition: Condition::Gale,
@@ -267,6 +286,9 @@ const WEATHERS: [Weather; 8] = [
         pressure: 978.0,
         water: [0.012, 0.03, 0.028],
         haze: [0.8, 0.84, 0.86],
+        waves: [4.0, 0.6, 40.0, 7.0],
+        smooth: 200.0,
+        breaking: 1.18,
     },
     Weather {
         condition: Condition::Fog,
@@ -286,6 +308,9 @@ const WEATHERS: [Weather; 8] = [
         pressure: 1012.0,
         water: [0.014, 0.025, 0.03],
         haze: [1.05, 1.05, 1.05],
+        waves: [0.4, 0.05, 50.0, 6.0],
+        smooth: 1000.0,
+        breaking: 9.0,
     },
     Weather {
         condition: Condition::MoonlitNight,
@@ -305,6 +330,9 @@ const WEATHERS: [Weather; 8] = [
         pressure: 1019.0,
         water: [0.006, 0.02, 0.05],
         haze: [1.0, 1.0, 1.0],
+        waves: [0.8, 0.15, 40.0, 6.0],
+        smooth: 700.0,
+        breaking: 1.55,
     },
     Weather {
         condition: Condition::HighLatitude,
@@ -324,6 +352,9 @@ const WEATHERS: [Weather; 8] = [
         pressure: 1009.0,
         water: [0.008, 0.028, 0.045],
         haze: [0.88, 0.95, 1.05],
+        waves: [1.2, 0.25, 36.0, 6.0],
+        smooth: 600.0,
+        breaking: 1.5,
     },
     Weather {
         condition: Condition::Landfall,
@@ -343,6 +374,9 @@ const WEATHERS: [Weather; 8] = [
         pressure: 1016.0,
         water: [0.008, 0.03, 0.06],
         haze: [1.0, 1.0, 1.0],
+        waves: [0.8, 0.12, 45.0, 6.0],
+        smooth: 800.0,
+        breaking: 1.55,
     },
 ];
 
@@ -622,8 +656,34 @@ impl Porthole {
         }
 
         let water = scale3(weather.water, 0.04 + 0.96 * light.day);
-        let water = mix3(water, scale3(light.horizon, 0.08), 0.5);
+        let water = mix3(water, scale3(light.horizon, 0.08), 0.3);
         let haze = 3.0 / weather.visibility;
+
+        // The waves: the swell's tile carried past by the ship's way and
+        // running in towards it, the chop's at an angle across it.
+        let [swell, chop, long, short] = weather.waves;
+        let travel = |length: f32, angle: f32| -> [f32; 2] {
+            // Twelve knots, and deep-water waves' own speed.
+            let way = 6.0 * clock;
+            let speed = (9.81 * length as f64 / std::f64::consts::TAU).sqrt() * clock;
+            let (s, c) = (angle as f64).sin_cos();
+            let x = way + speed * 0.3;
+            let z = -speed;
+            [
+                ((c * x + s * z) / length as f64).rem_euclid(1.0) as f32,
+                ((-s * x + c * z) / length as f64).rem_euclid(1.0) as f32,
+            ]
+        };
+        let [bx, bz] = travel(long, 0.0);
+        let [cx, cz] = travel(short, 0.9);
+        let (glint, glint_light) = if sun_elevation > -0.03 {
+            (light.sun, 0.05)
+        } else {
+            (light.moon, 0.6 * smooth(-0.05, 0.2, moon_elevation.sin()))
+        };
+        let clear = 1.0 - weather.overcast;
+        let glint = scale3(glint, glint_light * clear * clear);
+        let foam = scale3(mix3(light.horizon, light.cloud_lit, 0.5), 0.9);
         Params {
             frame: [SIZE as f32 * 0.5, SIZE as f32 * 0.5, FIELD, 1.0 / FIELD],
             view: [tilt, pitch, LENS, EYE],
@@ -666,6 +726,17 @@ impl Porthole {
             strip: [drift, 1.0 / STRIP, 1.0 / STRIP_TOP, 0.0],
             bake: [drift, cover, weather.cloud_scale, weather.cloud_kind],
             bake_seed: [cloud_seed[0], cloud_seed[1], 0.0, 0.0],
+            // The tile's slopes are an eighth of its height's over its side,
+            // and it holds three crests: a wave's length is a third of it.
+            waves: [
+                8.0 / 3.0 * swell / long,
+                8.0 / 3.0 * chop / short,
+                long * 3.0,
+                short * 3.0,
+            ],
+            wave_shift: [bx, bz, cx, cz],
+            glint: [glint[0], glint[1], glint[2], weather.smooth],
+            foam: [foam[0], foam[1], foam[2], weather.breaking],
         }
     }
 

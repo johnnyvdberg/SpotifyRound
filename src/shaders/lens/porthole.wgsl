@@ -39,6 +39,17 @@ struct Params {
     // scale and kind (0 cumulus, 1 stratus, 2 torn); the stop's seed.
     bake: vec4<f32>,
     bake_seed: vec4<f32>,
+    // The waves: the two layers' slopes (each the wave tile's slope times
+    // its height over its length), and their lengths in metres.
+    waves: vec4<f32>,
+    // Where each layer's tile is, in tile units: the ship's way and the
+    // waves' own travel.
+    wave_shift: vec4<f32>,
+    // The glitter's colour (the sun's, or the moon's at night) and how
+    // smooth the sea is for it; whitecaps' colour and the height past which
+    // the waves break.
+    glint: vec4<f32>,
+    foam: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Params;
@@ -53,6 +64,9 @@ override CONDITION: i32 = 0;
 // The strip's share of the baked texture's height, and the tiles' rows.
 const STRIP_ROWS: f32 = 512.0;
 const BAKE_SIZE: vec2<f32> = vec2<f32>(1024.0, 768.0);
+// The wave tile's side in texels, its first row and column a copy of its
+// last's neighbours, so it repeats without a seam.
+const TILE: f32 = 256.0;
 
 fn stars_shown() -> bool {
     // Calm dawn, the moonlit night, high latitude.
@@ -131,14 +145,17 @@ fn clouds_at(d: vec3<f32>) -> vec4<f32> {
     return textureSampleLevel(baked, baked_sampler, c, 0.0);
 }
 
-// The whole sky at `d`: its gradient, the sun or moon and stars, behind the
-// clouds lit from where the light is.
-fn sky(d: vec3<f32>) -> vec3<f32> {
+// The whole sky at `d`: its gradient, the sun or moon and stars (`lights`;
+// the sea glitters with them instead), behind the clouds lit from where the
+// light is.
+fn sky(d: vec3<f32>, lights: bool) -> vec3<f32> {
     var col = gradient(d);
-    col += u.sun_light.rgb * disc(d, u.sun.xyz, u.sun.w);
-    col += moon(d);
-    if (stars_shown()) {
-        col += vec3<f32>(0.9, 0.95, 1.0) * stars(d) * u.zenith.w;
+    if (lights) {
+        col += u.sun_light.rgb * disc(d, u.sun.xyz, u.sun.w);
+        col += moon(d);
+        if (stars_shown()) {
+            col += vec3<f32>(0.9, 0.95, 1.0) * stars(d) * u.zenith.w;
+        }
     }
     let c = clouds_at(d);
     if (c.x > 0.002) {
@@ -158,16 +175,47 @@ fn sky(d: vec3<f32>) -> vec3<f32> {
     return col;
 }
 
-// The sea at `d` (looking down): the sky in it, the water under it, and the
-// haze between.
+// The wave tile at `at` (tile units): its slope, foam's grain, height.
+fn wave_tile(at: vec2<f32>) -> vec4<f32> {
+    let uv = (fract(at) * (TILE - 2.0) + 1.0) / BAKE_SIZE + vec2<f32>(0.0, STRIP_ROWS / BAKE_SIZE.y);
+    return textureSampleLevel(baked, baked_sampler, uv, 0.0);
+}
+
+// The sea at `d` (looking down): the sky in its waves, glitter where they
+// catch the sun or the moon, whitecaps, the water under them, and the haze
+// between.
 fn sea(d: vec3<f32>) -> vec3<f32> {
     let down = -d.y;
     let reach = u.view.w / max(down, 1e-4);
-    let mirrored = vec3<f32>(d.x, down, d.z);
-    let f = 1.0 - down;
+    let at = d.xz * reach;
+    // Two layers of the tile, the swell and the chop across it; each fades
+    // flat where its waves are too small to see, before they would shimmer.
+    let big = wave_tile(at / u.waves.z + u.wave_shift.xy);
+    let small = wave_tile(rotate(at, 0.9) / u.waves.w + u.wave_shift.zw);
+    let far_big = exp(-reach / (u.waves.z * 14.0));
+    let far_small = exp(-reach / (u.waves.w * 10.0));
+    let slope = big.xy * (u.waves.x * far_big) + rotate(small.xy, -0.9) * (u.waves.y * far_small);
+    let n = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
+    var r = reflect(d, n);
+    r.y = abs(r.y);
+    let cos_v = clamp(dot(-d, n), 0.0, 1.0);
+    let f = 1.0 - cos_v;
     let f2 = f * f;
     let fresnel = 0.02 + 0.98 * f2 * f2 * f;
-    var col = mix(u.water.rgb, sky(mirrored), fresnel);
+    // The water lighter on faces turned to the eye, and where the light
+    // comes through a crest.
+    let body = u.water.rgb * (0.5 + 0.6 * cos_v + 0.9 * big.w * far_big);
+    var col = mix(body, sky(r, false), fresnel);
+    // Glitter: the light's highlight, rougher further off, where the sea's
+    // many small slopes blur it into a path.
+    let h = normalize(u.light.xyz - d);
+    let smooth_by = u.glint.w / (1.0 + reach * 0.01);
+    let spec = pow(max(dot(n, h), 0.0), smooth_by) * sqrt(smooth_by) * 0.08;
+    col += u.glint.rgb * spec;
+    // Whitecaps where the swell and the chop pile up past breaking.
+    let crest = big.w * far_big + small.w * far_small * 0.6;
+    let foam = smoothstep(u.foam.w, u.foam.w + 0.2, crest) * (0.4 + 0.6 * small.z);
+    col = mix(col, u.foam.rgb, foam * far_big);
     let haze = 1.0 - exp(-reach * u.horizon.w);
     return mix(col, u.horizon.rgb, haze);
 }
@@ -190,7 +238,10 @@ fn porthole_edge(inside: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
 fn fs_bake_target(in: Varying) -> @location(0) vec4<f32> {
     let px = in.position.xy;
     if (px.y >= STRIP_ROWS) {
-        return vec4<f32>(0.0);
+        if (px.x >= TILE) {
+            return vec4<f32>(0.0);
+        }
+        return bake_waves((px - vec2<f32>(0.0, STRIP_ROWS) - 1.0) / (TILE - 2.0));
     }
     let az = u.bake.x + (px.x / BAKE_SIZE.x - 0.5) / u.strip.y;
     let e = max(1.0 - px.y / STRIP_ROWS, 0.0) / u.strip.z;
@@ -207,6 +258,45 @@ fn fs_bake_target(in: Varying) -> @location(0) vec4<f32> {
     let thick = clamp(mix((here - edge) * 2.5, here * 1.6 - 0.3, closed), 0.0, 1.0);
     let g = vec2<f32>(ax, ey) * 60.0 * (1.0 - 0.7 * closed);
     return vec4<f32>(c, thick, g);
+}
+
+// Value noise repeating every `n` cells over the tile.
+fn tile_noise(q: vec2<f32>, n: f32) -> f32 {
+    let x = q * n;
+    let i = floor(x);
+    let f = fract(x);
+    let w = f * f * (3.0 - 2.0 * f);
+    let a = hash21(i - n * floor(i / n));
+    let i1 = i + vec2<f32>(1.0, 0.0);
+    let i2 = i + vec2<f32>(0.0, 1.0);
+    let i3 = i + vec2<f32>(1.0, 1.0);
+    let b = hash21(i1 - n * floor(i1 / n));
+    let c = hash21(i2 - n * floor(i2 / n));
+    let d = hash21(i3 - n * floor(i3 / n));
+    return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+}
+
+// The waves' height at `q` on the tile, 0..1: long crests across it, sharp
+// on top, broken by noise.
+fn wave_height(q: vec2<f32>) -> f32 {
+    let warp = vec2<f32>(tile_noise(q, 4.0), tile_noise(q + 0.37, 4.0)) * 0.18;
+    let p = q + warp;
+    let swell = 1.0 - abs(sin(3.14159265 * (3.0 * p.x + 1.0 * p.y)));
+    let cross = 1.0 - abs(sin(3.14159265 * (2.0 * p.x - 4.0 * p.y)));
+    var h = 0.4 * swell * swell + 0.2 * cross * cross;
+    h += 0.22 * tile_noise(q, 8.0) + 0.12 * tile_noise(q, 16.0) + 0.06 * tile_noise(q, 32.0);
+    return h;
+}
+
+// The wave tile at `q`: the height's slope (an eighth of it, so the
+// steepest are about 1), a grain for foam, the height.
+fn bake_waves(q: vec2<f32>) -> vec4<f32> {
+    let e = 1.0 / (TILE - 2.0);
+    let h = wave_height(q);
+    let dx = (wave_height(q + vec2<f32>(e, 0.0)) - wave_height(q - vec2<f32>(e, 0.0))) / (16.0 * e);
+    let dy = (wave_height(q + vec2<f32>(0.0, e)) - wave_height(q - vec2<f32>(0.0, e))) / (16.0 * e);
+    let grain = tile_noise(q + 0.5, 64.0);
+    return vec4<f32>(dx, dy, grain, h);
 }
 
 // The clouds' density in azimuth `az` at the sine of elevation `e`: noise
@@ -239,7 +329,7 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     let d = ray(bent);
     var col: vec3<f32>;
     if (d.y >= 0.0) {
-        col = sky(d);
+        col = sky(d, true);
     } else {
         col = sea(d);
     }
