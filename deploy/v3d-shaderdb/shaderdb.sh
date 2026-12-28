@@ -1,6 +1,7 @@
 #!/bin/bash
 # Print Raspberry Pi 5 (V3D 7.1, Mesa v3dv) shader compile stats for every wgpu
-# pipeline the idle scenes build (the Nautilus, the planet and the solar tour),
+# pipeline the idle scenes build (the Nautilus, the planet, the solar tour and
+# the observatory and microscope),
 # without Pi hardware. SHADERDB_TESTS picks other tests to run.
 #
 #   shaderdb.sh <path to a SpotifyRound checkout> [raw log file]

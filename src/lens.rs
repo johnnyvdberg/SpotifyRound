@@ -3,12 +3,16 @@
 //! full-screen triangle, fed by one uniform block the CPU fills every frame,
 //! drawn into a small ring of textures that Slint samples directly.
 //!
-//! Neither scene has maps to upload or passes to chain: everything is worked
-//! out per pixel from the uniforms, so a frame is one buffer write and one draw.
-//! The field of view is round by nature, an eyepiece's field stop, so the
-//! round panel *is* the instrument and nothing is cut off at its rim. Both
-//! shaders start with `shaders/lens/prelude.wgsl`: the full-screen triangle,
-//! hashes and value noise, the field stop and the encode.
+//! Neither scene has maps to upload: everything is worked out per pixel from
+//! the uniforms, so a frame is one buffer write and one draw. The field of
+//! view is round by nature, an eyepiece's field stop, so the round panel *is*
+//! the instrument and nothing is cut off at its rim; and only the round panel
+//! is shaded, a polygon round it, its corners cleared to the window's colour.
+//! A scene may draw with one of several pipelines (`variants`), each its
+//! shader specialised by override constants to what the frame shows, and may
+//! bake what stays put over a while into a texture (`bake`) the frame then
+//! samples. Both shaders start with `shaders/lens/prelude.wgsl`: the
+//! polygon, hashes and value noise, the field stop and the encode.
 
 use anyhow::Result;
 use slint::wgpu_30::wgpu;
@@ -19,6 +23,31 @@ use crate::gpu::Graphics;
 pub const SIZE: u32 = 1080;
 /// Render targets in the ring, as for every scene.
 const SLOTS: usize = crate::visuals::SLOTS;
+/// Triangles in the polygon round the field (`vs_main`).
+const SIDES: u32 = 16;
+/// What a baked layer is kept in: linear light, soft or bright.
+const BAKE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// `OUTSIDE` in `prelude.wgsl` as `encode` writes it: what the corners
+/// outside the polygon are cleared to.
+fn outside() -> wgpu::Color {
+    let channel = |linear: f64| (1.0 - (-linear * 1.15).exp()).powf(1.0 / 2.2);
+    wgpu::Color {
+        r: channel(0.0021),
+        g: channel(0.0021),
+        b: channel(0.0030),
+        a: 1.0,
+    }
+}
+
+/// A texture a scene bakes into (`fs_bake_target`) and its frames sample.
+struct Bake {
+    view: wgpu::TextureView,
+    pipeline: wgpu::RenderPipeline,
+    /// Binds a stand-in for the texture, which cannot be read while it is
+    /// drawn into.
+    group: wgpu::BindGroup,
+}
 
 struct Frame {
     texture: wgpu::Texture,
@@ -28,16 +57,29 @@ struct Frame {
 /// One full-screen shader and the frames it draws into.
 pub struct Lens {
     label: &'static str,
-    pipeline: wgpu::RenderPipeline,
+    /// One a variant, as `new` was given them.
+    pipelines: Vec<wgpu::RenderPipeline>,
     uniforms: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     frames: Vec<Frame>,
+    bake: Option<Bake>,
 }
 
 impl Lens {
     /// Compile `shader` (with `fs_main` as its fragment entry point) and make
-    /// a uniform buffer of `uniform_size` bytes for it at binding 0.
-    pub fn new(gpu: &Graphics, label: &'static str, shader: &str, uniform_size: u64) -> Self {
+    /// a uniform buffer of `uniform_size` bytes for it at binding 0: one
+    /// pipeline for each of `variants`, its override constants. With `bake`,
+    /// a texture of that side the shader's `fs_bake_target` draws into
+    /// ([`Lens::bake`]) and `fs_main` reads at bindings 1 and 2; without,
+    /// they are bound to a texel that is never read.
+    pub fn new(
+        gpu: &Graphics,
+        label: &'static str,
+        shader: &str,
+        uniform_size: u64,
+        variants: &[&[(&str, f64)]],
+        bake: Option<u32>,
+    ) -> Self {
         let device = &gpu.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
@@ -45,62 +87,164 @@ impl Lens {
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(label),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(label),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    // Every pixel is painted, opaque.
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: gpu.pipeline_cache(),
-        });
+        let pipeline = |label: &str,
+                        vs: &str,
+                        fs: &str,
+                        format: wgpu::TextureFormat,
+                        constants: &[(&str, f64)]| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some(vs),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(fs),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        // Every pixel drawn is painted, opaque.
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants,
+                        ..Default::default()
+                    },
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: gpu.pipeline_cache(),
+            })
+        };
+        let pipelines = variants
+            .iter()
+            .enumerate()
+            .map(|(i, constants)| {
+                let label = if variants.len() > 1 {
+                    format!("{label} #{i}")
+                } else {
+                    label.to_string()
+                };
+                pipeline(
+                    &label,
+                    "vs_main",
+                    "fs_main",
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    constants,
+                )
+            })
+            .collect();
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size: uniform_size,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let texture = |label: &str, side: u32, format, usage| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: side,
+                        height: side,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let stand_in = texture(label, 1, BAKE_FORMAT, wgpu::TextureUsages::TEXTURE_BINDING);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some(label),
-            layout: &layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniforms.as_entire_binding(),
-            }],
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
         });
+        let group = |view: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniforms.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                ],
+            })
+        };
+        let bake = bake.map(|side| {
+            let view = texture(
+                label,
+                side,
+                BAKE_FORMAT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            );
+            Bake {
+                pipeline: pipeline(
+                    &format!("{label} bake"),
+                    "vs_full",
+                    "fs_bake_target",
+                    BAKE_FORMAT,
+                    &[],
+                ),
+                group: group(&stand_in),
+                view,
+            }
+        });
+        let bind_group = group(bake.as_ref().map_or(&stand_in, |b| &b.view));
         let frames = (0..SLOTS)
             .map(|_| {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -126,15 +270,59 @@ impl Lens {
             .collect();
         Self {
             label,
-            pipeline,
+            pipelines,
             uniforms,
             bind_group,
             frames,
+            bake,
         }
     }
 
-    /// Write `uniforms` and draw them into `frame`, without waiting for the GPU.
-    pub fn render(&self, gpu: &Graphics, uniforms: &[u8], frame: usize) -> Result<()> {
+    /// Write `uniforms` and draw `fs_bake_target` with them into the bake texture,
+    /// all of it, without waiting for the GPU. Frames drawn after it read it.
+    pub fn bake(&self, gpu: &Graphics, uniforms: &[u8]) {
+        let Some(bake) = &self.bake else {
+            return;
+        };
+        gpu.queue.write_buffer(&self.uniforms, 0, uniforms);
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some(self.label),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(self.label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &bake.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&bake.pipeline);
+            pass.set_bind_group(0, &bake.group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        gpu.submit(encoder.finish());
+    }
+
+    /// Write `uniforms` and draw them into `frame` with the pipeline of
+    /// `variant`, without waiting for the GPU.
+    pub fn render(
+        &self,
+        gpu: &Graphics,
+        uniforms: &[u8],
+        frame: usize,
+        variant: usize,
+    ) -> Result<()> {
         gpu.queue.write_buffer(&self.uniforms, 0, uniforms);
         let mut encoder = gpu
             .device
@@ -149,8 +337,9 @@ impl Lens {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        // Painted over in full: nothing to clear or keep.
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        // The corners outside the polygon, which is
+                        // painted over in full.
+                        load: wgpu::LoadOp::Clear(outside()),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -159,9 +348,9 @@ impl Lens {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(&self.pipelines[variant]);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.draw(0..3, 0..1);
+            pass.draw(0..SIDES * 3, 0..1);
         }
         gpu.submit(encoder.finish());
         Ok(())
@@ -352,6 +541,25 @@ mod tests {
                 mean * 1e3,
                 worst * 1e3
             );
+            // Then every stop the scene's diagnostic run steps through,
+            // settled: what each target or slide costs by itself.
+            let mut step = 0;
+            while let Some((what, clock)) = scene.diagnose(step) {
+                let clock = clock.unwrap_or(0.0);
+                let begun = std::time::Instant::now();
+                for i in 0..8 {
+                    scene
+                        .render(&gpu, clock + i as f64 * 0.25, 1, i % SLOTS)
+                        .expect("a frame");
+                    gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+                }
+                println!(
+                    "  {name} {what}: {:.3} ms",
+                    begun.elapsed().as_secs_f64() * 1e3 / 8.0
+                );
+                step += 1;
+            }
+            scene.end_diagnosis();
         }
     }
 }

@@ -1,5 +1,7 @@
-// Shared by the observatory and the microscope (`src/lens.rs`): a full-screen
-// triangle, hashes, value noise, the eyepiece's field stop and the encode.
+// Shared by the observatory and the microscope (`src/lens.rs`): the polygon
+// round the field, hashes, value noise, the eyepiece's field stop and the
+// encode. Each scene's `u.frame` is the panel's centre in pixels and the
+// field stop's radius.
 
 const TAU: f32 = 6.2831853;
 // `Theme.bg` (#07070a) in linear light: the window colour outside the glass.
@@ -9,8 +11,32 @@ struct Varying {
     @builtin(position) position: vec4<f32>,
 };
 
+// Triangles in the polygon, as `lens::SIDES`.
+const SIDES: u32 = 16u;
+
+// A fan of triangles round the panel's centre, just outside the circle past
+// which `fs_main` paints only the window's colour (`dot(p0, p0) > 1.1`): the
+// corners outside it are cleared to that colour and never shaded.
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> Varying {
+    let side = index / 3u;
+    let corner = index % 3u;
+    var out: Varying;
+    if (corner == 0u) {
+        out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return out;
+    }
+    let a = f32(side + corner - 1u) * TAU / f32(SIDES);
+    // Its sides' middles on the circle, their corners outside it.
+    let r = u.frame.z * sqrt(1.1) / cos(0.5 * TAU / f32(SIDES)) + 1.0;
+    let at = vec2<f32>(cos(a), sin(a)) * r / u.frame.xy;
+    out.position = vec4<f32>(at.x, -at.y, 0.0, 1.0);
+    return out;
+}
+
+// The whole target, for a bake (`fs_bake_target`).
+@vertex
+fn vs_full(@builtin(vertex_index) index: u32) -> Varying {
     var corners = array<vec2<f32>, 3>(
         vec2<f32>(-1.0, -1.0),
         vec2<f32>(3.0, -1.0),

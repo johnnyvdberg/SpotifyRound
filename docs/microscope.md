@@ -74,7 +74,12 @@ the light shows dark, with a bright halo round it.
 
 ## Cost
 
-One draw a frame from one 608-byte uniform block: up to sixteen organisms, each skipped by a
-bounding test for pixels nowhere near it, one hashed cell each of debris, bacteria and tissue.
-`cargo test --release lens::tests::frame_time -- --ignored` times it; on the same adapter it
-costs about a third of the Earth's frame.
+One draw a frame from one uniform block, only the round panel shaded (a polygon round the field
+stop, its corners cleared). Up to sixteen organisms; the panel is split into 8 × 8 squares and
+the CPU lists, a bit each, the organisms that reach into each (`microscope::tiles`, by the
+shader's own reach test), so a pixel looks at those alone. Each slide has a pipeline of its own,
+specialised to its lighting, its tissue and the kinds that live on it (`MODE`, `TISSUE`,
+`KINDS`): 779 to 1295 instructions on the V3D and none spilling, the blood smear at four
+threads, where the one shader for every slide had 2954 and spilled. One hashed cell each of
+debris, bacteria and tissue. `cargo test --release lens::tests::frame_time -- --ignored` times it,
+then each slide at each objective alone.

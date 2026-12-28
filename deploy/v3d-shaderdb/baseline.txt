@@ -1273,3 +1273,81 @@ Solar cloud layer 0 1 #0         vs_body        VS-bin   264   4     0  114    2
 Solar cloud layer 1 1 #0         fs_cloud_layer FS       375   4     0  127    25        0:0    3   19
 Solar cloud layer 1 1 #0         vs_body        VS       270   4     0  125    23        0:0    1   10
 Solar cloud layer 1 1 #0         vs_body        VS-bin   264   4     0  114    24        0:0    2   12
+(mesa internal)                  set event cs   CS        17   4     0    6     3        0:0    0    6
+(mesa internal)                  wait event cs  CS        27   4     1    9     3        0:0    0    9
+(mesa internal)                  set query availability cs CS        22   4     0    8     3        0:0    0    6
+(mesa internal)                  reset occlusion query cs CS        39   4     0    9     4        0:0    0    9
+(wgpu internal) Indirect dispatch validation pipeline #3 main           CS       151   4     0   38     8        0:0    0   54
+(wgpu internal) Indirect draw validation pipeline #3 main           CS       274   4     0   59    19        0:0    0   45
+Observatory #0 #0                fs_main        FS       994   2     1  241    55        0:0    0   72
+Observatory #0 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
+Observatory #0 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Observatory #1 #0                fs_main        FS      1233   2     1  325    56        0:0    3   78
+Observatory #1 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
+Observatory #1 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Observatory #2 #0                fs_main        FS      1225   2     1  314    56        0:0    3   80
+Observatory #2 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
+Observatory #2 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Observatory #3 #0                fs_main        FS      1217   2     1  306    56        0:0    3   84
+Observatory #3 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
+Observatory #3 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Observatory #4 #0                fs_main        FS      1217   2     1  306    56        0:0    3   84
+Observatory #4 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
+Observatory #4 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Observatory #5 #0                fs_main        FS      1086   2     1  252    60        0:0    0   68
+Observatory #5 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
+Observatory #5 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Observatory #6 #0                fs_main        FS      1138   2     1  266    57        0:0    0   82
+Observatory #6 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
+Observatory #6 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Observatory #7 #0                fs_main        FS       978   2     1  235    56        0:0    0   71
+Observatory #7 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
+Observatory #7 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Observatory #8 #0                fs_main        FS      1130   2     1  258    57        0:0    0   74
+Observatory #8 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
+Observatory #8 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Observatory bake #0              fs_bake_target FS      3946   2     1  870    64        3:6   31  215
+Observatory bake #0              vs_full        VS        34   4     0   22     6        0:0    0    1
+Observatory bake #0              vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Microscope #0 #0                 fs_main        FS      1250   2     1  317    54        0:0   15   78
+Microscope #0 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
+Microscope #0 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Microscope #1 #0                 fs_main        FS       856   2     1  220    64        0:0    1   61
+Microscope #1 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
+Microscope #1 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Microscope #2 #0                 fs_main        FS       856   2     1  220    64        0:0    1   61
+Microscope #2 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
+Microscope #2 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Microscope #3 #0                 fs_main        FS       798   2     1  187    64        0:0    1   53
+Microscope #3 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
+Microscope #3 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Microscope #4 #0                 fs_main        FS       867   2     1  218    64        0:0    4   49
+Microscope #4 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
+Microscope #4 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Microscope #5 #0                 fs_main        FS       915   2     1  213    64        0:0    3   49
+Microscope #5 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
+Microscope #5 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Microscope #6 #0                 fs_main        FS      1075   2     1  258    53        0:0   12   72
+Microscope #6 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
+Microscope #6 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Microscope #7 #0                 fs_main        FS       782   2     1  193    59        0:0    1   48
+Microscope #7 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
+Microscope #7 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Microscope #8 #0                 fs_main        FS      1079   2     1  259    54        0:0    8   72
+Microscope #8 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
+Microscope #8 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Microscope #9 #0                 fs_main        FS       830   2     1  213    64        0:0    1   53
+Microscope #9 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
+Microscope #9 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Microscope #10 #0                fs_main        FS      1180   2     2  274    60        0:0   16  105
+Microscope #10 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
+Microscope #10 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Microscope #11 #0                fs_main        FS      1022   2     1  248    63        0:0    2   68
+Microscope #11 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
+Microscope #11 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Microscope #12 #0                fs_main        FS       779   4     1  241    32        0:0    5   32
+Microscope #12 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
+Microscope #12 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Microscope #13 #0                fs_main        FS       845   4     1  263    32        0:0    6   51
+Microscope #13 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
+Microscope #13 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4

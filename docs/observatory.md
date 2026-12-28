@@ -63,8 +63,18 @@ Every visit is a different night:
 
 ## Cost
 
-Everything is worked out per pixel from one 368-byte uniform block: no maps, no meshes, one draw
-a frame. Each branch of the shader is a few lines (a disc and its bands, a domain-warped cloud, a
-log spiral, one hashed cell of stars), and the target's own stars are at most twelve.
-`cargo test --release lens::tests::frame_time -- --ignored` times it; on the same adapter it
-costs about a third of the Earth's frame.
+One draw a frame from one uniform block, no meshes, and only the round panel shaded: a
+sixteen-sided polygon round the field stop, the corners cleared to the window's colour.
+
+- **Baked once a stop.** What stays put while the telescope holds (the Moon, the gas nebulae, the
+  galaxies, the remnant, the Pleiades' nebulosity) is drawn once into a 1152² texture
+  (`fs_bake_target`), in the dark middle of the slew where the stop begins, and each frame reads it
+  where the telescope points, shimmer and all. The Moon's crater loop and the domain-warped gas
+  run once a stop, not once a pixel a frame; the Moon is a touch softer for it (half a pixel).
+- **A pipeline a kind.** The frame's shader is specialised (`KIND`) to the baked layer, the
+  planets, the comet or the clusters, each holding only its own code: 994 to 1629 instructions
+  on the V3D, none spilling, where the one shader for everything had 5190 and spilled.
+- **Only the stars there are.** The target's bright stars (at most twelve) are looped over as
+  many as there are, each skipped where its glow has faded under a 10 000th.
+
+`cargo test --release lens::tests::frame_time -- --ignored` times it, then each target alone.

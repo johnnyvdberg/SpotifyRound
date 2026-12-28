@@ -41,8 +41,9 @@ mkdir -p "$DIVE3D_PREVIEW_DIR"
 # shim draws nothing, so its assertions fail, but every pipeline has compiled
 # by then), the Nautilus' previews and the solar tour's benchmark (which also
 # streams a whole planet, its moons and a sky through every generator
-# pipeline).
-tests=${SHADERDB_TESTS:-globe::tests::the_frame_is_round dive3d::tests::previews solar::tests::frame_time}
+# pipeline), and the eyepiece scenes' (every pipeline of the observatory and
+# the microscope, and the observatory's bake).
+tests=${SHADERDB_TESTS:-globe::tests::the_frame_is_round dive3d::tests::previews solar::tests::frame_time lens::tests::frame_time}
 for test in $tests; do
     echo "== running $test" >&2
     timeout "${SHADERDB_TIMEOUT:-300}" \

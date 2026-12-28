@@ -21,9 +21,24 @@ struct Params {
     // Per organism, two rows: x, y, angle, size (0: none); then kind, depth
     // (-1..1), phase, hue. Drawn in order, far ones first.
     cells: array<vec4<f32>, 32>,
+    // For each of the panel's 8 x 8 squares, row by row, which organisms
+    // (a bit each) reach into it (`microscope::tiles`).
+    tiles: array<vec4<u32>, 16>,
 };
 
 @group(0) @binding(0) var<uniform> u: Params;
+
+// The slide this pipeline draws (`microscope::Slide::constants`): its
+// lighting (0 bright field, 1 dark field, 2 phase contrast), its tissue (0
+// none, 1 onion skin, 2 a blood smear) and which kinds of organism live on
+// it, a bit each. Whatever else the shader can draw is left out of it.
+override MODE: i32 = 0;
+override TISSUE: i32 = 0;
+override KINDS: u32 = 0xffffffffu;
+
+fn lives(kind: u32) -> bool {
+    return (KINDS & (1u << kind)) != 0u;
+}
 
 // What an organism looks like at a point: the signed distance to its outline
 // in field units (negative inside), how much fine structure shows there, 0..1,
@@ -40,7 +55,8 @@ fn organism(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
         return organism2(q, kind, t, hue);
     }
     var o: Look;
-    if (kind < 0.5) {
+    o.d = 1.0;
+    if (lives(0u) && kind < 0.5) {
         // Paramecium: a slipper with an oral groove, beating cilia, granular
         // cytoplasm and two contractile vacuoles filling and emptying.
         let b = 0.3 * (1.0 - 0.2 * q.x);
@@ -55,7 +71,7 @@ fn organism(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
         o.d = d;
         o.detail = 0.45 * smoothstep(0.45, 0.85, noise(q * 26.0 + t * 0.05)) + vacuoles;
         o.pigment = vec3<f32>(0.82, 0.86, 0.78);
-    } else if (kind < 1.5) {
+    } else if (lives(1u) && kind < 1.5) {
         // A pennate diatom: a glass boat with rows of pores across it and the
         // raphe down its middle.
         let b = 0.16 * sqrt(max(1.0 - q.x * q.x, 0.0));
@@ -64,7 +80,7 @@ fn organism(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
         let raphe = exp(-pow(q.y / 0.012, 2.0)) * (1.0 - exp(-pow(q.x / 0.06, 2.0)));
         o.detail = 0.55 * striae + raphe;
         o.pigment = mix(vec3<f32>(0.78, 0.62, 0.3), vec3<f32>(0.6, 0.66, 0.32), hue);
-    } else if (kind < 2.5) {
+    } else if (lives(2u) && kind < 2.5) {
         // A centric diatom: a pill box of radial ribs and rings of pores.
         let r = length(q);
         o.d = r - 1.0;
@@ -72,7 +88,7 @@ fn organism(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
         let rings = 0.5 + 0.5 * sin(r * 48.0);
         o.detail = 0.5 * ribs * rings * smoothstep(0.15, 0.3, r) + 0.4 * (1.0 - smoothstep(0.1, 0.16, r));
         o.pigment = mix(vec3<f32>(0.8, 0.66, 0.34), vec3<f32>(0.66, 0.6, 0.36), hue);
-    } else if (kind < 3.5) {
+    } else if (lives(3u) && kind < 3.5) {
         // Volvox: a rolling sphere of a few thousand cells, daughter colonies
         // inside.
         let r = length(q);
@@ -87,7 +103,7 @@ fn organism(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
         }
         o.detail = 0.45 * dots + 0.9 * daughters;
         o.pigment = vec3<f32>(0.42, 0.7, 0.32);
-    } else if (kind < 4.5) {
+    } else if (lives(4u) && kind < 4.5) {
         // Amoeba: a creeping blob, its pseudopods slowly reaching out.
         let r = length(q);
         let dir = q / max(r, 1e-4);
@@ -96,7 +112,7 @@ fn organism(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
         let nucleus = 1.0 - smoothstep(0.14, 0.2, length(q - vec2<f32>(0.15, 0.1)));
         o.detail = 0.45 * smoothstep(0.45, 0.85, noise(q * 28.0 - t * 0.1)) + 0.7 * nucleus;
         o.pigment = vec3<f32>(0.8, 0.82, 0.76);
-    } else {
+    } else if (lives(5u)) {
         // Closterium, a desmid: a green crescent with clear tips, where
         // crystals dance.
         let v = q - vec2<f32>(0.0, -1.5);
@@ -115,7 +131,8 @@ fn organism(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
 // The newer organisms, kinds 6 to 10.
 fn organism2(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
     var o: Look;
-    if (kind < 6.5) {
+    o.d = 1.0;
+    if (lives(6u) && kind < 6.5) {
         // Euglena: a green spindle squirming as it swims, chloroplasts inside,
         // a red eyespot at the front and a whipping flagellum ahead of it.
         let squirm = 1.0 + 0.18 * sin(q.x * 3.0 - t * 2.2);
@@ -132,7 +149,7 @@ fn organism2(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
         o.d = d;
         o.detail = 0.6 * plastids + eyespot;
         o.pigment = mix(vec3<f32>(0.45, 0.75, 0.32), vec3<f32>(0.85, 0.2, 0.12), eyespot);
-    } else if (kind < 7.5) {
+    } else if (lives(7u) && kind < 7.5) {
         // Vorticella: a bell on a stalk anchored behind it (toward -x), the
         // stalk `hue` long, coiling as it snaps short.
         let bell = vec2<f32>(q.x - 0.25, q.y);
@@ -147,7 +164,7 @@ fn organism2(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
         o.d = d;
         o.detail = 0.5 * smoothstep(0.5, 0.8, noise(q * 22.0)) + mouth * cilia;
         o.pigment = vec3<f32>(0.85, 0.86, 0.8);
-    } else if (kind < 8.5) {
+    } else if (lives(8u) && kind < 8.5) {
         // Spirogyra: a filament of cells, each wound with a ribbon of
         // chloroplast in a spiral.
         o.d = max(abs(q.y) - 0.11, abs(q.x) - 2.0);
@@ -155,7 +172,7 @@ fn organism2(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
         let ribbon = smoothstep(0.55, 0.8, 0.5 + 0.5 * sin(q.x * 14.0 + q.y / 0.11 * 1.6 + hue * 9.0));
         o.detail = 0.8 * walls + 0.6 * ribbon;
         o.pigment = mix(vec3<f32>(0.75, 0.88, 0.7), vec3<f32>(0.3, 0.68, 0.22), ribbon);
-    } else if (kind < 9.5) {
+    } else if (lives(9u) && kind < 9.5) {
         // Pediastrum: a flat star of cells in rings, the outer ones horned.
         let r = length(q);
         let a = atan2(q.y, q.x);
@@ -168,30 +185,30 @@ fn organism2(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
         o.d = r - 1.0 - horns;
         o.detail = smoothstep(0.32, 0.42, cell) * 0.9;
         o.pigment = vec3<f32>(0.42, 0.72, 0.3);
-    } else {
+    } else if (lives(10u)) {
         // A tardigrade: a plump body of segments on four pairs of stubby
         // clawed legs, lumbering.
         var d = (length(q * vec2<f32>(1.0, 2.3)) - 1.0) * 0.42;
         // The head, a rounded snout.
         d = min(d, length((q - vec2<f32>(0.92, 0.0)) * vec2<f32>(1.0, 1.4)) - 0.2);
         // Three pairs of legs along the sides, swinging as it walks, and the
-        // last pair pointing back.
+        // last pair pointing back. A point is nearest the legs on its own
+        // side, so only those are measured, with the point folded onto the
+        // +y side and the swing turned with it.
+        let side = select(-1.0, 1.0, q.y >= 0.0);
+        let m = vec2<f32>(q.x, abs(q.y));
         for (var i = 0; i < 3; i += 1) {
             let x = -0.45 + f32(i) * 0.42;
             let swing = 0.07 * sin(t * 3.0 + f32(i) * 2.1);
-            for (var side = -1.0; side < 2.0; side += 2.0) {
-                let foot = vec2<f32>(x + swing * side, 0.62 * side);
-                let hip = vec2<f32>(x, 0.3 * side);
-                let along = clamp(dot(q - hip, foot - hip) / dot(foot - hip, foot - hip), 0.0, 1.0);
-                d = min(d, length(q - mix(hip, foot, along)) - 0.1 + 0.03 * along);
-            }
+            let foot = vec2<f32>(x + swing * side, 0.62);
+            let hip = vec2<f32>(x, 0.3);
+            let along = clamp(dot(m - hip, foot - hip) / dot(foot - hip, foot - hip), 0.0, 1.0);
+            d = min(d, length(m - mix(hip, foot, along)) - 0.1 + 0.03 * along);
         }
-        for (var side = -1.0; side < 2.0; side += 2.0) {
-            let hip = vec2<f32>(-0.8, 0.2 * side);
-            let foot = vec2<f32>(-1.12, 0.36 * side);
-            let along = clamp(dot(q - hip, foot - hip) / dot(foot - hip, foot - hip), 0.0, 1.0);
-            d = min(d, length(q - mix(hip, foot, along)) - 0.09);
-        }
+        let hip = vec2<f32>(-0.8, 0.2);
+        let foot = vec2<f32>(-1.12, 0.36);
+        let along = clamp(dot(m - hip, foot - hip) / dot(foot - hip, foot - hip), 0.0, 1.0);
+        d = min(d, length(m - mix(hip, foot, along)) - 0.09);
         let segments = 0.5 + 0.5 * sin(q.x * 11.0);
         let gut = 1.0 - smoothstep(0.12, 0.22, length(q * vec2<f32>(0.8, 2.6) + vec2<f32>(0.1, 0.0)));
         o.d = d;
@@ -207,7 +224,7 @@ fn organism2(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
 // Returns how much light it lets through, per channel.
 fn tissue(p: vec2<f32>, w: f32) -> vec3<f32> {
     let stain = u.slide.w;
-    if (u.slide.x < 1.5) {
+    if (TISSUE == 1) {
         let warp = p + 0.03 * vec2<f32>(noise(p * 4.0), noise(p * 4.0 + 7.0));
         let g = warp * vec2<f32>(2.4, 7.0);
         let row = floor(g.y);
@@ -290,9 +307,8 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     let zoom = u.glow.w;
     let p = p0 / zoom + u.stage.xy;
     let px = pixel / zoom;
-    let mode = u.look.x;
-    let dark = mode > 0.5 && mode < 1.5;
-    let phase = mode > 1.5;
+    let dark = MODE == 1;
+    let phase = MODE == 2;
     let r0 = dot(p0, p0);
 
     // The lamp: even light, a little dimmer toward the stop; in dark field,
@@ -300,7 +316,7 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     var colour = select(u.light.rgb * (1.0 - 0.18 * r0), u.light.rgb, dark);
 
     // Stained tissue fills the field, at the focal plane's middle.
-    if (u.slide.x > 0.5) {
+    if (TISSUE > 0) {
         let w = px + 0.01 * abs(u.look.y) + u.stage.z;
         colour *= tissue(p, w);
     }
@@ -324,11 +340,17 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
         colour = select(colour * (1.0 - 0.35 * rods), colour + u.glow.rgb * 0.05 * rods, dark);
     }
 
-    for (var i = 0; i < 16; i += 1) {
-        let a = u.cells[2 * i];
-        if (a.w <= 0.0) {
-            continue;
+    // Only the organisms that reach this pixel's square, in their order.
+    let square = min(vec2<u32>(in.position.xy / (u.frame.xy * 0.25)), vec2<u32>(7u));
+    let slot = square.y * 8u + square.x;
+    var near = u.tiles[slot / 4u][slot % 4u];
+    loop {
+        if (near == 0u) {
+            break;
         }
+        let i = i32(firstTrailingBit(near));
+        near &= near - 1u;
+        let a = u.cells[2 * i];
         let q = rotate(p - a.xy, a.z) / a.w;
         let b = u.cells[2 * i + 1];
         // Out of the focal plane an outline spreads and its structure fades.

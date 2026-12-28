@@ -33,9 +33,34 @@ struct Params {
     weather: vec4<f32>,
     // The target's own bright stars: x, y, brightness, colour (0 blue, 1 gold).
     stars: array<vec4<f32>, 12>,
+    // How far from each of them its light reaches, in field units: past
+    // there it is skipped.
+    reach: array<vec4<f32>, 3>,
+    // How many of `stars` there are, first in it.
+    count: vec4<f32>,
+    // The bake (`fs_bake_target`): its middle on the target and half its side, in
+    // field units; its side in texels.
+    bake: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Params;
+// The target as baked for this stop (`BAKED`).
+@group(0) @binding(1) var baked: texture_2d<f32>;
+@group(0) @binding(2) var baked_sampler: sampler;
+
+// Which of the frame's pipelines this is (`Kind::constants`): the target
+// read from its bake (-1), or drawn live, by kind (`look.x`): a planet (1),
+// the comet (2) or a cluster (3); and the kind's variant (`look.y`), -1 for
+// whichever the uniforms say (the bake). Each draws only its own.
+override KIND: i32 = -1;
+override VARIANT: i32 = -1;
+
+fn variant() -> f32 {
+    if (VARIANT >= 0) {
+        return f32(VARIANT);
+    }
+    return u.look.y;
+}
 
 const SKY: vec3<f32> = vec3<f32>(0.0016, 0.0019, 0.0030);
 // A star's seeing disc: about 1.6 pixels at best focus.
@@ -187,16 +212,16 @@ fn planet(p: vec2<f32>, edge: f32) -> vec3<f32> {
         let z = sqrt(1.0 - d2);
         let lat = q.y;
         var surface = u.colour_a.rgb;
-        if (u.look.y < 1.5) {
+        if (variant() < 1.5) {
             let swirl = noise(vec2<f32>(q.x * 4.0 + t * 0.004, lat * 18.0)) - 0.5;
             let bands = sin(lat * u.shape.w + swirl * 1.6 + 0.9 * sin(lat * u.shape.w * 0.37));
             surface = mix(u.colour_a.rgb, u.colour_b.rgb, 0.5 + 0.5 * bands);
             // Jupiter's Great Red Spot.
-            if (u.look.y < 0.5) {
+            if (variant() < 0.5) {
                 let spot = length((q - vec2<f32>(u.extra.w, -0.38)) * vec2<f32>(1.0, 1.9));
                 surface = mix(surface, vec3<f32>(0.62, 0.28, 0.16), (1.0 - smoothstep(0.08, 0.12, spot)) * 0.7);
             }
-        } else if (u.look.y < 2.5) {
+        } else if (variant() < 2.5) {
             let dark = smoothstep(0.45, 0.65, fbm(q * 2.6 + 3.0));
             surface = mix(u.colour_a.rgb, u.colour_b.rgb, dark);
             surface = mix(surface, vec3<f32>(0.95, 0.93, 0.9), smoothstep(0.82, 0.86, lat));
@@ -227,7 +252,7 @@ fn planet(p: vec2<f32>, edge: f32) -> vec3<f32> {
 // nebula's ring (2).
 fn diffuse(p: vec2<f32>) -> vec3<f32> {
     let q = rotate(p, u.shape.y) / u.shape.x;
-    if (u.look.y < 0.5) {
+    if (variant() < 0.5) {
         let warp = vec2<f32>(fbm(q * 1.7), fbm(q * 1.7 + 9.0));
         let gas = fbm(q * 2.4 + warp * 1.8);
         let core = exp(-dot(q, q) * 3.5);
@@ -238,7 +263,7 @@ fn diffuse(p: vec2<f32>) -> vec3<f32> {
         let heart = exp(-dot(p, p) / 0.012) * 0.35 * u.colour_a.rgb;
         return SKY + (colour * density * 1.6 + heart) * u.shape.w;
     }
-    if (u.look.y < 1.5) {
+    if (variant() < 1.5) {
         let e = vec2<f32>(q.x, q.y / u.shape.z);
         let r = length(e);
         let arms = 0.5 + 0.5 * cos(2.0 * (atan2(e.y, e.x) - log(max(r, 0.02)) * 2.6));
@@ -254,7 +279,7 @@ fn diffuse(p: vec2<f32>) -> vec3<f32> {
         light += u.colour_a.rgb * exp(-c / 0.03) * u.extra.z;
         return SKY + light * u.shape.w;
     }
-    if (u.look.y < 2.5) {
+    if (variant() < 2.5) {
         let e = vec2<f32>(q.x, q.y / u.shape.z);
         let r = length(e);
         let ring = exp(-pow((r - 0.62) / 0.2, 2.0)) * (0.8 + 0.4 * noise(e * 9.0));
@@ -262,17 +287,8 @@ fn diffuse(p: vec2<f32>) -> vec3<f32> {
         let colour = mix(u.colour_b.rgb, u.colour_a.rgb, smoothstep(0.4, 0.8, r));
         return SKY + colour * (ring + fill) * u.shape.w;
     }
-    if (u.look.y < 3.5) {
-        // A comet: its coma, a broad dust tail curving away and a straight,
-        // narrow ion tail, both streaming from the sun (toward -x).
-        let coma = exp(-length(q) / 0.035);
-        let back = max(-q.x, 0.0);
-        let behind = smoothstep(0.0, 0.08, back) * exp(-back * 1.1);
-        let dust_y = q.y - 0.18 * back * back;
-        let dust = exp(-abs(dust_y) / (0.02 + back * 0.16)) * behind;
-        let ion = exp(-abs(q.y + 0.01 * sin(back * 9.0 - u.frame.w * 0.3)) / (0.006 + back * 0.025)) * behind;
-        let rays = 0.75 + 0.25 * noise(vec2<f32>(back * 6.0 - u.frame.w * 0.05, q.y * 60.0));
-        return SKY + (u.colour_a.rgb * (coma * 1.4 + dust * 0.45) + u.colour_b.rgb * ion * 0.5 * rays) * u.shape.w;
+    if (variant() < 3.5) {
+        return comet(q);
     }
     // A supernova remnant: a cage of red filaments round a blue-white glow.
     let e = vec2<f32>(q.x, q.y / u.shape.z);
@@ -283,6 +299,20 @@ fn diffuse(p: vec2<f32>) -> vec3<f32> {
     return SKY + (u.colour_a.rgb * filaments * shell * 1.3 + u.colour_b.rgb * glow * 0.45) * u.shape.w;
 }
 
+// A comet (`diffuse` variant 3, drawn live: its tails stream): its coma, a
+// broad dust tail curving away and a straight, narrow ion tail, both
+// streaming from the sun (toward -x). `q` turned and scaled as `diffuse`'s.
+fn comet(q: vec2<f32>) -> vec3<f32> {
+    let coma = exp(-length(q) / 0.035);
+    let back = max(-q.x, 0.0);
+    let behind = smoothstep(0.0, 0.08, back) * exp(-back * 1.1);
+    let dust_y = q.y - 0.18 * back * back;
+    let dust = exp(-abs(dust_y) / (0.02 + back * 0.16)) * behind;
+    let ion = exp(-abs(q.y + 0.01 * sin(back * 9.0 - u.frame.w * 0.3)) / (0.006 + back * 0.025)) * behind;
+    let rays = 0.75 + 0.25 * noise(vec2<f32>(back * 6.0 - u.frame.w * 0.05, q.y * 60.0));
+    return SKY + (u.colour_a.rgb * (coma * 1.4 + dust * 0.45) + u.colour_b.rgb * ion * 0.5 * rays) * u.shape.w;
+}
+
 // A cluster's unresolved glow and its crowd of faint stars: an open cluster
 // in reflection nebulosity (variant 0), a globular (1), a double star (2),
 // whose stars are all in `stars`, or a pair of rich open clusters (3), centred
@@ -290,16 +320,16 @@ fn diffuse(p: vec2<f32>) -> vec3<f32> {
 fn cluster(p: vec2<f32>, size: f32) -> vec3<f32> {
     let q = p / u.shape.x;
     let r2 = dot(q, q);
-    if (u.look.y < 0.5) {
+    if (variant() < 0.5) {
         let wisps = fbm(rotate(q, 0.5) * vec2<f32>(1.5, 6.0) + 4.0);
         return SKY + u.colour_b.rgb * pow(wisps, 3.0) * exp(-r2 * 0.6) * u.shape.w;
     }
-    if (u.look.y < 1.5) {
+    if (variant() < 1.5) {
         let crowd = star_field(p, 150.0, u.look.w + 40.0, 0.95 * exp(-r2 / 0.09), size * 0.8);
         let glow = u.colour_a.rgb * exp(-r2 / 0.02) * u.shape.w;
         return SKY + glow + crowd * 0.8;
     }
-    if (u.look.y < 2.5) {
+    if (variant() < 2.5) {
         return SKY;
     }
     let a = p - u.extra.xy;
@@ -338,6 +368,29 @@ fn passer(p0: vec2<f32>, size: f32) -> vec3<f32> {
     return (vec3<f32>(1.0, 0.15, 0.1) * red + vec3<f32>(0.1, 1.0, 0.3) * green + vec3<f32>(1.0) * strobe * 2.0) * u.passer_look.y;
 }
 
+// The target at `p` (field units, on the target), by its kind.
+fn object(p: vec2<f32>, edge: f32, size: f32) -> vec3<f32> {
+    let kind = u.look.x;
+    if (kind < 0.5) {
+        return moon(p, edge);
+    } else if (kind < 1.5) {
+        return planet(p, edge);
+    } else if (kind < 2.5) {
+        return diffuse(p);
+    }
+    return cluster(p, size);
+}
+
+// The target, once a stop, over the square `u.bake` covers, sharp: what
+// stays put while the telescope holds on it (the Moon, gas and galaxies,
+// a cluster's nebulosity), which each frame then reads (`KIND` -1).
+@fragment
+fn fs_bake_target(in: Varying) -> @location(0) vec4<f32> {
+    let uv = in.position.xy / u.bake.w;
+    let p = u.bake.xy + vec2<f32>(uv.x - 0.5, 0.5 - uv.y) * 2.0 * u.bake.z;
+    return vec4<f32>(object(p, u.slew.w * 1.5, SEEING_DISC), 1.0);
+}
+
 @fragment
 fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     let pixel = u.slew.w;
@@ -359,12 +412,13 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
 
     var colour = SKY;
     let kind = u.look.x;
-    if (kind < 0.5) {
-        colour = moon(p, edge);
-    } else if (kind < 1.5) {
+    if (KIND < 0) {
+        let uv = (p - u.bake.xy) / (2.0 * u.bake.z);
+        colour = textureSampleLevel(baked, baked_sampler, vec2<f32>(uv.x + 0.5, 0.5 - uv.y), 0.0).rgb;
+    } else if (KIND == 1) {
         colour = planet(p, edge);
-    } else if (kind < 2.5) {
-        colour = diffuse(p);
+    } else if (KIND == 2) {
+        colour = comet(rotate(p, u.shape.y) / u.shape.x);
     } else {
         colour = cluster(p, size);
     }
@@ -373,14 +427,16 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
         // Two layers on grids of different pitch, so a rich field shows no grid.
         colour += star_field(p, 24.0, u.look.w, min(u.slew.z, 0.45), size);
         colour += star_field(p, 37.0, u.look.w + 61.0, 0.5 * u.slew.z, size);
-        for (var i = 0; i < 12; i += 1) {
+        let count = i32(u.count.x);
+        for (var i = 0; i < count; i += 1) {
             let s = u.stars[i];
-            if (s.z <= 0.0) {
+            let d = p - s.xy;
+            let reach = u.reach[i / 4][i % 4];
+            if (dot(d, d) > reach * reach) {
                 continue;
             }
             // Twinkling: a bright star's light comes and goes with the air.
             let twinkle = 1.0 + 0.18 * u.view.z * sin(t * (9.0 + f32(i)) + f32(i) * 2.1);
-            let d = p - s.xy;
             let disc = size * (1.0 + 0.6 * s.z);
             // A bright star also shows the first ring of its diffraction
             // pattern and a soft glow, scattered in the optics.

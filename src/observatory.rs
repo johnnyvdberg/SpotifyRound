@@ -11,7 +11,11 @@
 //! or back.
 //!
 //! The whole view is one small fragment shader (`shaders/lens/observatory.wgsl`)
-//! over one uniform block: no maps, no meshes. See [`crate::lens`].
+//! over one uniform block, no meshes. What stays put while the telescope holds
+//! on a target (the Moon, gas, galaxies) is drawn once a stop into a texture,
+//! in the dark middle of the slew, and each frame reads it under the stars;
+//! the planets, the comet and the clusters are cheap enough, or moving, and
+//! are drawn live, each kind by a pipeline of its own. See [`crate::lens`].
 
 use anyhow::Result;
 use slint::wgpu_30::wgpu;
@@ -54,7 +58,18 @@ pub(crate) struct Params {
     passer_look: [f32; 4],
     weather: [f32; 4],
     stars: [[f32; 4]; 12],
+    reach: [[f32; 4]; 3],
+    count: [f32; 4],
+    bake: [f32; 4],
 }
+
+/// A star's seeing disc at best focus, in field units, as `SEEING_DISC` in
+/// the shader.
+const SEEING_DISC: f32 = 0.0032;
+
+/// The side of the baked target, in texels: about one a pixel over the
+/// Moon's square ([`Kind::bake`]).
+const BAKE: u32 = 1152;
 
 /// How the shader draws a target (`look.x`), with its variant.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,6 +85,53 @@ enum Kind {
 }
 
 impl Kind {
+    /// Half the side of the square on the target that is baked once a stop
+    /// (`fs_bake_target`), in field units, if the kind is: the field and the
+    /// mount's wander for the Moon, whose craters want a texel a pixel;
+    /// more for soft gas, so a slew's travel stays on it.
+    fn bake(self) -> Option<f32> {
+        match self {
+            // Mars' markings are noise; nothing on it moves in a stop.
+            Kind::Moon | Kind::Planet(2) => Some(1.1),
+            Kind::Diffuse(3) => None,
+            Kind::Diffuse(_) | Kind::Cluster(0) => Some(1.6),
+            _ => None,
+        }
+    }
+
+    /// The pipeline a frame of this kind is drawn with, its index in
+    /// [`Kind::PIPELINES`]: its bake, or itself live.
+    fn variant(self) -> usize {
+        if self.bake().is_some() {
+            return 0;
+        }
+        Kind::PIPELINES
+            .iter()
+            .position(|&k| k == Some(self))
+            .expect("a pipeline for every kind drawn live")
+    }
+
+    /// The frame's pipelines: the baked target's, then each kind drawn
+    /// live, by itself.
+    const PIPELINES: [Option<Kind>; 9] = [
+        None,
+        Some(Kind::Planet(0)),
+        Some(Kind::Planet(1)),
+        Some(Kind::Planet(3)),
+        Some(Kind::Planet(4)),
+        Some(Kind::Diffuse(3)),
+        Some(Kind::Cluster(1)),
+        Some(Kind::Cluster(2)),
+        Some(Kind::Cluster(3)),
+    ];
+
+    /// The shader's override constants for a pipeline of `PIPELINES`
+    /// (`KIND` and `VARIANT`): -1 for the baked target.
+    fn constants(kind: Option<Kind>) -> [(&'static str, f64); 2] {
+        let [k, v] = kind.map_or([-1.0, -1.0], |k| k.code().map(f64::from));
+        [("KIND", k), ("VARIANT", v)]
+    }
+
     fn code(self) -> [f32; 2] {
         match self {
             Kind::Moon => [0.0, 0.0],
@@ -463,6 +525,10 @@ pub struct Observatory {
     settled: bool,
     /// The night this visit observes on.
     night: Night,
+    /// The stop shown, its kind, and the stop whose target is baked.
+    stop: (u64, i64),
+    kind: Kind,
+    baked: Option<(u64, i64)>,
 }
 
 /// What the sky is like on a visit's night.
@@ -547,6 +613,11 @@ impl Observatory {
             "Observatory",
             SHADER,
             std::mem::size_of::<Params>() as u64,
+            &Kind::PIPELINES
+                .map(Kind::constants)
+                .each_ref()
+                .map(|c| &c[..]),
+            Some(BAKE),
         );
         Ok(Self {
             lens,
@@ -559,7 +630,22 @@ impl Observatory {
             shown: 0,
             settled: false,
             night: Night::default(),
+            stop: (0, 0),
+            kind: Kind::Moon,
+            baked: None,
         })
+    }
+
+    /// Draw `params` into `frame`, baking the stop's target first if it is
+    /// baked and not yet for this stop. The bake falls in the slew's dark
+    /// middle, where a stop begins, so the frame it slows is a black one.
+    fn draw(&mut self, gpu: &Graphics, params: &Params, frame: usize) -> Result<()> {
+        if self.kind.bake().is_some() && self.baked != Some(self.stop) {
+            self.lens.bake(gpu, bytemuck::bytes_of(params));
+            self.baked = Some(self.stop);
+        }
+        self.lens
+            .render(gpu, bytemuck::bytes_of(params), frame, self.kind.variant())
     }
 
     /// The uniforms for `seconds` into the visit with `seed`.
@@ -601,6 +687,8 @@ impl Observatory {
         let target = &TARGETS[index];
         self.shown = index;
         self.settled = arrived >= 1.0;
+        self.stop = (seed, stop);
+        self.kind = target.kind;
 
         // Each stop of each visit is a little different: where on the Moon,
         // where Jupiter's moons are, which field stars, which way the slew.
@@ -704,6 +792,15 @@ impl Observatory {
             *slot = *star;
         }
 
+        // Past where each bright star's light falls under a 10 000th, its
+        // glow's tail; or its disc's, drawn out along the slew.
+        let size = SEEING_DISC + defocus;
+        let mut reach = [[0.0f32; 4]; 3];
+        for (i, s) in stars.iter().enumerate() {
+            let disc = size * (1.0 + 0.6 * s[2]);
+            let glow = SEEING_DISC * 9.0 * (s[2] * 1.2 * 600.0).max(1.0).ln();
+            reach[i / 4][i % 4] = glow.max(streak + disc * 6.0);
+        }
         let [kind, variant] = target.kind.code();
         Params {
             frame: [SIZE as f32 * 0.5, SIZE as f32 * 0.5, FIELD, t],
@@ -733,15 +830,21 @@ impl Observatory {
             passer_look,
             weather,
             stars,
+            reach,
+            count: [bright.len().min(12) as f32, 0.0, 0.0, 0.0],
+            bake: [
+                aim[0],
+                aim[1],
+                target.kind.bake().unwrap_or(1.0),
+                BAKE as f32,
+            ],
         }
     }
 
     #[cfg(test)]
     fn frame_at(&mut self, gpu: &Graphics, seconds: f64, seed: u64) -> Vec<u8> {
         let params = self.params(seconds, seed);
-        self.lens
-            .render(gpu, bytemuck::bytes_of(&params), 0)
-            .expect("a frame");
+        self.draw(gpu, &params, 0).expect("a frame");
         self.lens.read_back(gpu, 0)
     }
 
@@ -806,7 +909,7 @@ fn rotate_xy(v: [f32; 3], angle: f32) -> [f32; 3] {
 impl Visual for Observatory {
     fn render(&mut self, gpu: &Graphics, seconds: f64, seed: u64, frame: usize) -> Result<()> {
         let params = self.params(seconds, seed);
-        self.lens.render(gpu, bytemuck::bytes_of(&params), frame)
+        self.draw(gpu, &params, frame)
     }
 
     fn texture(&self, frame: usize) -> wgpu::Texture {

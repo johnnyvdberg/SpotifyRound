@@ -71,6 +71,47 @@ pub(crate) struct Params {
     glow: [f32; 4],
     slide: [f32; 4],
     cells: [[f32; 4]; 2 * CELLS],
+    /// For each of the panel's [`TILES`]² squares, row by row, which
+    /// organisms (a bit each) reach into it: a pixel looks at those alone.
+    tiles: [[u32; 4]; TILES * TILES / 4],
+}
+
+/// The panel is split into this many squares a side for [`Params::tiles`].
+const TILES: usize = 8;
+
+/// Which organisms reach into each of the panel's squares: as the shader's
+/// own test skips one (`fs_main`), past its farthest reach and its blurred
+/// halo's, so a square leaves out only what it would have skipped anyway.
+fn tiles(p: &Params) -> [[u32; 4]; TILES * TILES / 4] {
+    let mut masks = [[0u32; 4]; TILES * TILES / 4];
+    let [cx, cy, field, _] = p.frame;
+    let zoom = p.glow[3];
+    let px = p.stage[3] / zoom;
+    let side = 2.0 * cx / TILES as f32;
+    for i in 0..CELLS {
+        let [x, y, _, size] = p.cells[2 * i];
+        if size <= 0.0 {
+            continue;
+        }
+        let depth = p.cells[2 * i + 1][1];
+        let w = 1.2 * px + 0.016 * (depth - p.look[1]).abs() + p.stage[2];
+        let reach = (2.2 + 5.0 * w.max(0.0025) / size) * size * zoom * field + 2.0;
+        // Its middle in pixels.
+        let mx = cx + (x - p.stage[0]) * zoom * field;
+        let my = cy - (y - p.stage[1]) * zoom * field;
+        for ty in 0..TILES {
+            for tx in 0..TILES {
+                let (x0, y0) = (tx as f32 * side, ty as f32 * side);
+                let dx = (x0 - mx).max(mx - x0 - side).max(0.0);
+                let dy = (y0 - my).max(my - y0 - side).max(0.0);
+                if dx * dx + dy * dy <= reach * reach {
+                    let slot = ty * TILES + tx;
+                    masks[slot / 4][slot % 4] |= 1 << i;
+                }
+            }
+        }
+    }
+    masks
 }
 
 /// What lives on the slides, in the shader's `kind` order.
@@ -182,6 +223,33 @@ struct Slide {
     /// Bacteria (share of cells) and debris.
     bacteria: f32,
     debris: f32,
+}
+
+impl Slide {
+    /// The shader's override constants for this slide's pipeline: its
+    /// lighting, its tissue and the kinds that live on it (`MODE`, `TISSUE`
+    /// and `KINDS` in `microscope.wgsl`), so it holds only what it draws.
+    fn constants(&self) -> [(&'static str, f64); 3] {
+        let mode = match self.light {
+            Light::Bright(_) => 0.0,
+            Light::Dark(..) => 1.0,
+            Light::Phase(_) => 2.0,
+        };
+        let tissue = match self.tissue {
+            Tissue::None => 0.0,
+            Tissue::Onion => 1.0,
+            Tissue::Blood => 2.0,
+        };
+        let kinds = self
+            .life
+            .iter()
+            .fold(0u32, |mask, (kind, _)| mask | 1 << *kind as u8);
+        [
+            ("MODE", mode),
+            ("TISSUE", tissue),
+            ("KINDS", f64::from(kinds)),
+        ]
+    }
 }
 
 const POND: [f32; 3] = [0.95, 0.9, 0.78];
@@ -497,6 +565,12 @@ impl Microscope {
             "Microscope",
             SHADER,
             std::mem::size_of::<Params>() as u64,
+            &SLIDES
+                .each_ref()
+                .map(|s| s.constants())
+                .each_ref()
+                .map(|c| &c[..]),
+            None,
         );
         Ok(Self {
             lens,
@@ -639,7 +713,7 @@ impl Microscope {
             Tissue::Onion => 1.0,
             Tissue::Blood => 2.0,
         };
-        Params {
+        let mut params = Params {
             frame: [SIZE as f32 * 0.5, SIZE as f32 * 0.5, FIELD, t],
             look: [mode, focus, fade, debris],
             stage: [view[0], view[1], blur, 1.0 / FIELD],
@@ -647,7 +721,10 @@ impl Microscope {
             glow: [glow[0], glow[1], glow[2], zoom],
             slide: [tissue, slide.bacteria, slide.debris, 1.0],
             cells,
-        }
+            tiles: [[0; 4]; TILES * TILES / 4],
+        };
+        params.tiles = tiles(&params);
+        params
     }
 
     /// A frame of the slide named `name`, `held` seconds in, for the
@@ -696,7 +773,7 @@ impl Microscope {
     fn frame_at(&mut self, gpu: &Graphics, seconds: f64, seed: u64) -> Vec<u8> {
         let params = self.params(seconds, seed);
         self.lens
-            .render(gpu, bytemuck::bytes_of(&params), 0)
+            .render(gpu, bytemuck::bytes_of(&params), 0, self.shown)
             .expect("a frame");
         self.lens.read_back(gpu, 0)
     }
@@ -705,7 +782,9 @@ impl Microscope {
 impl Visual for Microscope {
     fn render(&mut self, gpu: &Graphics, seconds: f64, seed: u64, frame: usize) -> Result<()> {
         let params = self.params(seconds, seed);
-        self.lens.render(gpu, bytemuck::bytes_of(&params), frame)
+        // A pipeline a slide (`Slide::constants`).
+        self.lens
+            .render(gpu, bytemuck::bytes_of(&params), frame, self.shown)
     }
 
     fn texture(&self, frame: usize) -> wgpu::Texture {
