@@ -392,10 +392,18 @@ fn open_display<D: wgpu::wgt::WgpuHasDisplayHandle + Clone>(
         tracing::info!(
             adapter = %info.name,
             backend = ?info.backend,
+            driver = %info.driver_info,
             on_display,
             profiling = graphics.profiling(),
             "graphics"
         );
+        if v3dv_without_early_z(&info) {
+            tracing::warn!(
+                driver = %info.driver_info,
+                "this v3dv never turns on the Pi 5's early-Z, ~0.8 ms a frame; \
+                 Raspberry Pi OS has the fix in Mesa 26.2.8: sudo apt full-upgrade"
+            );
+        }
         let configuration = slint::wgpu_30::WGPUConfiguration::Manual {
             instance,
             adapter,
@@ -405,6 +413,30 @@ fn open_display<D: wgpu::wgt::WgpuHasDisplayHandle + Clone>(
         return Ok((graphics, configuration));
     }
     anyhow::bail!(last)
+}
+
+/// Whether `info` is Mesa's Vulkan driver for the Pi 5 in a release whose
+/// early-Z is never enabled on V3D 7.1 (`docs/perf/perf-bottlenecks.md`
+/// §3.1; fixed by Mesa commit 197b513e, in 26.2.7 and 26.3.0).
+fn v3dv_without_early_z(info: &wgpu::AdapterInfo) -> bool {
+    info.backend == wgpu::Backend::Vulkan
+        && info.name.contains("V3D 7")
+        && mesa_version(&info.driver_info).is_some_and(|v| v < (26, 2, 7))
+}
+
+/// The version in a Mesa driver string such as "Mesa 26.2.2-1~bpo13+0~rpt1".
+fn mesa_version(driver_info: &str) -> Option<(u32, u32, u32)> {
+    let rest = driver_info.split("Mesa ").nth(1)?;
+    let digits: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let mut parts = digits.split('.').map(|p| p.parse::<u32>().ok());
+    Some((
+        parts.next()??,
+        parts.next()??,
+        parts.next().flatten().unwrap_or(0),
+    ))
 }
 
 /// A device for headless rendering, without touching Slint's backend. Only the
@@ -717,6 +749,23 @@ pub(crate) fn read_texture(gpu: &Graphics, texture: &wgpu::Texture, size: u32) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mesa_versions_are_read_from_the_driver_string() {
+        assert_eq!(mesa_version("Mesa 26.2.2-1~bpo13+0~rpt1"), Some((26, 2, 2)));
+        assert_eq!(mesa_version("Mesa 26.3.0"), Some((26, 3, 0)));
+        assert_eq!(mesa_version("Mesa 27.0-devel (git-1234)"), Some((27, 0, 0)));
+        assert_eq!(mesa_version("NVIDIA 550.1"), None);
+        let pi = |driver: &str| wgpu::AdapterInfo {
+            name: "V3D 7.1.7.0".into(),
+            driver_info: driver.into(),
+            backend: wgpu::Backend::Vulkan,
+            ..wgpu::AdapterInfo::new(wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Vulkan)
+        };
+        assert!(v3dv_without_early_z(&pi("Mesa 26.2.2-1~bpo13+0~rpt1")));
+        assert!(!v3dv_without_early_z(&pi("Mesa 26.2.8")));
+        assert!(!v3dv_without_early_z(&pi("Mesa 26.3.0")));
+    }
 
     #[test]
     fn the_v3d_counter_parser_reads_the_render_engine() {

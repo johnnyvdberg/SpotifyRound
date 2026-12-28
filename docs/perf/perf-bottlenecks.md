@@ -681,6 +681,11 @@ driver unless the brief says otherwise.
 
 ### T2. Early-Z on V3D 7.1 in v3dv, shipped locally and upstream (Sonnet)
 
+**Resolved upstream (checked 2026-12-28).** Mesa fixed it in 197b513e ("v3dv: Fix early-ez on
+v71", the change below), backported to 26.2.6 and 26.3.0; Raspberry Pi OS trixie ships
+`26.2.8-1~bpo13+0~rpt1`. On the Pi, `sudo apt full-upgrade` is the whole fix. The app logs its
+driver at start (`graphics`, `driver=…`) and warns when it is a v3dv without the fix.
+
 - **Goal.** Turn on the Pi 5's early-Z for the dive's render pass. Measured with a throwaway
   driver plus T1: **median 9.46 → 8.59 ms, worst 12.61 → 11.80 ms, places over 11 ms 25 → 4**,
   render engine median 7.33 → 6.43 ms, previews byte-identical (§3.1).

@@ -27,8 +27,9 @@ RUN if [ -f /proxy-ca/ca.crt ]; then \
         cp /proxy-ca/ca.crt /usr/local/share/ca-certificates/proxy.crt && update-ca-certificates; \
     fi
 
-# Raspberry Pi OS trixie ships mesa 26.2.2-1~bpo13+0~rpt1 (checked 2026-10-28).
-ARG MESA_REF=mesa-26.2.2
+# Raspberry Pi OS trixie ships mesa 26.2.8-1~bpo13+0~rpt1 (checked 2026-12-28),
+# the first there with the V3D 7.1's early-Z on (Mesa b19decc7, in 26.2.6).
+ARG MESA_REF=mesa-26.2.8
 RUN git clone --depth 1 --branch ${MESA_REF} https://gitlab.freedesktop.org/mesa/mesa.git /mesa
 WORKDIR /mesa
 COPY patch-mesa.sh /patch-mesa.sh
