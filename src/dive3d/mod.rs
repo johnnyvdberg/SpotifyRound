@@ -5141,6 +5141,12 @@ mod tests {
             only
         };
         let tile = if chosen.len() < 13 { 400u32 } else { 200 };
+        // A few at a time are each shown four ways ([`world::STAGE_VIEW`]).
+        let views = if chosen.len() <= 3 { 4 } else { 1 };
+        let chosen: Vec<(usize, usize)> = chosen
+            .iter()
+            .flat_map(|&n| (0..views).map(move |v| (n, v)))
+            .collect();
         let all = chosen.len() as u32;
         let across = all.min(12);
         // The museum's exhibits are streamed in only as it nears: drawn on
@@ -5153,8 +5159,9 @@ mod tests {
         let rows = all.div_ceil(across);
         let mut sheet = image::RgbaImage::new(across * tile, rows * tile);
         let names: Vec<String> = mesh::Model::ALL.iter().map(|m| format!("{m:?}")).collect();
-        for (slot, &n) in chosen.iter().enumerate() {
+        for (slot, &(n, view)) in chosen.iter().enumerate() {
             world::STAGE.store(n, std::sync::atomic::Ordering::Relaxed);
+            world::STAGE_VIEW.store(view, std::sync::atomic::Ordering::Relaxed);
             let at = if mesh::Model::ALL[n].is_streamed() {
                 leg(museum as f64)
             } else {
@@ -5173,6 +5180,7 @@ mod tests {
             );
         }
         world::STAGE.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
+        world::STAGE_VIEW.store(0, std::sync::atomic::Ordering::Relaxed);
         sheet.save(&path).expect("the model sheet");
         let listed: Vec<String> = names
             .iter()

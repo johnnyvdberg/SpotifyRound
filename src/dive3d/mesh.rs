@@ -56,6 +56,13 @@ pub struct Vertex {
 /// The GPU's vertex record: f32 positions (geometry and the tunnel need
 /// them), snorm8 normals, unorm8 colour, f16 aux (it feeds animate(), so
 /// 1/255 steps would show on a fish's body). 24 B instead of 44.
+///
+/// A model's colour multiplies its instance's, and is often more than 1: a
+/// dark whale's pale callosities, a penguin's white front, a fish's bright
+/// belly. The colour's fourth byte carries that gain ([`GAIN`]), so the
+/// three keep their full 8 bits under it and a colour of 1 or less is
+/// stored exactly as it was (the byte 255, as before there was a gain);
+/// `vs_model` multiplies it back.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Packed {
@@ -64,6 +71,10 @@ pub struct Packed {
     pub colour: [u8; 4],
     pub aux: [u16; 2],
 }
+
+/// The brightest a model's colour can be, as a multiple of its instance's
+/// ([`Packed`]); `vs_model`'s `MODEL_GAIN` is the same.
+pub const GAIN: f32 = 8.0;
 
 impl From<&Vertex> for Packed {
     fn from(v: &Vertex) -> Self {
@@ -75,12 +86,22 @@ impl From<&Vertex> for Packed {
                 (v.normal[2].clamp(-1.0, 1.0) * 127.0).round() as i8,
                 0,
             ],
-            colour: [
-                (v.colour[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-                (v.colour[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-                (v.colour[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-                255,
-            ],
+            colour: {
+                // The gain's own steps, so the colour is divided by exactly
+                // what the shader multiplies it by.
+                let most = v.colour.iter().fold(1.0f32, |m, &c| m.max(c)).min(GAIN);
+                let step = ((most - 1.0) / (GAIN - 1.0) * 255.0).ceil();
+                let gain = 1.0 + step / 255.0 * (GAIN - 1.0);
+                let byte = |c: f32| ((c / gain).clamp(0.0, 1.0) * 255.0).round() as u8;
+                [
+                    byte(v.colour[0]),
+                    byte(v.colour[1]),
+                    byte(v.colour[2]),
+                    // 255 for no gain, as every vertex was before it, so
+                    // the baked models' bytes stand.
+                    255 - step as u8,
+                ]
+            },
             aux: [
                 half::f16::from_f32(v.aux[0]).to_bits(),
                 half::f16::from_f32(v.aux[1]).to_bits(),
@@ -1896,26 +1917,29 @@ fn whale() -> Mesh {
                 let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
                 t * t * (3.0 - 2.0 * t)
             };
-            // The back: thin at the tail stock, broad over the body, dipping
-            // behind the blowholes, then the narrow rostrum arching down.
-            let mut top = 0.018 + (0.105 - 0.018) * smooth(-0.47, -0.10, x);
+            // The back: deep but narrow at the tail stock, broad over the
+            // body, dipping behind the blowholes, then the narrow rostrum
+            // arching down.
+            let mut top = 0.034 + (0.105 - 0.034) * smooth(-0.47, -0.10, x);
             top += (0.080 - top) * smooth(0.10, 0.22, x);
             if x > 0.22 {
                 let a = (x - 0.22) / 0.30;
                 top = 0.080 * (1.0 - a * a).max(0.0).sqrt().max(0.12);
             }
             // The belly, and under the head the great bowed lower lip.
-            let mut bottom = 0.015 + (0.100 - 0.015) * smooth(-0.47, -0.10, x);
+            let mut bottom = 0.028 + (0.100 - 0.028) * smooth(-0.47, -0.10, x);
             let a = (x - 0.30) / 0.23;
             bottom = bottom.max(0.130 * (1.0 - a * a).max(0.0).sqrt());
             if x > 0.48 {
                 bottom = bottom.min(0.03);
             }
+            // The tail stock flattened side to side, as a whale's is.
+            let girth = 0.35 + 0.65 * smooth(-0.44, -0.15, x);
             (
                 0.0,
                 top.max(0.010),
                 bottom.max(0.010),
-                (top + bottom) * 0.48,
+                (top + bottom) * 0.48 * girth,
             )
         },
         |x, up| {
@@ -1929,13 +1953,30 @@ fn whale() -> Mesh {
             }
         },
     );
-    // Horizontal flukes, a broad paddle flipper on each side.
-    let flukes = extrude(
-        &[[-0.42, 0.0], [-0.56, 0.13], [-0.50, 0.0], [-0.56, -0.13]],
-        0.010,
-        [0.9; 3],
-    )
-    .laid_flat();
+    // Horizontal flukes, broad and swept back to pointed tips with a notch
+    // between them, each lobe its own plate; a broad paddle flipper on each
+    // side.
+    let lobe = |side: f32| {
+        let mut outline = vec![
+            [-0.43, 0.0],
+            [-0.50, side * 0.07],
+            [-0.60, side * 0.22],
+            [-0.565, side * 0.225],
+            [-0.53, side * 0.11],
+            [-0.535, side * 0.015],
+        ];
+        // Wound the same way round on both sides.
+        if side < 0.0 {
+            outline.reverse();
+        }
+        // The tips a little raised, so the flukes show some depth from
+        // the side rather than a line.
+        extrude(&outline, 0.012, [0.9; 3])
+            .laid_flat()
+            .map(|p| [p[0], p[1] + p[2].abs() * 0.15, p[2]], |n| n)
+    };
+    let flukes = lobe(1.0);
+    m.append(lobe(-1.0));
     let flipper = extrude(
         &[[0.20, 0.0], [0.08, 0.0], [0.04, -0.10], [0.12, -0.13]],
         0.012,
@@ -2039,38 +2080,67 @@ fn sponge() -> Mesh {
 }
 
 fn penguin() -> Mesh {
+    // A torpedo of a body tapering to a short tail, a neck, and a round
+    // head carried a little high, from tail (-x) to beak (+x).
+    let body = |x: f32| 0.12 * (1.0 - ((x + 0.04) / 0.38).powi(2)).max(0.0).sqrt();
+    let head = |x: f32| 0.075 * (1.0 - ((x - 0.31) / 0.11).powi(2)).max(0.0).sqrt();
     let mut m = loft(
         -0.42,
         0.42,
-        14,
+        18,
         10,
-        |x| {
-            let t = (x + 0.42) / 0.84;
-            let h = 0.12 * (t * PI).sin().powf(0.6) + 0.01;
-            (0.0, h, h, h * 0.95)
+        move |x| {
+            let (b, h) = (body(x), head(x));
+            let r = b.max(h).max(0.008);
+            // The head's share lifts the middle of the section.
+            let lift = if h > b {
+                0.02 * (h - b) / h.max(1e-3)
+            } else {
+                0.0
+            };
+            (lift, r, r * 0.95, r * 0.92)
         },
         |x, up| {
-            // Black back and head, white front, a touch of gold at the neck.
-            if up < -0.1 && x < 0.30 {
-                [6.0, 6.0, 5.8]
-            } else if x > 0.26 && x < 0.32 && up > -0.2 {
-                [5.0, 3.6, 1.0]
+            // A white front up to the throat, a black back and head, and
+            // the gold patches either side of the neck.
+            if x > 0.21 && x < 0.30 && up > -0.35 && up < 0.3 {
+                [5.5, 3.6, 0.9]
+            } else if up < 0.12 && x < 0.27 || up < -0.55 && x < 0.33 {
+                [7.8, 7.8, 7.5]
             } else {
                 [0.6, 0.6, 0.7]
             }
         },
     );
+    // A short dagger of a beak, its lower half orange.
     let beak = lathe(
-        &[(0.0, 0.0), (0.022, 0.0), (0.0, 0.12)],
+        &[(0.0, 0.0), (0.016, 0.0), (0.0, 0.075)],
         6,
         |_, _| 1.0,
-        |_, _| [1.5; 3],
+        |_, a| {
+            if a.sin() < 0.0 {
+                [6.0, 3.2, 1.0]
+            } else {
+                [1.5; 3]
+            }
+        },
         |_| [0.0; 2],
     )
-    .map(|p| [p[1] + 0.40, p[0] + 0.01, p[2]], |n| [n[1], n[0], n[2]]);
+    .map(
+        |p| [p[1] + 0.405, p[0] + 0.022 - p[1] * 0.12, p[2]],
+        |n| [n[1], n[0], n[2]],
+    );
     m.append(beak);
-    // No flippers: `world::polar` gives each penguin its own pair, beating
-    // (`anim::FLAP`), which the body's mesh cannot.
+    // The feet, trailed behind under the tail as it swims.
+    for side in [-1.0f32, 1.0] {
+        m.append(rod(
+            [-0.33, -0.035, side * 0.03],
+            [-0.43, -0.04, side * 0.04],
+            0.014,
+            0.009,
+            [2.4, 2.2, 2.2],
+        ));
+    }
     m.with_aux(|p| [p[0] * 2.0, 0.0])
 }
 
@@ -7277,6 +7347,42 @@ fn hole_wall() -> Mesh {
 
 #[cfg(test)]
 mod tests {
+
+    /// A model's colour comes back from its packed vertex as it was, to
+    /// within a step of its eight bits: a colour of 1 or less exactly as
+    /// before the gain, a marking brighter than its instance with its
+    /// brightness kept rather than cut to 1.
+    #[test]
+    fn colours_brighter_than_one_survive_packing() {
+        let unpack = |p: Packed| {
+            let gain = 1.0 + f32::from(255 - p.colour[3]) / 255.0 * (GAIN - 1.0);
+            p.colour.map(|c| f32::from(c) / 255.0 * gain)
+        };
+        for colour in [
+            [0.0, 0.0, 0.0],
+            [0.3, 0.5, 1.0],
+            [1.45, 1.45, 1.45],
+            [6.0, 3.2, 1.0],
+            [5.5, 5.4, 4.8],
+            [8.0, 8.0, 8.0],
+        ] {
+            let packed = Packed::from(&Vertex {
+                colour,
+                ..Vertex::default()
+            });
+            if colour.iter().all(|&c| c <= 1.0) {
+                assert_eq!(packed.colour[3], 255, "{colour:?} took a gain");
+            }
+            let back = unpack(packed);
+            let most = colour.iter().fold(1.0f32, |m, &c| m.max(c));
+            for k in 0..3 {
+                assert!(
+                    (back[k] - colour[k]).abs() <= most / 255.0 + 1e-4,
+                    "{colour:?} came back as {back:?}"
+                );
+            }
+        }
+    }
     use super::*;
 
     /// The lofted bodies' normals face out of them: the vertex shader lights

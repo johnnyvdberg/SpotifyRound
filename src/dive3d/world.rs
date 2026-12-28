@@ -117,6 +117,11 @@ pub static SKIPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 #[cfg(test)]
 pub static STAGE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
 
+/// Tests only: which way [`STAGE`]'s model is turned to the window: 0
+/// three-quarters on, 1 side on, 2 from ahead and above, 3 from behind.
+#[cfg(test)]
+pub static STAGE_VIEW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Tests only: [`STAGE`]'s model, turned three-quarters on and scaled to
 /// fill most of the window, a little way out from the glass.
 #[cfg(test)]
@@ -129,13 +134,25 @@ fn stage(w: &World, f: &mut Frame, index: usize) {
     let out = w.pose.basis[2];
     let p = [0, 1, 2].map(|i| w.pose.pos[i] + out[i] * 1.0);
     // Broadside, a little toward the window: most models are long in x.
-    let yaw = out[2].atan2(out[0]) + PI * 0.5 + 0.45;
-    let mut rows = place(p, yaw, -0.25, 0.0, [k; 3]);
+    let (turn, pitch) = match STAGE_VIEW.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => (0.0, 0.0),
+        2 => (-1.0, -0.6),
+        3 => (2.4, -0.3),
+        _ => (0.45, -0.25),
+    };
+    let yaw = out[2].atan2(out[0]) + PI * 0.5 + turn;
+    let mut rows = place(p, yaw, pitch, 0.0, [k; 3]);
     for row in &mut rows {
         row[3] -= row[0] * centre[0] + row[1] * centre[1] + row[2] * centre[2];
     }
     f.style(None);
-    f.put(model, rows, [0.78, 0.74, 0.68]);
+    // The dark animals carry their markings as multiples of their colour.
+    let colour = match model {
+        Model::Whale => [0.075, 0.080, 0.088],
+        Model::Penguin => [0.12, 0.12, 0.13],
+        _ => [0.78, 0.74, 0.68],
+    };
+    f.put(model, rows, colour);
 }
 
 /// Whether a benchmark asked to leave out `part` (one of `dive3d::part`).
@@ -15210,6 +15227,7 @@ mod tests {
         assert_eq!(value("BUBBLE_CLEAR"), BUBBLE_CLEAR);
         assert_eq!(value("BUBBLE_FADE"), BUBBLE_FADE);
         assert_eq!(value("PIXELS"), super::super::SIZE as f32);
+        assert_eq!(value("MODEL_GAIN"), mesh::GAIN);
     }
 
     /// The biome profiles are periodic over the heightmap's 64 units, so the

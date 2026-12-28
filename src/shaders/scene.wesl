@@ -803,10 +803,15 @@ fn fs_terrain(in: Ground) -> @location(0) vec4<f32> {
 // Models
 // ---------------------------------------------------------------------------
 
+// The most a model's colour multiplies its instance's (`mesh::GAIN`): the
+// colour's alpha carries how much of it a vertex takes, 1 for none
+// (`mesh::Packed`).
+const MODEL_GAIN: f32 = 8.0;
+
 struct Model {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
-    @location(2) colour: vec3<f32>,
+    @location(2) colour: vec4<f32>,
     @location(3) aux: vec2<f32>,
 };
 
@@ -1000,6 +1005,7 @@ fn swim(p_in: vec3<f32>, aux: vec2<f32>, anim: vec4<f32>, kind: u32, stretch: f3
 
 @vertex
 fn vs_model(v: Model, i: Instance) -> Lit {
+    let colour = v.colour.rgb * (1.0 + (1.0 - v.colour.a) * (MODEL_GAIN - 1.0));
     let kind = select(u32(i.anim.x + 0.5), u32(ANIM), ANIM >= 0);
     var p = v.pos;
     var rise = vec3<f32>(0.0);
@@ -1031,7 +1037,7 @@ fn vs_model(v: Model, i: Instance) -> Lit {
     out.position = project(world);
     out.world = world;
     out.normal = n;
-    out.albedo = i.colour.rgb * v.colour;
+    out.albedo = i.colour.rgb * colour;
     out.glow = i.colour.a;
     out.material = u32(i.extra.x + 0.5);
     out.local = v.pos;
@@ -1121,7 +1127,7 @@ fn vs_model(v: Model, i: Instance) -> Lit {
         if (dot(facing, g.camera.xyz - world) < 0.0) {
             facing = -facing;
         }
-        out.local_normal = v.colour + point_lights(world, facing) * out.albedo * 1.2;
+        out.local_normal = colour + point_lights(world, facing) * out.albedo * 1.2;
         // Where the rock still runs hot: broad patches whose cracks glow,
         // most of them low down, where the lava flowed last. A noise a
         // vertex, so no pixel pays for it.
