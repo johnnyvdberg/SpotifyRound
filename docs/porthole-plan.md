@@ -88,8 +88,13 @@ the pipeline variants and the bake.
    - The next sky is baked behind it.
    - The mist clears from the edges inward.
 7. **Pipelines.**
-   - One per condition family (clear day, dawn and dusk, night, rain and storm, fog,
-     specialised with overrides), with a sight mask like the microscope's `KINDS`.
+   - Many small pipelines rather than branches in one: one per condition and per what is
+     in view (the sun's disc, the moon, the stars, drops on the glass, the gale's
+     lightning or green water), specialised with overrides; only the combinations
+     the day brings are built (`Pipeline::all`). Sights add a mask like the
+     microscope's `KINDS`.
+   - The bake is split the same way: the cloud strip and the wave tile are separate
+     entry points, each drawn into its own rectangle, and the tile only once.
    - Each must be under 1,250 FS instructions with no spills, checked by
      `deploy/v3d-shaderdb/check.sh`.
    - Bake entry points must be named `fs_bake_*`, which the budget exempts.

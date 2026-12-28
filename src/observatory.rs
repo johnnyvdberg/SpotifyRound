@@ -617,7 +617,10 @@ impl Observatory {
                 .map(Kind::constants)
                 .each_ref()
                 .map(|c| &c[..]),
-            Some([BAKE, BAKE]),
+            Some(crate::lens::Baking {
+                size: [BAKE, BAKE],
+                parts: &[("fs_bake_target", [0, 0, BAKE, BAKE])],
+            }),
         );
         Ok(Self {
             lens,
@@ -641,7 +644,7 @@ impl Observatory {
     /// middle, where a stop begins, so the frame it slows is a black one.
     fn draw(&mut self, gpu: &Graphics, params: &Params, frame: usize) -> Result<()> {
         if self.kind.bake().is_some() && self.baked != Some(self.stop) {
-            self.lens.bake(gpu, bytemuck::bytes_of(params));
+            self.lens.bake(gpu, bytemuck::bytes_of(params), 0);
             self.baked = Some(self.stop);
         }
         self.lens

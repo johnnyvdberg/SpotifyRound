@@ -59,6 +59,7 @@ const STRIP_TOP: f32 = 0.72;
 pub(crate) struct Params {
     frame: [f32; 4],
     view: [f32; 4],
+    optics: [f32; 4],
     sun: [f32; 4],
     sun_light: [f32; 4],
     moon: [f32; 4],
@@ -492,7 +493,7 @@ const WEATHERS: [Weather; 8] = [
         haze: [1.0, 1.0, 1.0],
         waves: [1.4, 0.3, 34.0, 7.0],
         smooth: 500.0,
-        breaking: 1.3,
+        breaking: 0.76,
         rain: 0.0,
         slant: 0.0,
     },
@@ -516,7 +517,7 @@ const WEATHERS: [Weather; 8] = [
         haze: [0.85, 0.88, 0.92],
         waves: [2.0, 0.45, 30.0, 6.0],
         smooth: 300.0,
-        breaking: 1.48,
+        breaking: 0.7,
         rain: 1.0,
         slant: 0.25,
     },
@@ -538,9 +539,9 @@ const WEATHERS: [Weather; 8] = [
         pressure: 978.0,
         water: [0.012, 0.03, 0.028],
         haze: [0.8, 0.84, 0.86],
-        waves: [4.0, 0.6, 40.0, 7.0],
+        waves: [5.5, 0.8, 40.0, 7.0],
         smooth: 200.0,
-        breaking: 1.3,
+        breaking: 0.6,
         rain: 0.55,
         slant: 0.6,
     },
@@ -588,7 +589,7 @@ const WEATHERS: [Weather; 8] = [
         haze: [1.0, 1.0, 1.0],
         waves: [0.8, 0.15, 40.0, 6.0],
         smooth: 700.0,
-        breaking: 1.55,
+        breaking: 0.88,
         rain: 0.0,
         slant: 0.0,
     },
@@ -612,7 +613,7 @@ const WEATHERS: [Weather; 8] = [
         haze: [0.88, 0.95, 1.05],
         waves: [1.2, 0.25, 36.0, 6.0],
         smooth: 600.0,
-        breaking: 1.5,
+        breaking: 0.82,
         rain: 0.0,
         slant: 0.0,
     },
@@ -636,14 +637,133 @@ const WEATHERS: [Weather; 8] = [
         haze: [1.0, 1.0, 1.0],
         waves: [0.8, 0.12, 45.0, 6.0],
         smooth: 800.0,
-        breaking: 1.55,
+        breaking: 0.88,
         rain: 0.0,
         slant: 0.0,
     },
 ];
 
+/// A pipeline: the condition it draws, what of the sky is in view (the
+/// sun's disc, the moon, the stars), whether drops are on the glass and,
+/// for the gale, what is happening (lightning 1, green water 2), as the
+/// shader's override constants. Each has only what it shows, and only
+/// those that come up are made: the overcast conditions never show the
+/// sky's lights; by day the sun and the moon each may or may not be in
+/// view, by night the stars are out with the moon or without; only the
+/// squall and the gale wet the glass. Lightning and green water at once
+/// draw the green water alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pipeline {
+    condition: Condition,
+    sun: bool,
+    moon: bool,
+    stars: bool,
+    drops: bool,
+    events: u32,
+}
+
+impl Pipeline {
+    /// The pipelines that come up: for each condition, what of the sky is
+    /// in view at every moment of the stops it can hold (the sun's and the
+    /// moon's paths are the day's alone), with drops or without where it
+    /// rains, and the gale's events, which come once the glass is wet.
+    fn all() -> Vec<Pipeline> {
+        let mut out: Vec<Pipeline> = Vec::new();
+        let stops = (DAY / HOLD) as i64;
+        for w in &WEATHERS {
+            let condition = w.condition;
+            for stop in 0..stops {
+                let middle = ((stop as f64 + 0.5) * HOLD / DAY) as f32;
+                if w.when & part_of_day(middle) == 0 {
+                    continue;
+                }
+                for k in 0..=50 {
+                    let f = ((stop as f64 + k as f64 / 50.0) * HOLD / DAY) as f32;
+                    let (sun, moon, stars) = Self::sky(condition, f.rem_euclid(1.0));
+                    let mut add = |drops: bool, events: u32| {
+                        let p = Pipeline {
+                            condition,
+                            sun,
+                            moon,
+                            stars,
+                            drops,
+                            events,
+                        };
+                        if !out.contains(&p) {
+                            out.push(p);
+                        }
+                    };
+                    add(false, 0);
+                    if w.rain > 0.0 {
+                        add(true, 0);
+                    }
+                    if condition == Condition::Gale {
+                        add(true, 1);
+                        add(true, 2);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// What of the sky is in view at `f` through the day under `condition`
+    /// (a little past the glass, for the roll): the sun's disc, the moon,
+    /// the stars. The overcast conditions show none of them.
+    fn sky(condition: Condition, f: f32) -> (bool, bool, bool) {
+        if matches!(
+            condition,
+            Condition::Squall | Condition::Gale | Condition::Fog
+        ) {
+            return (false, false, false);
+        }
+        let in_view = |(bearing, elevation): (f32, f32)| {
+            (-0.03..0.85).contains(&elevation) && bearing.abs() < 0.75
+        };
+        let night = sun_at(f).1 < -0.04;
+        (!night && in_view(sun_at(f)), in_view(moon_at(f)), night)
+    }
+
+    /// The pipeline of `pipelines` to draw `wanted` with: itself, or the
+    /// one with least more than it.
+    fn choose(pipelines: &[Pipeline], wanted: Pipeline) -> usize {
+        let covers = |p: &Pipeline| {
+            p.condition == wanted.condition
+                && p.events == wanted.events
+                && p.sun >= wanted.sun
+                && p.moon >= wanted.moon
+                && p.stars >= wanted.stars
+                && p.drops >= wanted.drops
+        };
+        let extra = |p: &Pipeline| {
+            [p.sun, p.moon, p.stars, p.drops]
+                .iter()
+                .filter(|&&b| b)
+                .count()
+        };
+        pipelines
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| covers(p))
+            .min_by_key(|(_, p)| extra(p))
+            .map_or(0, |(i, _)| i)
+    }
+
+    fn constants(self) -> [(&'static str, f64); 6] {
+        let flag = |b: bool| if b { 1.0 } else { 0.0 };
+        [
+            ("CONDITION", self.condition.index() as f64),
+            ("SUN", flag(self.sun)),
+            ("MOON", flag(self.moon)),
+            ("STARS", flag(self.stars)),
+            ("DROPS", flag(self.drops)),
+            ("EVENTS", self.events as f64),
+        ]
+    }
+}
+
 impl Condition {
-    /// The pipeline it is drawn with, as `CONDITION` in the shader.
+    /// Its index in [`WEATHERS`], as `CONDITION` in the shader.
     fn index(self) -> usize {
         self as usize
     }
@@ -738,6 +858,11 @@ impl Light {
 /// The scene.
 pub struct Porthole {
     lens: Lens,
+    /// The pipelines `lens` was made with, and the one the frame is drawn
+    /// with.
+    pipelines: Vec<Pipeline>,
+    pipeline: usize,
+
     /// The visit's seed, and what to add to the app's clock for the
     /// voyage's (where its day starts, and the swipes' jumps).
     seed: Option<u64>,
@@ -758,10 +883,8 @@ pub struct Porthole {
 
 impl Porthole {
     pub fn new(gpu: &Graphics) -> Result<Self> {
-        let constants: Vec<[(&str, f64); 1]> = WEATHERS
-            .iter()
-            .map(|w| [("CONDITION", w.condition.index() as f64)])
-            .collect();
+        let pipelines = Pipeline::all();
+        let constants: Vec<[(&str, f64); 6]> = pipelines.iter().map(|p| p.constants()).collect();
         let variants: Vec<&[(&str, f64)]> = constants.iter().map(|c| &c[..]).collect();
         let lens = Lens::new(
             gpu,
@@ -769,10 +892,19 @@ impl Porthole {
             SHADER,
             std::mem::size_of::<Params>() as u64,
             &variants,
-            Some(BAKE),
+            Some(crate::lens::Baking {
+                size: BAKE,
+                parts: &[
+                    ("fs_bake_clouds", [0, 0, BAKE[0], 512]),
+                    ("fs_bake_waves", [0, 512, 256, 256]),
+                    ("fs_bake_moon", [256, 512, 128, 128]),
+                ],
+            }),
         );
         Ok(Self {
             lens,
+            pipeline: 0,
+            pipelines,
             seed: None,
             shift: 0.0,
             pending: 0,
@@ -857,19 +989,21 @@ impl Porthole {
             _ => {
                 params.bake[0] = -drift;
                 params.strip[0] = 0.0;
-                self.lens.bake(gpu, bytemuck::bytes_of(params));
+                if self.baked.is_none() {
+                    // The wave tile and the moon's face, which never change,
+                    // the first time.
+                    self.lens.bake(gpu, bytemuck::bytes_of(params), 1);
+                    self.lens.bake(gpu, bytemuck::bytes_of(params), 2);
+                }
+                self.lens.bake(gpu, bytemuck::bytes_of(params), 0);
                 self.baked = Some((seed, self.stop, drift));
                 drift
             }
         };
         params.bake[0] = -baked;
         params.strip[0] = drift - baked;
-        self.lens.render(
-            gpu,
-            bytemuck::bytes_of(params),
-            frame,
-            self.condition.index(),
-        )
+        self.lens
+            .render(gpu, bytemuck::bytes_of(params), frame, self.pipeline)
     }
 
     /// The uniforms for `seconds` into the visit with `seed`.
@@ -947,6 +1081,10 @@ impl Porthole {
         let water = mix3(water, scale3(light.horizon, 0.08), 0.3);
         let haze = 3.0 / weather.visibility * (1.0 + 2.0 * rain);
         self.glass.follow(clock, |at| Self::rain_at(seed, at));
+        // Out of the rain the glass is dry.
+        if weather.rain == 0.0 {
+            self.glass.drops.clear();
+        }
 
         // The waves: the swell's tile carried past by the ship's way and
         // running in towards it, the chop's at an angle across it.
@@ -978,6 +1116,22 @@ impl Porthole {
             self.glass.drops.retain(|d| d.at[1] > level + 0.04);
         }
         let drops = self.glass.uniforms();
+        // The pipeline: the condition's, with what of the sky is in view,
+        // drops if there are any, and what the gale is doing.
+        let (sun_shown, moon_shown, stars_shown) = Pipeline::sky(condition, f);
+        let wanted = Pipeline {
+            condition,
+            sun: sun_shown,
+            moon: moon_shown,
+            stars: stars_shown,
+            drops: weather.rain > 0.0 && !self.glass.drops.is_empty(),
+            events: if level > -1.2 {
+                2
+            } else {
+                u32::from(gale.bolt + gale.flash > 0.0)
+            },
+        };
+        self.pipeline = Pipeline::choose(&self.pipelines, wanted);
         // On the horizon: the island at landfall, with a ship hull down
         // off it, or icebergs in the high latitudes; drifting slowly by
         // as the ship sails on. The aurora on a high-latitude night.
@@ -1036,10 +1190,12 @@ impl Porthole {
         };
         let clear = 1.0 - overcast;
         let glint = scale3(glint, glint_light * clear * clear);
-        let foam = scale3(mix3(light.horizon, light.cloud_lit, 0.5), 0.9);
+        // Foam is whiter than the sky it lies under.
+        let foam = mix3(scale3(light.horizon, 1.7), light.cloud_lit, 0.3);
         Params {
             frame: [SIZE as f32 * 0.5, SIZE as f32 * 0.5, FIELD, 1.0 / FIELD],
-            view: [tilt, pitch, LENS, EYE],
+            view: [tilt.cos(), tilt.sin(), pitch.cos(), pitch.sin()],
+            optics: [LENS, EYE, 0.0, 0.0],
             sun: [sun[0], sun[1], sun[2], 0.0095],
             sun_light: [
                 light.sun[0] * (1.0 - overcast),
@@ -1047,7 +1203,8 @@ impl Porthole {
                 light.sun[2] * (1.0 - overcast),
                 1.6,
             ],
-            moon: [moon[0], moon[1], moon[2], 0.0085],
+            // Larger than life, as it looks low over the sea.
+            moon: [moon[0], moon[1], moon[2], 0.022],
             moon_light: [
                 light.moon[0] * (1.0 - overcast),
                 light.moon[1] * (1.0 - overcast),
@@ -1080,10 +1237,12 @@ impl Porthole {
             bake: [drift, cover, weather.cloud_scale, weather.cloud_kind],
             bake_seed: [cloud_seed[0], cloud_seed[1], 0.0, 0.0],
             // The tile's slopes are an eighth of its height's over its side,
-            // and it holds three crests: a wave's length is a third of it.
+            // and it holds about three crests: a wave's length is a third of
+            // it; its rounded trains are gentler than their heights, so
+            // half as steep again.
             waves: [
-                8.0 / 3.0 * swell / long,
-                8.0 / 3.0 * chop / short,
+                4.0 * swell / long,
+                4.0 * chop / short,
                 long * 3.0,
                 short * 3.0,
             ],
@@ -1093,7 +1252,12 @@ impl Porthole {
             rain: [rain, (clock % 1000.0) as f32, slant * 0.4, 0.0],
             drops,
             tiles: tiles(&drops[..self.glass.drops.len()]),
-            green: [gale.green.0, gale.green.1, (clock % 1000.0) as f32, 0.0],
+            green: [
+                gale.green.0,
+                gale.green.1,
+                (clock % 1000.0) as f32,
+                (gale.points.len() - 1) as f32,
+            ],
             flash: [gale.bolt, gale.flash, gale.span[0], gale.span[1]],
             bolt,
             beacon,
@@ -1231,6 +1395,24 @@ mod tests {
         for (i, w) in WEATHERS.iter().enumerate() {
             assert_eq!(w.condition.index(), i);
         }
+    }
+
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn every_pipeline_comes_up() {
+        let pipelines = Pipeline::all();
+        let mut seen = vec![false; pipelines.len()];
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let mut scene = Porthole::new(&gpu).expect("a porthole");
+        for seed in 0..3 {
+            let start = scene.seconds_for(0.0, seed);
+            for k in 0..(3.0 * DAY) as usize * 4 {
+                scene.params(start + k as f64 * 0.25, seed);
+                seen[scene.pipeline] = true;
+            }
+        }
+        let missing: Vec<_> = pipelines.iter().zip(&seen).filter(|(_, s)| !**s).collect();
+        assert!(missing.is_empty(), "never drawn: {missing:?}");
     }
 
     #[test]

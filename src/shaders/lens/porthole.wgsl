@@ -9,9 +9,11 @@
 struct Params {
     // Centre x, y and the glass's radius in pixels; one pixel in field units.
     frame: vec4<f32>,
-    // The horizon's tilt and the view's pitch (radians), the tangent of half
-    // the field of view, and the eye's height over the sea in metres.
+    // The cosine and sine of the horizon's tilt, and of the view's pitch.
     view: vec4<f32>,
+    // The tangent of half the field of view, and the eye's height over the
+    // sea in metres.
+    optics: vec4<f32>,
     // The sun's direction and its disc's angular radius; its disc's colour
     // and the strength of its glow in the sky.
     sun: vec4<f32>,
@@ -31,7 +33,7 @@ struct Params {
     cloud_shade: vec4<f32>,
     cloud_lit: vec4<f32>,
     light: vec4<f32>,
-    // The cloud strip (`fs_bake_target`): how far the clouds have drifted
+    // The cloud strip (`fs_bake_clouds`): how far the clouds have drifted
     // since it was baked (radians of azimuth), one over its span, and one
     // over the sine of the highest elevation it holds.
     strip: vec4<f32>,
@@ -60,7 +62,8 @@ struct Params {
     // bit each, two words) reach into it (`porthole::tiles`).
     tiles: array<vec4<u32>, 32>,
     // Green water over the glass: its line's height (field units), how
-    // long it has been over (seconds), seconds (wrapping); the lightning:
+    // long it has been over (seconds), seconds (wrapping), and the bolt's
+    // segments; the lightning:
     // the bolt's brightness, the flash's, and the bolt's bearing span.
     green: vec4<f32>,
     flash: vec4<f32>,
@@ -78,13 +81,24 @@ struct Params {
 };
 
 @group(0) @binding(0) var<uniform> u: Params;
-// The cloud strip, and below it the tiles (`fs_bake_target`).
+// The cloud strip (`fs_bake_clouds`), and below it the wave tile
+// (`fs_bake_waves`).
 @group(0) @binding(1) var baked: texture_2d<f32>;
 @group(0) @binding(2) var baked_sampler: sampler;
 
 // Which condition this pipeline draws (`Condition` in porthole.rs): each
 // keeps only what it shows.
 override CONDITION: i32 = 0;
+// What of the sky is in view (`porthole::Pipeline`): the sun's disc, the
+// moon, the stars (and on a high-latitude night the aurora); and whether
+// there are drops on the glass. A pipeline has only what it shows.
+override SUN: bool = false;
+override MOON: bool = false;
+override STARS: bool = false;
+override DROPS: bool = false;
+// For the gale, what is happening: lightning (1) and green water over the
+// glass (2), a bit each; otherwise left out.
+override EVENTS: u32 = 0u;
 
 // The strip's share of the baked texture's height, and the tiles' rows.
 const STRIP_ROWS: f32 = 512.0;
@@ -92,6 +106,9 @@ const BAKE_SIZE: vec2<f32> = vec2<f32>(1024.0, 768.0);
 // The wave tile's side in texels, its first row and column a copy of its
 // last's neighbours, so it repeats without a seam.
 const TILE: f32 = 256.0;
+// The moon's face, baked beside the wave tile: its corner and side in texels.
+const MOON_AT: vec2<f32> = vec2<f32>(256.0, 512.0);
+const MOON_SIDE: f32 = 128.0;
 
 fn rain_shown() -> bool {
     // The squall and the gale.
@@ -119,15 +136,14 @@ fn gale() -> bool {
 }
 
 fn stars_shown() -> bool {
-    // Calm dawn, the moonlit night, high latitude.
-    return CONDITION == 0 || CONDITION == 5 || CONDITION == 6;
+    return STARS;
 }
 
 // The view ray through field point `p`.
 fn ray(p: vec2<f32>) -> vec3<f32> {
-    let q = rotate(p, u.view.x) * u.view.z;
-    let c = cos(u.view.y);
-    let s = sin(u.view.y);
+    let q = vec2<f32>(u.view.x * p.x + u.view.y * p.y, u.view.x * p.y - u.view.y * p.x) * u.optics.x;
+    let c = u.view.z;
+    let s = u.view.w;
     let d = vec3<f32>(q.x, q.y * c + s, c - q.y * s);
     return normalize(d);
 }
@@ -136,7 +152,7 @@ fn ray(p: vec2<f32>) -> vec3<f32> {
 // outside, soft over a pixel.
 fn disc(d: vec3<f32>, centre: vec3<f32>, r: f32) -> f32 {
     let off = length(d - centre);
-    let pixel = u.frame.w * u.view.z;
+    let pixel = u.frame.w * u.optics.x;
     return 1.0 - smoothstep(r - pixel, r + pixel, off);
 }
 
@@ -156,20 +172,21 @@ fn gradient(d: vec3<f32>) -> vec3<f32> {
 }
 
 // The moon's disc, lit on its sunward side, faint by earthshine elsewhere.
-fn moon(d: vec3<f32>) -> vec3<f32> {
+fn moon(d: vec3<f32>) -> vec4<f32> {
     let m = u.moon.xyz;
     let r = u.moon.w;
     let inside = disc(d, m, r);
     if (inside <= 0.0) {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     let right = normalize(vec3<f32>(m.z, 0.0, -m.x));
     let up = cross(m, right);
     let o = vec2<f32>(dot(d - m, right), dot(d - m, up)) / r;
-    let n = right * o.x + up * o.y - m * sqrt(max(1.0 - dot(o, o), 0.0));
-    let lit = smoothstep(-0.05, 0.1, dot(n, u.sun.xyz));
-    let maria = 0.82 + 0.18 * noise(o * 3.0 + 7.0);
-    return u.moon_light.rgb * inside * (lit * maria + u.moon_light.w);
+    let z = sqrt(max(1.0 - dot(o, o), 0.0));
+    // Its face lit where it turns to the sun, darker towards the limb.
+    let lit = smoothstep(-0.05, 0.1, dot(right * o.x + up * o.y - m * z, u.sun.xyz));
+    let face = textureSampleLevel(baked, baked_sampler, (MOON_AT + (o * 0.5 + 0.5) * MOON_SIDE) / BAKE_SIZE, 0.0).r;
+    return vec4<f32>(u.moon_light.rgb * inside * (lit + u.moon_light.w) * face, inside);
 }
 
 // Stars, fixed to the sky, in cells over it.
@@ -200,10 +217,18 @@ fn clouds_at(d: vec3<f32>, az: f32) -> vec4<f32> {
 fn sky(d: vec3<f32>, lights: bool) -> vec3<f32> {
     var col = gradient(d);
     if (lights) {
-        col += u.sun_light.rgb * disc(d, u.sun.xyz, u.sun.w);
-        col += moon(d);
+        if (SUN) {
+            col += u.sun_light.rgb * disc(d, u.sun.xyz, u.sun.w);
+        }
+        // The moon hides the stars behind it, dark side and all.
+        var hidden = 0.0;
+        if (MOON) {
+            let face = moon(d);
+            col += face.rgb;
+            hidden = face.a;
+        }
         if (stars_shown()) {
-            col += vec3<f32>(0.9, 0.95, 1.0) * stars(d) * u.zenith.w;
+            col += vec3<f32>(0.9, 0.95, 1.0) * stars(d) * u.zenith.w * (1.0 - hidden);
         }
     }
     let az = atan2(d.x, d.z);
@@ -216,7 +241,7 @@ fn sky(d: vec3<f32>, lights: bool) -> vec3<f32> {
             }
         }
     }
-    if (high_latitude() && u.scene_look.y > 0.0 && d.y > 0.02) {
+    if (high_latitude() && STARS && u.scene_look.y > 0.0 && d.y > 0.02) {
         col += aurora(az, d.y);
     }
     let c = clouds_at(d, az);
@@ -234,7 +259,7 @@ fn sky(d: vec3<f32>, lights: bool) -> vec3<f32> {
         cloud = mix(u.horizon.rgb, cloud, smoothstep(0.0, 0.12, d.y));
         col = mix(col, cloud, c.x);
     }
-    if (gale() && u.flash.x + u.flash.y > 0.0) {
+    if (gale() && (EVENTS & 1u) != 0u) {
         col += lightning(az, d.y, c.x);
     }
     // The haze thickens towards the horizon, to fog over everything.
@@ -243,7 +268,7 @@ fn sky(d: vec3<f32>, lights: bool) -> vec3<f32> {
         // Fog drifting past in banks, thicker and thinner.
         haze *= 0.86 + 0.28 * noise(vec2<f32>(az * 5.0 - u.rain.y * 0.08, d.y * 14.0));
     }
-    col = mix(col, haze, exp(-d.y / (u.horizon.w * 400.0)));
+    col = mix(col, haze, exp(-d.y / (u.horizon.w * 250.0)));
     if (fog()) {
         col += beacon(az, d.y);
     }
@@ -253,7 +278,7 @@ fn sky(d: vec3<f32>, lights: bool) -> vec3<f32> {
 // What stands on the horizon at bearing `az`, if it reaches elevation `e`:
 // its colour, and how much of the pixel it covers.
 fn skyline(az: f32, e: f32) -> vec4<f32> {
-    let pixel = u.frame.w * u.view.z;
+    let pixel = u.frame.w * u.optics.x;
     var out = vec4<f32>(0.0);
     for (var i = 0; i < i32(u.scene_look.x); i++) {
         let s = u.scenery[i];
@@ -261,16 +286,16 @@ fn skyline(az: f32, e: f32) -> vec4<f32> {
         if (abs(x) >= 1.0) {
             continue;
         }
-        let rough = noise(vec2<f32>(az * 70.0, f32(i) * 3.1));
+        let rough = 0.5 + 0.25 * sin(az * 71.0 + f32(i) * 3.1) + 0.25 * sin(az * 113.0 - f32(i));
         var h: f32;
         var colour: vec3<f32>;
-        if (s.w < 0.5) {
+        if (landfall() && s.w < 0.5) {
             // An island: hills, the higher in the middle, wooded and dark
             // against the sky, hazed by the distance.
             let hills = 0.35 + 0.65 * noise(vec2<f32>(az * 11.0, 7.0)) * noise(vec2<f32>(az * 23.0, 3.0));
             h = s.z * pow(1.0 - x * x, 0.8) * hills * (0.9 + 0.1 * rough);
             colour = mix(u.cloud_shade.rgb * 0.3, u.horizon.rgb, 0.35);
-        } else if (s.w < 1.5) {
+        } else if (high_latitude()) {
             // An iceberg: flat-topped and steep-sided, white on the side
             // the light falls on, blue in its shade.
             // Some tabular, some peaked.
@@ -301,19 +326,21 @@ fn skyline(az: f32, e: f32) -> vec4<f32> {
 // lower edge, rayed and folding, green below and red above.
 fn aurora(az: f32, e: f32) -> vec3<f32> {
     let t = u.scene_look.w;
-    let fold = az * 1.7 + 0.25 * sin(az * 3.0 + t * 0.07) + 0.12 * sin(az * 7.0 - t * 0.11);
-    let base = 0.16 + 0.07 * sin(fold * 2.3 + t * 0.05) + 0.03 * noise(vec2<f32>(fold * 6.0, t * 0.1));
+    let fold = az * 1.7 + 0.3 * sin(az * 3.0 + t * 0.07);
+    let base = 0.16 + 0.07 * sin(fold * 2.3 + t * 0.05);
     let above = e - base;
     if (above < -0.02) {
         return vec3<f32>(0.0);
     }
-    let rays = noise(vec2<f32>(fold * 40.0, t * 0.3)) * 0.7 + 0.3;
+    // Its rays: two sines of unrelated lengths, drifting apart.
+    let rays = 0.65 + 0.2 * sin(fold * 41.0 + t * 0.3) + 0.15 * sin(fold * 97.0 - t * 0.23);
     let edge = smoothstep(-0.02, 0.01, above);
     let fade = exp(-max(above, 0.0) * 6.0);
     let curtain = 0.5 + 0.5 * sin(fold * 5.0 + t * 0.04);
     let green = vec3<f32>(0.15, 0.9, 0.45) * edge * fade;
-    let red = vec3<f32>(0.6, 0.15, 0.4) * edge * smoothstep(0.05, 0.25, above) * exp(-above * 3.0);
-    return (green + red * 0.5) * rays * curtain * u.scene_look.y * 0.12;
+    // Red above the green, where the green fades.
+    let red = vec3<f32>(0.6, 0.15, 0.4) * edge * fade * (1.0 - fade) * 2.0;
+    return (green + red) * rays * curtain * u.scene_look.y * 0.12;
 }
 
 // The lighthouse's beam in the fog: a shaft lit along it as it sweeps, its
@@ -341,7 +368,8 @@ fn lightning(az: f32, e: f32, cover: f32) -> vec3<f32> {
     if (az > u.flash.z - 0.03 && az < u.flash.w + 0.03) {
         var near = 1e3;
         let at = vec2<f32>(az, e);
-        for (var i = 0u; i < 15u; i++) {
+        // As many segments as the uniforms say, so the loop stays a loop.
+        for (var i = 0u; i < u32(u.green.w); i++) {
             let pair = u.bolt[i / 2u];
             let next = u.bolt[(i + 1u) / 2u];
             let a = select(pair.xy, pair.zw, (i & 1u) == 1u);
@@ -350,7 +378,7 @@ fn lightning(az: f32, e: f32, cover: f32) -> vec3<f32> {
             let h = clamp(dot(at - a, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
             near = min(near, length(at - a - ab * h));
         }
-        let pixel = u.frame.w * u.view.z;
+        let pixel = u.frame.w * u.optics.x;
         light += u.flash.x * (smoothstep(1.6 * pixel, 0.4 * pixel, near) * 4.0 + exp(-near / 0.006) * 0.5);
     }
     return vec3<f32>(0.75, 0.8, 1.0) * light;
@@ -362,12 +390,24 @@ fn wave_tile(at: vec2<f32>) -> vec4<f32> {
     return textureSampleLevel(baked, baked_sampler, uv, 0.0);
 }
 
-// The sea at `d` (looking down): the sky in its waves, glitter where they
-// catch the sun or the moon, whitecaps, the water under them, and the haze
-// between.
-fn sea(d: vec3<f32>) -> vec3<f32> {
+// The sea at a pixel, all but the sky it reflects: which way it reflects,
+// how much (Fresnel), the water under it, what lies over it (glitter, the
+// wake's glow), how much foam covers it and how much haze.
+struct Sea {
+    reflects: vec3<f32>,
+    fresnel: f32,
+    body: vec3<f32>,
+    over: vec3<f32>,
+    foam: f32,
+    haze: f32,
+};
+
+// The sea at `d` (looking down): its waves, glitter where they catch the
+// sun or the moon, whitecaps and the wash along the hull, the water under
+// them, and the haze between.
+fn sea(d: vec3<f32>) -> Sea {
     let down = -d.y;
-    let reach = u.view.w / max(down, 1e-4);
+    let reach = u.optics.y / max(down, 1e-4);
     let at = d.xz * reach;
     // Two layers of the tile, the swell and the chop across it; each fades
     // flat where a pixel's footprint on the sea (which grows with the
@@ -375,51 +415,57 @@ fn sea(d: vec3<f32>) -> vec3<f32> {
     // they would shimmer.
     let big = wave_tile(at / u.waves.z + u.wave_shift.xy);
     let small = wave_tile(rotate(at, 0.9) / u.waves.w + u.wave_shift.zw);
-    let footprint = reach * reach * u.view.z * u.frame.w / u.view.w;
+    let footprint = reach * reach * u.optics.x * u.frame.w / u.optics.y;
     let far_big = exp(-footprint * 30.0 / u.waves.z);
     let far_small = exp(-footprint * 30.0 / u.waves.w);
     let slope = big.xy * (u.waves.x * far_big) + rotate(small.xy, -0.9) * (u.waves.y * far_small);
     let n = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
-    var r = reflect(d, n);
-    r.y = abs(r.y);
+    var out: Sea;
+    out.reflects = reflect(d, n);
+    out.reflects.y = abs(out.reflects.y);
     let cos_v = clamp(dot(-d, n), 0.0, 1.0);
     let f = 1.0 - cos_v;
     let f2 = f * f;
-    let fresnel = 0.02 + 0.98 * f2 * f2 * f;
+    out.fresnel = 0.02 + 0.98 * f2 * f2 * f;
     // The water lighter on faces turned to the eye, and where the light
     // comes through a crest.
-    let body = u.water.rgb * (0.5 + 0.6 * cos_v + 0.9 * big.w * far_big);
-    var col = mix(body, sky(r, false), fresnel);
+    out.body = u.water.rgb * (0.5 + 0.6 * cos_v + 0.9 * big.w * far_big);
     // Glitter: the light's highlight, rougher further off, where the sea's
     // many small slopes blur it into a path.
     let h = normalize(u.light.xyz - d);
     let smooth_by = u.glint.w / (1.0 + reach * 0.01);
-    let spec = pow(max(dot(n, h), 0.0), smooth_by) * sqrt(smooth_by) * 0.08;
-    col += u.glint.rgb * spec;
+    out.over = u.glint.rgb * pow(max(dot(n, h), 0.0), smooth_by) * sqrt(smooth_by) * 0.08;
     // Whitecaps where the swell and the chop pile up past breaking.
     let crest = big.w * far_big + small.w * far_small * 0.6;
-    var foam = smoothstep(u.foam.w, u.foam.w + 0.2, crest) * (0.4 + 0.6 * small.z);
+    var foam = smoothstep(u.foam.w, u.foam.w + 0.12, crest) * (0.4 + 0.6 * small.z);
     if (gale()) {
         // Foam blown into long streaks down the wind, over the backs of
         // the waves.
         let streak = wave_tile(at * vec2<f32>(0.08, 0.6) / u.waves.w + u.wave_shift.zw * 0.3);
         foam = max(foam, smoothstep(0.62, 0.8, streak.w) * smoothstep(0.3, 0.7, big.w) * 0.7);
     }
-    col = mix(col, u.foam.rgb, foam * far_big);
+    out.foam = foam * far_big;
     // The wash along the hull: water churned white in streaks streaming
     // past, and on a moonlit night glowing where it is broken.
     let hull = smoothstep(16.0, 5.0, reach);
     if (hull > 0.0) {
         let churn = wave_tile(at * vec2<f32>(0.05, 0.4) + u.wave_shift.xy * vec2<f32>(6.0, 0.0));
         let wash = hull * smoothstep(0.5, 0.85, churn.z) * smoothstep(0.3, 0.7, churn.w);
-        col = mix(col, u.foam.rgb, wash * 0.55);
+        out.foam = 1.0 - (1.0 - out.foam) * (1.0 - 0.55 * wash);
         if (moonlit()) {
             let spark = step(0.86, hash21(floor(at * 6.0 + u.wave_shift.zw * 40.0)));
-            col += vec3<f32>(0.08, 0.5, 0.42) * (wash * 0.12 + hull * spark * small.z * 0.08);
+            out.over += vec3<f32>(0.08, 0.5, 0.42) * (wash * 0.12 + hull * spark * small.z * 0.08);
         }
     }
-    let haze = 1.0 - exp(-reach * u.horizon.w);
-    return mix(col, u.horizon.rgb, haze);
+    out.haze = 1.0 - exp(-reach * u.horizon.w);
+    return out;
+}
+
+// The sea finished over `reflected`, the sky it reflects.
+fn sea_over(s: Sea, reflected: vec3<f32>) -> vec3<f32> {
+    var col = mix(s.body, reflected, s.fresnel) + s.over;
+    col = mix(col, u.foam.rgb, s.foam);
+    return mix(col, u.horizon.rgb, s.haze);
 }
 
 // The window's edge: the view cut off softly at the glass, a thin bright
@@ -435,16 +481,42 @@ fn porthole_edge(inside: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
     return mix(OUTSIDE + vec3<f32>(lip), glass, shown);
 }
 
-// The cloud strip and the tiles, once a stop.
+// The wave tile, below the strip: once a visit.
 @fragment
-fn fs_bake_target(in: Varying) -> @location(0) vec4<f32> {
-    let px = in.position.xy;
-    if (px.y >= STRIP_ROWS) {
-        if (px.x >= TILE) {
-            return vec4<f32>(0.0);
+fn fs_bake_waves(in: Varying) -> @location(0) vec4<f32> {
+    return bake_waves((in.position.xy - vec2<f32>(0.0, STRIP_ROWS) - 1.0) / (TILE - 2.0));
+}
+
+// The moon's face, once: its brightness at a point of the disc, the maria
+// darker, a scatter of craters, darker towards the limb.
+@fragment
+fn fs_bake_moon(in: Varying) -> @location(0) vec4<f32> {
+    let o = (in.position.xy - MOON_AT) / MOON_SIDE * 2.0 - 1.0;
+    let z = sqrt(max(1.0 - dot(o, o), 0.0));
+    // The maria: large dark seas, mostly over the upper left as seen.
+    let seas = noise(o * 2.3 + 3.1) * 0.65 + noise(o * 5.0 + 1.7) * 0.35;
+    var face = 1.0 - 0.5 * smoothstep(0.45, 0.58, seas + 0.15 * (o.y - o.x));
+    // Craters, smaller and many in cells: a bright rim round a darker floor.
+    for (var k = 0; k < 2; k++) {
+        let scale = select(7.0, 15.0, k == 1);
+        let q = o * scale;
+        let cell = floor(q);
+        let h = hash22(cell + f32(k) * 17.0);
+        let at = cell + 0.25 + 0.5 * h;
+        let r = length(q - at) / (0.18 + 0.2 * h.y);
+        if (h.x > 0.55) {
+            face *= 1.0 - 0.18 * smoothstep(0.9, 0.5, r) + 0.15 * exp(-(r - 1.0) * (r - 1.0) * 30.0);
         }
-        return bake_waves((px - vec2<f32>(0.0, STRIP_ROWS) - 1.0) / (TILE - 2.0));
     }
+    // Fine grain.
+    face *= 0.96 + 0.04 * noise(o * 24.0);
+    return vec4<f32>(face * (0.75 + 0.25 * z), 0.0, 0.0, 1.0);
+}
+
+// The cloud strip, once a stop and when the clouds drift off it.
+@fragment
+fn fs_bake_clouds(in: Varying) -> @location(0) vec4<f32> {
+    let px = in.position.xy;
     let az = u.bake.x + (px.x / BAKE_SIZE.x - 0.5) / u.strip.y;
     let e = max(1.0 - px.y / STRIP_ROWS, 0.0) / u.strip.z;
     let step = 1.0 / (BAKE_SIZE.x * u.strip.y);
@@ -478,15 +550,25 @@ fn tile_noise(q: vec2<f32>, n: f32) -> f32 {
     return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
 }
 
-// The waves' height at `q` on the tile, 0..1: long crests across it, sharp
-// on top, broken by noise.
+// One train of waves at phase `theta`: rounded crests and broad troughs,
+// the slope smooth over the crest.
+fn train(theta: f32) -> f32 {
+    return exp(1.8 * (sin(theta) - 1.0));
+}
+
+// The waves' height at `q` on the tile, about 0..1: four trains running
+// different ways, each rising and falling in groups across the tile, their
+// crests bent, broken by noise. Every wave vector is whole so the tile
+// repeats.
 fn wave_height(q: vec2<f32>) -> f32 {
-    let warp = vec2<f32>(tile_noise(q, 4.0), tile_noise(q + 0.37, 4.0)) * 0.18;
-    let p = q + warp;
-    let swell = 1.0 - abs(sin(3.14159265 * (3.0 * p.x + 1.0 * p.y)));
-    let cross = 1.0 - abs(sin(3.14159265 * (2.0 * p.x - 4.0 * p.y)));
-    var h = 0.4 * swell * swell + 0.2 * cross * cross;
-    h += 0.22 * tile_noise(q, 8.0) + 0.12 * tile_noise(q, 16.0) + 0.06 * tile_noise(q, 32.0);
+    let warp = vec2<f32>(tile_noise(q, 3.0), tile_noise(q + 0.37, 3.0)) - 0.5;
+    let p = q + warp * 0.32;
+    let tau = 6.2831853;
+    var h = 0.36 * train(tau * dot(p, vec2<f32>(3.0, 1.0))) * (0.35 + 0.9 * tile_noise(q + 0.11, 2.0));
+    h += 0.26 * train(tau * dot(p, vec2<f32>(2.0, -3.0)) + 1.7) * (0.35 + 0.9 * tile_noise(q + 0.53, 2.0));
+    h += 0.16 * train(tau * dot(p, vec2<f32>(5.0, 2.0)) + 4.1) * (0.3 + 0.9 * tile_noise(q + 0.71, 3.0));
+    h += 0.1 * train(tau * dot(p, vec2<f32>(-1.0, 6.0)) + 2.3) * (0.3 + 0.9 * tile_noise(q + 0.29, 3.0));
+    h += 0.2 * tile_noise(q, 8.0) + 0.1 * tile_noise(q, 16.0) + 0.05 * tile_noise(q, 32.0);
     return h;
 }
 
@@ -578,7 +660,7 @@ fn green_water(col: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
     let light = u.foam.rgb;
     // Lighter just under the surface, falling off into the deep.
     let shallow = exp(-max(depth, 0.0) * 2.2);
-    let ripple = noise(vec2<f32>(p.x * 6.0 + t * 0.7, depth * 4.0 - t * 1.3));
+    let ripple = 0.5 + 0.25 * sin(p.x * 9.0 + depth * 5.0 + t * 1.3) + 0.25 * sin(p.x * 4.0 - depth * 7.0 - t * 0.9);
     let sea = vec3<f32>(0.06, 0.2, 0.15) * light.g * 1.6 * (0.25 + 0.75 * shallow) * (0.8 + 0.4 * ripple);
     var below = mix(col * 0.3, sea, 0.8);
     // Bubbles: a few cells of a coarse grid hold one, rising and swaying.
@@ -590,7 +672,7 @@ fn green_water(col: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
     let ring = smoothstep(size, size * 0.6, length(q)) - 0.6 * smoothstep(size * 0.7, size * 0.3, length(q));
     below += light * 0.35 * step(0.55, h.x) * ring * shallow;
     // The froth along the line.
-    let froth = exp(-depth * depth / 0.0009) * (0.6 + 0.4 * noise(p * 40.0 + t));
+    let froth = exp(-depth * depth / 0.0009) * (0.7 + 0.15 * sin(p.x * 23.0 + t * 4.0) + 0.15 * sin(p.x * 41.0 - t * 3.0));
     below = mix(below, light, clamp(froth, 0.0, 1.0));
     return mix(col, below, smoothstep(-0.06, -0.01, depth));
 }
@@ -614,26 +696,32 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     // The bevel bends the view a little outwards at the edge.
     var bent = p * (1.0 + 0.05 * smoothstep(0.88, 1.0, sqrt(r2)));
     var drop = Drop(vec2<f32>(0.0), 1.0, 0.0);
-    if (rain_shown()) {
+    if (DROPS) {
         drop = drop_at(p, in.position.xy);
         bent += drop.bend;
     }
     let d = ray(bent);
-    var col: vec3<f32>;
-    if (d.y >= 0.0) {
-        col = sky(d, true);
-    } else {
-        col = sea(d);
+    // The sky once a pixel: straight out, or as the sea reflects it.
+    let on_sea = d.y < 0.0;
+    var water: Sea;
+    var look = d;
+    if (on_sea) {
+        water = sea(d);
+        look = water.reflects;
+    }
+    var col = sky(look, !on_sea);
+    if (on_sea) {
+        col = sea_over(water, col);
     }
     if (rain_shown()) {
         // The streaks, and the wet glass dulling what is behind it.
         col += u.cloud_lit.rgb * 0.08 * rain_streaks(p);
         col = mix(col, u.horizon.rgb, 0.12 * u.rain.x);
     }
-    if (gale() && u.green.x > -1.2) {
+    if (gale() && (EVENTS & 2u) != 0u) {
         col = green_water(col, p);
     }
-    if (rain_shown()) {
+    if (DROPS) {
         col = col * drop.shade + u.cloud_lit.rgb * 0.6 * drop.shine;
     }
     return encode(porthole_edge(col, p));

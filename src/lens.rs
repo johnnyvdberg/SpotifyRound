@@ -40,10 +40,19 @@ fn outside() -> wgpu::Color {
     }
 }
 
-/// A texture a scene bakes into (`fs_bake_target`) and its frames sample.
+/// What a scene bakes: a texture of `size`, and its parts, each drawn by
+/// its own entry point (named `fs_bake_*`) into its own rectangle (x, y,
+/// width, height in texels), when the scene asks ([`Lens::bake`]).
+pub struct Baking<'a> {
+    pub size: [u32; 2],
+    pub parts: &'a [(&'a str, [u32; 4])],
+}
+
+/// A texture a scene bakes into and its frames sample.
 struct Bake {
     view: wgpu::TextureView,
-    pipeline: wgpu::RenderPipeline,
+    /// Each part's pipeline and rectangle.
+    parts: Vec<(wgpu::RenderPipeline, [u32; 4])>,
     /// Binds a stand-in for the texture, which cannot be read while it is
     /// drawn into.
     group: wgpu::BindGroup,
@@ -69,8 +78,8 @@ impl Lens {
     /// Compile `shader` (with `fs_main` as its fragment entry point) and make
     /// a uniform buffer of `uniform_size` bytes for it at binding 0: one
     /// pipeline for each of `variants`, its override constants. With `bake`,
-    /// a texture of that width and height the shader's `fs_bake_target` draws into
-    /// ([`Lens::bake`]) and `fs_main` reads at bindings 1 and 2; without,
+    /// a texture its parts' entry points draw into ([`Lens::bake`]) and
+    /// `fs_main` reads at bindings 1 and 2; without,
     /// they are bound to a texel that is never read.
     pub fn new(
         gpu: &Graphics,
@@ -78,7 +87,7 @@ impl Lens {
         shader: &str,
         uniform_size: u64,
         variants: &[&[(&str, f64)]],
-        bake: Option<[u32; 2]>,
+        bake: Option<Baking>,
     ) -> Self {
         let device = &gpu.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -230,21 +239,27 @@ impl Lens {
                 ],
             })
         };
-        let bake = bake.map(|size| {
+        let bake = bake.map(|baking| {
             let view = texture(
                 label,
-                size,
+                baking.size,
                 BAKE_FORMAT,
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             );
+            let parts = baking
+                .parts
+                .iter()
+                .map(|&(entry, rect)| {
+                    let name = if baking.parts.len() > 1 {
+                        format!("{label} bake {entry}")
+                    } else {
+                        format!("{label} bake")
+                    };
+                    (pipeline(&name, "vs_full", entry, BAKE_FORMAT, &[]), rect)
+                })
+                .collect();
             Bake {
-                pipeline: pipeline(
-                    &format!("{label} bake"),
-                    "vs_full",
-                    "fs_bake_target",
-                    BAKE_FORMAT,
-                    &[],
-                ),
+                parts,
                 group: group(&stand_in),
                 view,
             }
@@ -283,12 +298,14 @@ impl Lens {
         }
     }
 
-    /// Write `uniforms` and draw `fs_bake_target` with them into the bake texture,
-    /// all of it, without waiting for the GPU. Frames drawn after it read it.
-    pub fn bake(&self, gpu: &Graphics, uniforms: &[u8]) {
+    /// Write `uniforms` and draw the bake's part `part` with them into its
+    /// rectangle of the bake texture, keeping the rest, without waiting for
+    /// the GPU. Frames drawn after it read it.
+    pub fn bake(&self, gpu: &Graphics, uniforms: &[u8], part: usize) {
         let Some(bake) = &self.bake else {
             return;
         };
+        let (pipeline, [x, y, width, height]) = &bake.parts[part];
         gpu.queue.write_buffer(&self.uniforms, 0, uniforms);
         let mut encoder = gpu
             .device
@@ -303,7 +320,7 @@ impl Lens {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -312,7 +329,8 @@ impl Lens {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&bake.pipeline);
+            pass.set_scissor_rect(*x, *y, *width, *height);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bake.group, &[]);
             pass.draw(0..3, 0..1);
         }
