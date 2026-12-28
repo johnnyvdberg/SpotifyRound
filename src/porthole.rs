@@ -1345,8 +1345,10 @@ impl Porthole {
             clock,
             lamps: if sun_shown { 0.0 } else { 1.0 - light.day },
             sun,
+            scenery: &scenery,
         };
-        let shapes = self.sights(seed, stop, into, f, &scenery, &eye, &look);
+        let (shapes, surge) = self.sights(seed, stop, into, f, &eye, &look);
+        let aurora = aurora * (1.0 + 1.5 * surge);
         Params {
             frame: [SIZE as f32 * 0.5, SIZE as f32 * 0.5, FIELD, 1.0 / FIELD],
             view,
@@ -1354,7 +1356,7 @@ impl Porthole {
             // upwards.
             optics: [LENS, EYE, 1.0 / (haze * 250.0), 0.0],
             // Larger than life, as the moon is.
-            sun: [sun[0], sun[1], sun[2], 0.02],
+            sun: [sun[0], sun[1], sun[2], sights::SUN_RADIUS],
             sun_light: [
                 light.sun[0] * (1.0 - overcast),
                 light.sun[1] * (1.0 - overcast),
@@ -1433,20 +1435,19 @@ impl Porthole {
         }
     }
 
-    /// The shapes of the stop's sights and of the `scenery` on its horizon,
-    /// `into` the stop at `f` through the day, as `eye` sees them; and the
-    /// log of the sights as they are first seen.
-    #[allow(clippy::too_many_arguments)]
+    /// The shapes of the stop's sights and of the scenery on its horizon,
+    /// `into` the stop at `f` through the day, as `eye` sees them, and how
+    /// much the aurora surges; and the log of the sights as they are first
+    /// seen.
     fn sights(
         &mut self,
         seed: u64,
         stop: i64,
         into: f32,
         f: f32,
-        scenery: &[[f32; 4]],
         eye: &Eye,
         look: &Look,
-    ) -> [Shape; sights::SHAPES] {
+    ) -> ([Shape; sights::SHAPES], f32) {
         if self.planned_for != Some((seed, stop)) {
             self.planned_for = Some((seed, stop));
             self.planned = match self.forced {
@@ -1459,17 +1460,22 @@ impl Porthole {
                 None => sights::plan(seed, stop, self.condition, part_of_day(f)),
             };
         }
-        let mut shapes: Vec<(Kind, Shape)> = scenery
+        let mut shapes: Vec<(Kind, Shape)> = look
+            .scenery
             .iter()
             .enumerate()
             .filter_map(|(i, &thing)| sights::landmark(thing, i, eye).map(|s| (Kind::Scenery, s)))
             .collect();
+        let mut surge = 0.0;
         for (i, planned) in self.planned.iter().enumerate() {
             let age = into - planned.start;
             let before = shapes.len();
             planned.shapes(age, eye, look, &mut shapes);
+            let surging = planned.surge(age);
+            surge += surging;
             // Into the log when first seen.
-            if shapes.len() > before && !self.logged.contains(&(stop, i)) {
+            let seen = shapes.len() > before || surging > 0.3;
+            if seen && !self.logged.contains(&(stop, i)) {
                 self.logged.push((stop, i));
                 if self.logged.len() > 16 {
                     self.logged.remove(0);
@@ -1482,7 +1488,7 @@ impl Porthole {
         }
         let (shapes, drawn) = sights::sorted(shapes);
         self.drawn = drawn;
-        shapes
+        (shapes, surge)
     }
 
     /// The mist's colour under `light`: the glass lit from outside, the
@@ -1759,9 +1765,12 @@ mod tests {
             let shown = stops.take(8).find_map(|stop| {
                 scene.planned_for = None;
                 let start = scene.seconds_for(stop as f64 * HOLD + preview.from, seed);
-                (0..600).map(|i| start + i as f64 * 0.1).find(|&seconds| {
+                let Some(kind) = preview.kind else {
+                    return Some(start);
+                };
+                (0..900).map(|i| start + i as f64 * 0.1).find(|&seconds| {
                     scene.params(seconds, seed);
-                    scene.drawn.iter().any(|(k, _)| *k == preview.kind as usize)
+                    scene.drawn.iter().any(|(k, _)| *k == kind as usize)
                 })
             });
             let shown = shown.map(|seconds| seconds + preview.after);

@@ -212,7 +212,7 @@ fn fs_sight_splash(in: SightVarying) -> @location(0) vec4<f32> {
         let across = x / width;
         let column = exp(-across * across) * smoothstep(rise, rise - size * 0.2, y) * step(0.0, y);
         let puff = wave_tile(vec2<f32>(q.x * 0.3, q.y * 0.3 - age * 0.4) + s.c.y).w;
-        let mist = mix(u.horizon.rgb, u.cloud_lit.rgb, 0.7);
+        let mist = mix(u.horizon.rgb, u.cloud_lit.rgb * 1.15, 0.8);
         return paint(mist, clamp(column * (0.7 + puff) * exp(-age * 0.3), 0.0, 0.9) * s.b.z, s.a.w);
     }
     // Spray: drops thrown up and falling, over a white churn.
@@ -419,7 +419,8 @@ fn fs_sight_back(in: SightVarying) -> @location(0) vec4<f32> {
     let arc = height * (1.0 - pow(q.x / (chord * 0.5), 2.0)) - s.c.w * length_;
     var dist = 1e3;
     if (along > 0.0 && along < 1.0) {
-        let thick = length_ * 0.085 * sqrt(sin(3.14159 * (along * 0.94 + 0.03)));
+        // Stouter the higher it leaps, so a breaching whale shows its bulk.
+        let thick = length_ * (0.075 + 0.06 * s.b.z) * sqrt(sin(3.14159 * (along * 0.94 + 0.03)));
         dist = abs(q.y - arc) - thick;
     }
     // The fin on its back, swept aft.
@@ -510,4 +511,66 @@ fn fs_sight_halo(in: SightVarying) -> @location(0) vec4<f32> {
     let dog = exp(-height * height) * (exp(-max(out, 0.0) / 0.04) * smoothstep(-0.012, 0.0, out)) * 0.6;
     let low = smoothstep(-0.01, 0.03, d.y);
     return vec4<f32>(hue * (ring + dog) * u.cloud_lit.rgb * s.a.w * low, 0.0);
+}
+
+// A waterspout from the cloud base to the sea (`b`: its height in metres,
+// how far it has come down, 0 to 1, seconds, a seed): a twisting grey
+// funnel, widening into the cloud, spray thrown up where it touches.
+@fragment
+fn fs_sight_spout(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let q = local(in, s.a);
+    let w = u.frame.w / s.a.z;
+    let h = s.b.x;
+    let y = q.y / h;
+    let x = q.x - h * (0.05 * sin(y * 2.5 + s.b.z * 0.15 + s.b.w) * y * (1.0 - y) * 4.0 + 0.08 * y * y);
+    let width = h * (0.02 + 0.12 * y * y * y);
+    let swirl = wave_tile(vec2<f32>(x / width * 0.2, y * 3.0 - s.b.z * 0.3) + s.b.w).w;
+    let lowered = smoothstep(1.0 - s.b.y - 0.05, 1.0 - s.b.y, y) * step(y, 1.0);
+    let funnel = cover(abs(x) - width, w) * lowered * (0.65 + 0.3 * swirl);
+    let touch = smoothstep(0.9, 1.0, s.b.y);
+    let foot = length(vec2<f32>(q.x / (h * 0.07), q.y / (h * 0.035)));
+    let churn = wave_tile(q / h * 4.0 + vec2<f32>(s.b.z * 0.1, s.b.w)).w;
+    let spray = smoothstep(1.0, 0.3, foot) * touch * (0.3 + 0.5 * churn) * step(0.0, q.y);
+    let colour = mix(u.cloud_shade.rgb * 0.8, mix(u.horizon.rgb, u.cloud_lit.rgb, 0.5), spray / max(funnel + spray, 1e-3));
+    return paint(colour, max(funnel, spray), s.a.w);
+}
+
+// The green flash (`a`: the sun; `b`: how strong, the sun's radius): the
+// last sliver of the setting sun, or the first of the rising, turned
+// green for a second.
+@fragment
+fn fs_sight_flash(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let d = ray(field_position(in.position.xy, u.frame));
+    let angle = acos(clamp(dot(d, s.a.xyz), -1.0, 1.0));
+    let r = s.b.y;
+    let above = smoothstep(-0.0005, 0.0015, d.y);
+    let disc = smoothstep(r * 1.2, r * 0.9, angle) * above * s.b.x;
+    let glow = exp(-angle / (r * 2.5)) * 0.6 * above * s.b.x;
+    return vec4<f32>(vec3<f32>(0.3, 1.0, 0.4) * (disc + glow), disc);
+}
+
+// A bottle afloat, its neck corked (`b`: its tilt, how high it bobs in
+// metres, a seed): dark green glass, mostly under, a glint along it.
+@fragment
+fn fs_sight_bottle(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let q = local(in, s.a);
+    let w = u.frame.w / s.a.z;
+    let c = cos(s.b.x);
+    let sn = sin(s.b.x);
+    let y = q.y - s.b.y;
+    let r = vec2<f32>(c * q.x + sn * y, c * y - sn * q.x);
+    let body = length(max(abs(r - vec2<f32>(-0.05, 0.0)) - vec2<f32>(0.13, 0.0), vec2<f32>(0.0))) - 0.045;
+    let neck = length(max(abs(r - vec2<f32>(0.15, 0.0)) - vec2<f32>(0.05, 0.0), vec2<f32>(0.0))) - 0.016;
+    let cork = length(max(abs(r - vec2<f32>(0.215, 0.0)) - vec2<f32>(0.015, 0.0), vec2<f32>(0.0))) - 0.018;
+    let glass = cover(min(body, neck), w);
+    let plug = cover(cork, w);
+    let ripple = 0.008 * sin(q.x * 40.0 + s.b.w);
+    let afloat = mix(0.25, 1.0, smoothstep(-w, w, q.y - ripple));
+    let glint = smoothstep(0.02, 0.04, r.y) * smoothstep(0.05, 0.035, r.y) * 0.8;
+    let green = vec3<f32>(0.08, 0.3, 0.16) * u.cloud_lit.rgb + u.cloud_lit.rgb * glint;
+    let colour = mix(green, vec3<f32>(0.45, 0.3, 0.15) * u.cloud_lit.rgb, plug);
+    return paint(colour, max(glass * 0.85, plug) * afloat, s.a.w);
 }

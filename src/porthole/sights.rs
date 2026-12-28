@@ -30,7 +30,9 @@ pub struct Shape {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Halo,
+    Flash,
     Scenery,
+    Spout,
     Ship,
     Floe,
     Bolt,
@@ -38,13 +40,16 @@ pub enum Kind {
     Splash,
     Fish,
     Bird,
+    Bottle,
     Streak,
 }
 
 /// Each kind's fragment entry point, in [`Kind`]'s order.
-pub const KINDS: [&str; 10] = [
+pub const KINDS: [&str; 13] = [
     "fs_sight_halo",
+    "fs_sight_flash",
     "fs_sight_scenery",
+    "fs_sight_spout",
     "fs_sight_ship",
     "fs_sight_floe",
     "fs_sight_bolt",
@@ -52,6 +57,7 @@ pub const KINDS: [&str; 10] = [
     "fs_sight_splash",
     "fs_sight_fish",
     "fs_sight_bird",
+    "fs_sight_bottle",
     "fs_sight_streak",
 ];
 
@@ -150,6 +156,12 @@ pub enum Sight {
     Gannets,
     SunDogs,
     Floe,
+    Breach,
+    Waterspout,
+    GreenFlash,
+    AuroraSurge,
+    Calving,
+    Bottle,
 }
 
 /// What a sight needs and how often it comes.
@@ -159,12 +171,22 @@ struct About {
     conditions: u8,
     /// The parts of the day it comes in.
     when: u8,
-    /// How often, against the others.
+    /// How often, against the others; for one all the stop, the chance of
+    /// it in a stop that suits it.
     weight: f32,
-    /// How long it lasts, seconds.
-    length: (f32, f32),
+    /// How long it lasts.
+    length: Lasts,
     /// Whether it fills the view, so no other big one may be on at once.
     big: bool,
+}
+
+/// How long a sight lasts: between two lengths in seconds, or all the
+/// stop (for one that waits on something else, the sun to set, a fish to
+/// dart through the wake).
+#[derive(Clone, Copy)]
+enum Lasts {
+    Between(f32, f32),
+    Stop,
 }
 
 const fn bits(conditions: &[Condition]) -> u8 {
@@ -188,7 +210,15 @@ const CLEAR: u8 = bits(&[
 
 const SUN_LOW: u8 = DAWN | MORNING | super::AFTERNOON | DUSK;
 
-const ABOUT: [About; 11] = [
+const ABOUT: [About; 18] = [
+    About {
+        sight: Sight::GlowingWake,
+        conditions: bits(&[Condition::MoonlitNight]),
+        when: NIGHT,
+        weight: 1.0,
+        length: Lasts::Stop,
+        big: false,
+    },
     About {
         sight: Sight::Gulls,
         conditions: bits(&[
@@ -199,7 +229,7 @@ const ABOUT: [About; 11] = [
         ]),
         when: DAYLIGHT,
         weight: 3.0,
-        length: (40.0, 70.0),
+        length: Lasts::Between(40.0, 70.0),
         big: false,
     },
     About {
@@ -207,7 +237,7 @@ const ABOUT: [About; 11] = [
         conditions: bits(&[Condition::TradeWinds]),
         when: DAYLIGHT,
         weight: 3.0,
-        length: (14.0, 22.0),
+        length: Lasts::Between(14.0, 22.0),
         big: false,
     },
     About {
@@ -223,7 +253,7 @@ const ABOUT: [About; 11] = [
         ]),
         when: DAYLIGHT | NIGHT,
         weight: 2.0,
-        length: (80.0, 90.0),
+        length: Lasts::Between(80.0, 90.0),
         big: true,
     },
     About {
@@ -235,7 +265,7 @@ const ABOUT: [About; 11] = [
         ]),
         when: NIGHT,
         weight: 1.5,
-        length: (25.0, 40.0),
+        length: Lasts::Between(25.0, 40.0),
         big: false,
     },
     About {
@@ -243,7 +273,7 @@ const ABOUT: [About; 11] = [
         conditions: CLEAR,
         when: NIGHT,
         weight: 3.0,
-        length: (30.0, 50.0),
+        length: Lasts::Between(30.0, 50.0),
         big: false,
     },
     // The uncommon.
@@ -256,7 +286,7 @@ const ABOUT: [About; 11] = [
         ]),
         when: DAYLIGHT,
         weight: 1.2,
-        length: (20.0, 32.0),
+        length: Lasts::Between(20.0, 32.0),
         big: false,
     },
     About {
@@ -269,7 +299,7 @@ const ABOUT: [About; 11] = [
         ]),
         when: DAYLIGHT,
         weight: 0.9,
-        length: (45.0, 65.0),
+        length: Lasts::Between(45.0, 65.0),
         big: true,
     },
     About {
@@ -277,7 +307,7 @@ const ABOUT: [About; 11] = [
         conditions: bits(&[Condition::Gale, Condition::Squall, Condition::HighLatitude]),
         when: DAYLIGHT,
         weight: 1.2,
-        length: (30.0, 45.0),
+        length: Lasts::Between(30.0, 45.0),
         big: false,
     },
     About {
@@ -290,7 +320,7 @@ const ABOUT: [About; 11] = [
         ]),
         when: DAYLIGHT,
         weight: 1.0,
-        length: (25.0, 40.0),
+        length: Lasts::Between(25.0, 40.0),
         big: false,
     },
     About {
@@ -298,7 +328,7 @@ const ABOUT: [About; 11] = [
         conditions: bits(&[Condition::Squall, Condition::HighLatitude]),
         when: SUN_LOW,
         weight: 1.2,
-        length: (50.0, 80.0),
+        length: Lasts::Between(50.0, 80.0),
         big: false,
     },
     About {
@@ -306,8 +336,71 @@ const ABOUT: [About; 11] = [
         conditions: bits(&[Condition::HighLatitude]),
         when: DAYLIGHT,
         weight: 1.5,
-        length: (40.0, 60.0),
+        length: Lasts::Between(40.0, 60.0),
         big: true,
+    },
+    // The rare.
+    About {
+        sight: Sight::Breach,
+        conditions: bits(&[
+            Condition::CalmDawn,
+            Condition::TradeWinds,
+            Condition::HighLatitude,
+            Condition::Landfall,
+        ]),
+        when: DAYLIGHT,
+        weight: 0.3,
+        length: Lasts::Between(20.0, 30.0),
+        big: true,
+    },
+    About {
+        sight: Sight::Waterspout,
+        conditions: bits(&[Condition::Squall]),
+        when: DAYLIGHT,
+        weight: 0.4,
+        length: Lasts::Between(50.0, 70.0),
+        big: true,
+    },
+    About {
+        sight: Sight::GreenFlash,
+        conditions: bits(&[
+            Condition::CalmDawn,
+            Condition::TradeWinds,
+            Condition::HighLatitude,
+            Condition::Landfall,
+        ]),
+        when: DAWN | DUSK,
+        weight: 0.3,
+        length: Lasts::Stop,
+        big: false,
+    },
+    About {
+        sight: Sight::AuroraSurge,
+        conditions: bits(&[Condition::HighLatitude]),
+        when: NIGHT,
+        weight: 0.5,
+        length: Lasts::Between(50.0, 70.0),
+        big: false,
+    },
+    About {
+        sight: Sight::Calving,
+        conditions: bits(&[Condition::HighLatitude]),
+        when: DAYLIGHT,
+        weight: 0.4,
+        length: Lasts::Between(15.0, 20.0),
+        big: false,
+    },
+    About {
+        sight: Sight::Bottle,
+        conditions: bits(&[
+            Condition::CalmDawn,
+            Condition::TradeWinds,
+            Condition::Landfall,
+        ]),
+        when: DAYLIGHT,
+        weight: 0.15,
+        length: Lasts::Between(25.0, 35.0),
+        big: false,
     },
 ];
 
@@ -327,27 +420,29 @@ pub struct Planned {
 /// on a moonlit night the glowing wake, all the stop.
 pub fn plan(seed: u64, stop: i64, condition: Condition, part: u8) -> Vec<Planned> {
     let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f));
+    let suits = |a: &&About| a.conditions & (1 << condition as u8) != 0 && a.when & part != 0;
     let mut out = Vec::new();
-    if condition == Condition::MoonlitNight {
-        out.push(Planned {
-            sight: Sight::GlowingWake,
-            start: 0.0,
-            length: HOLD as f32,
-            seed: dice.next().to_bits() as u64,
-        });
+    // Those that wait all the stop on something, each by its chance.
+    for about in ABOUT.iter().filter(suits) {
+        if matches!(about.length, Lasts::Stop) && dice.next() < about.weight {
+            out.push(Planned {
+                sight: about.sight,
+                start: 0.0,
+                length: HOLD as f32,
+                seed: dice.next().to_bits() as u64 ^ stop as u64,
+            });
+        }
     }
     let mut suited: Vec<&About> = ABOUT
         .iter()
-        .filter(|a| a.conditions & (1 << condition as u8) != 0 && a.when & part != 0)
+        .filter(suits)
+        .filter(|a| matches!(a.length, Lasts::Between(..)))
         .collect();
-    let wanted = 2 + (dice.next() * 3.0) as usize;
-    let open = MIST_OUT + 1.0;
+    let mut wanted = 2 + (dice.next() * 3.0) as usize;
     let close = HOLD as f32 - MIST_IN - 1.0;
-    let mut at = open + dice.range(0.0, 45.0);
+    let mut at = MIST_OUT + 1.0 + dice.range(0.0, 45.0);
     let mut big_until = 0.0f32;
-    while out.len() < wanted + usize::from(condition == Condition::MoonlitNight)
-        && !suited.is_empty()
-    {
+    while wanted > 0 && !suited.is_empty() {
         // Weighted, without taking one twice.
         let total: f32 = suited.iter().map(|a| a.weight).sum();
         let mut pick = dice.next() * total;
@@ -360,14 +455,12 @@ pub fn plan(seed: u64, stop: i64, condition: Condition, part: u8) -> Vec<Planned
             pick -= a.weight;
         }
         let about = suited.remove(chosen);
-        let mut start = at;
-        if about.big {
-            start = start.max(big_until);
-        }
-        let length = dice
-            .range(about.length.0, about.length.1)
-            .min(close - start);
-        if length < about.length.0 * 0.5 {
+        let Lasts::Between(shortest, longest) = about.length else {
+            continue;
+        };
+        let start = if about.big { at.max(big_until) } else { at };
+        let length = dice.range(shortest, longest).min(close - start);
+        if length < shortest * 0.5 {
             continue;
         }
         if about.big {
@@ -379,17 +472,20 @@ pub fn plan(seed: u64, stop: i64, condition: Condition, part: u8) -> Vec<Planned
             length,
             seed: dice.next().to_bits() as u64 ^ stop as u64,
         });
+        wanted -= 1;
         at += dice.range(8.0, 30.0);
     }
     out
 }
 
 /// What a frame's sights need besides the eye: seconds on the voyage's
-/// clock, how much ships' lamps show, and where the sun is.
-pub struct Look {
+/// clock, how much ships' lamps show, where the sun is, and what stands on
+/// the horizon (as [`landmark`] takes it).
+pub struct Look<'a> {
     pub clock: f64,
     pub lamps: f32,
     pub sun: [f32; 3],
+    pub scenery: &'a [[f32; 4]],
 }
 
 impl Planned {
@@ -415,7 +511,23 @@ impl Planned {
             Sight::Gannets => gannets(age, t, self.length, &mut dice, eye, out),
             Sight::SunDogs => sun_dogs(shown, look.sun, out),
             Sight::Floe => floe(age, self.length, &mut dice, eye, out),
+            Sight::Breach => breach(age, &mut dice, eye, out),
+            Sight::Waterspout => waterspout(age, self.length, t, &mut dice, eye, out),
+            Sight::GreenFlash => green_flash(look.sun, eye, out),
+            Sight::AuroraSurge => {}
+            Sight::Calving => calving(age, &mut dice, look.scenery, eye, out),
+            Sight::Bottle => bottle(age, self.length, t, &mut dice, eye, out),
         }
+    }
+
+    /// How much more than usual the aurora shows, `age` seconds after
+    /// this sight started: brightening over a minute and dying away.
+    pub fn surge(&self, age: f32) -> f32 {
+        if self.sight != Sight::AuroraSurge || !(0.0..self.length).contains(&age) {
+            return 0.0;
+        }
+        let rise = (std::f32::consts::PI * age / self.length).sin();
+        rise * rise * (0.85 + 0.15 * (age * 0.7).sin())
     }
 
     /// The log's words for it, in the ship's time `time`.
@@ -447,6 +559,12 @@ impl Planned {
                 "Penguins on a floe"
             }
             .into(),
+            Sight::Breach => "A whale breaching".into(),
+            Sight::Waterspout => "A waterspout under the squall".into(),
+            Sight::GreenFlash => "The green flash".into(),
+            Sight::AuroraSurge => "The aurora flaring".into(),
+            Sight::Calving => "An iceberg calving".into(),
+            Sight::Bottle => "A bottle drifting past".into(),
         }
     }
 }
@@ -752,6 +870,19 @@ fn splash(
     eye: &Eye,
     out: &mut Vec<(Kind, Shape)>,
 ) {
+    splash_hazed(at, since, [size, strength, mode], eye.haze(at[1]), eye, out);
+}
+
+/// A splash as [`splash`] makes it, of `[size, strength, mode]`, under
+/// `haze`.
+fn splash_hazed(
+    at: [f32; 2],
+    since: f32,
+    [size, strength, mode]: [f32; 3],
+    haze: f32,
+    eye: &Eye,
+    out: &mut Vec<(Kind, Shape)>,
+) {
     let Some((level, k)) = eye.see([at[0], -EYE, at[1]]) else {
         return;
     };
@@ -765,7 +896,7 @@ fn splash(
     if let Some(shape) = eye.shape(
         level,
         [half[0] * k, half[1] * k + eye.pixel],
-        [level[0], level[1], k, eye.haze(at[1])],
+        [level[0], level[1], k, haze],
         [since, size, strength, mode],
         [flat, at[0], 0.0, 0.0],
     ) {
@@ -1009,6 +1140,155 @@ fn floe(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, 
     }
 }
 
+/// A whale hurling itself clear, turning in the air and crashing back on
+/// its side, twice.
+fn breach(age: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
+    let way = if dice.next() < 0.5 { 1.0 } else { -1.0 };
+    let z = dice.range(90.0, 180.0);
+    let x = dice.range(-0.5, 0.5) * reach(z);
+    let size = dice.range(11.0, 14.0);
+    let flight = 3.2;
+    for at in [3.0, 3.0 + dice.range(8.0, 12.0)] {
+        let since = age - at;
+        if (0.0..flight).contains(&since) {
+            back(
+                [x, z],
+                size,
+                since / flight,
+                0.6,
+                0.0,
+                way,
+                0.8,
+                0.02,
+                0.0,
+                eye,
+                out,
+            );
+        }
+        // Water streaming off as it comes out; its head goes back in about
+        // two thirds through.
+        if (0.0..2.5).contains(&since) {
+            splash([x - way * size * 0.8, z], since, 6.0, 0.8, 1.0, eye, out);
+        }
+        let crash = since - flight * 0.6;
+        if (0.0..5.0).contains(&crash) {
+            splash([x + way * size * 0.8, z], crash, 9.0, 1.0, 1.0, eye, out);
+        }
+    }
+}
+
+/// A waterspout lowering from the squall's cloud base a few kilometres
+/// off, touching down, drifting, and lifting away again.
+fn waterspout(
+    age: f32,
+    length: f32,
+    t: f32,
+    dice: &mut Dice,
+    eye: &Eye,
+    out: &mut Vec<(Kind, Shape)>,
+) {
+    let z = dice.range(800.0, 1500.0);
+    let x = dice.range(-0.5, 0.5) * reach(z) + age * dice.range(-4.0, 4.0);
+    let height = dice.range(400.0, 600.0);
+    let seed = dice.range(0.0, 100.0);
+    let lowered = smooth(2.0, 18.0, age).min(smooth(length - 2.0, length - 14.0, age));
+    let (Some((foot, k)), Some((middle, _))) =
+        (eye.see([x, -EYE, z]), eye.see([x, height * 0.5, z]))
+    else {
+        return;
+    };
+    if let Some(shape) = eye.shape(
+        middle,
+        [height * 0.25 * k, height * 0.55 * k],
+        [foot[0], foot[1], k, eye.haze(z) * 0.5],
+        [height, lowered, t % 1000.0, seed],
+        [0.0; 4],
+    ) {
+        out.push((Kind::Spout, shape));
+    }
+}
+
+/// The sun's radius as drawn (`sun.w` in the shader).
+pub const SUN_RADIUS: f32 = 0.02;
+
+/// The green flash, for the second the sun's last (or first) sliver
+/// shows over the sea.
+fn green_flash(sun: [f32; 3], eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
+    let top = sun[1].asin() + SUN_RADIUS;
+    let strength = smooth(-0.002, 0.0, top) * smooth(0.008, 0.003, top);
+    if strength <= 0.0 {
+        return;
+    }
+    let Some((level, _)) = eye.see([sun[0] * 1e3, sun[1] * 1e3, sun[2] * 1e3]) else {
+        return;
+    };
+    let half = SUN_RADIUS * 3.0 / LENS;
+    if let Some(shape) = eye.shape(
+        level,
+        [half, half],
+        [sun[0], sun[1], sun[2], 0.0],
+        [strength, SUN_RADIUS, 0.0, 0.0],
+        [0.0; 4],
+    ) {
+        out.push((Kind::Flash, shape));
+    }
+}
+
+/// How far off the landmarks on the horizon stand, metres.
+const HORIZON: f32 = 3000.0;
+
+/// A slab falling from one of the icebergs on the horizon: a white burst
+/// rising from its foot, drifting and thinning.
+fn calving(
+    age: f32,
+    dice: &mut Dice,
+    scenery: &[[f32; 4]],
+    eye: &Eye,
+    out: &mut Vec<(Kind, Shape)>,
+) {
+    let bergs: Vec<&[f32; 4]> = scenery
+        .iter()
+        .filter(|s| (0.5..2.0).contains(&s[3]))
+        .collect();
+    if bergs.is_empty() {
+        return;
+    }
+    let [bearing, half, height, _] =
+        *bergs[(dice.next() * bergs.len() as f32) as usize % bergs.len()];
+    // At one end, so the burst rises against the sky.
+    let side = bearing + half * if dice.next() < 0.5 { -0.85 } else { 0.85 };
+    let at = [side.sin() * HORIZON, side.cos() * HORIZON];
+    let size = height * HORIZON;
+    // Through the haze the landmarks are drawn through.
+    let haze = eye.haze(HORIZON).min(0.2);
+    let since = age - 2.0;
+    if (0.0..10.0).contains(&since) {
+        splash_hazed(at, since, [size, 1.0, 2.0], haze, eye, out);
+    }
+}
+
+/// A corked bottle drifting by close aboard, bobbing on the chop.
+fn bottle(age: f32, length: f32, t: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
+    let z = dice.range(11.0, 16.0);
+    let across = reach(z) + 1.0;
+    let x = across - 2.0 * across * age / length;
+    let seed = dice.range(0.0, 100.0);
+    let Some((level, k)) = eye.see([x, -EYE, z]) else {
+        return;
+    };
+    let tilt = 0.25 * (t * 1.1 + seed).sin() - 0.1;
+    let bob = 0.03 * (t * 1.7 + seed).sin();
+    if let Some(shape) = eye.shape(
+        level,
+        [0.35 * k, 0.25 * k],
+        [level[0], level[1], k, eye.haze(z)],
+        [tilt, bob, 0.0, seed],
+        [0.0; 4],
+    ) {
+        out.push((Kind::Bottle, shape));
+    }
+}
+
 /// A landmark on the horizon (`thing`: bearing, half its width, height as
 /// the sine of elevation, kind), number `i`.
 pub fn landmark(thing: [f32; 4], i: usize, eye: &Eye) -> Option<Shape> {
@@ -1057,99 +1337,48 @@ pub struct Preview {
     pub sight: Sight,
     pub condition: Condition,
     pub when: u8,
-    pub kind: Kind,
+    pub kind: Option<Kind>,
     pub from: f64,
     pub after: f64,
 }
 
 #[cfg(test)]
-pub const PREVIEWS: [Preview; 13] = {
+pub const PREVIEWS: [Preview; 19] = {
     use Condition::*;
     use Kind as K;
     use Sight as S;
     const DAY: u8 = MORNING | MIDDAY | super::AFTERNOON;
-    const fn p(
-        name: &'static str,
-        sight: Sight,
-        condition: Condition,
-        when: u8,
-        kind: Kind,
-        from: f64,
-        after: f64,
-    ) -> Preview {
-        Preview {
-            name,
-            sight,
-            condition,
-            when,
-            kind,
-            from,
-            after,
-        }
+    #[rustfmt::skip]
+    const fn p(name: &'static str, sight: Sight, condition: Condition, when: u8, kind: Kind, from: f64, after: f64) -> Preview {
+        Preview { name, sight, condition, when, kind: Some(kind), from, after }
     }
-    [
+    #[rustfmt::skip]
+    const fn at(name: &'static str, sight: Sight, condition: Condition, when: u8, from: f64) -> Preview {
+        Preview { name, sight, condition, when, kind: None, from, after: 0.0 }
+    }
+    #[rustfmt::skip]
+    let previews = [
         p("gulls", S::Gulls, TradeWinds, DAY, K::Bird, 30.0, 0.0),
-        p(
-            "flying-fish",
-            S::FlyingFish,
-            TradeWinds,
-            DAY,
-            K::Fish,
-            9.0,
-            0.0,
-        ),
+        p("flying-fish", S::FlyingFish, TradeWinds, DAY, K::Fish, 9.0, 0.0),
         p("ship", S::Ship, TradeWinds, DAY, K::Ship, 50.0, 0.0),
-        p(
-            "ship-night",
-            S::Ship,
-            MoonlitNight,
-            NIGHT,
-            K::Ship,
-            50.0,
-            0.0,
-        ),
-        p(
-            "lightning",
-            S::Lightning,
-            MoonlitNight,
-            NIGHT,
-            K::Bolt,
-            8.0,
-            0.0,
-        ),
-        p(
-            "shooting-stars",
-            S::ShootingStars,
-            MoonlitNight,
-            NIGHT,
-            K::Streak,
-            8.0,
-            0.0,
-        ),
-        p(
-            "glowing-wake",
-            S::GlowingWake,
-            MoonlitNight,
-            NIGHT,
-            K::Streak,
-            8.0,
-            0.0,
-        ),
+        p("ship-night", S::Ship, MoonlitNight, NIGHT, K::Ship, 50.0, 0.0),
+        p("lightning", S::Lightning, MoonlitNight, NIGHT, K::Bolt, 8.0, 0.0),
+        p("shooting-stars", S::ShootingStars, MoonlitNight, NIGHT, K::Streak, 8.0, 0.0),
+        p("glowing-wake", S::GlowingWake, MoonlitNight, NIGHT, K::Streak, 8.0, 0.0),
         p("dolphins", S::Dolphins, TradeWinds, DAY, K::Back, 20.0, 0.5),
         p("whale", S::Whale, HighLatitude, DAY, K::Splash, 9.0, 2.5),
         p("albatross", S::Albatross, Squall, DAY, K::Bird, 10.0, 6.0),
         p("gannets", S::Gannets, TradeWinds, DAY, K::Bird, 20.0, 0.0),
-        p(
-            "sun-dogs",
-            S::SunDogs,
-            HighLatitude,
-            SUN_LOW,
-            K::Halo,
-            30.0,
-            0.0,
-        ),
+        p("sun-dogs", S::SunDogs, HighLatitude, SUN_LOW, K::Halo, 30.0, 0.0),
         p("floe", S::Floe, HighLatitude, DAY, K::Floe, 10.0, 22.0),
-    ]
+        p("breach", S::Breach, TradeWinds, DAY, K::Back, 5.0, 1.2),
+        p("waterspout", S::Waterspout, Squall, DAY, K::Spout, 10.0, 20.0),
+        p("green-flash", S::GreenFlash, Landfall, DUSK | DAWN, K::Flash, 0.0, 0.5),
+        at("aurora-surge", S::AuroraSurge, HighLatitude, NIGHT, 50.0),
+        p("calving", S::Calving, HighLatitude, DAY, K::Splash, 5.0, 1.5),
+        p("bottle", S::Bottle, TradeWinds, DAY, K::Bottle, 5.0, 40.0),
+    ];
+    previews
 };
 
 #[cfg(test)]
@@ -1167,7 +1396,7 @@ mod tests {
             ] {
                 let planned = plan(3, stop, condition, part);
                 for p in &planned {
-                    if p.sight != Sight::GlowingWake {
+                    if p.start > 0.0 {
                         assert!(p.start >= MIST_OUT && p.start + p.length <= HOLD as f32 - MIST_IN);
                     }
                 }
