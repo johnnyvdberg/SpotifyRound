@@ -52,6 +52,10 @@ const STRIP: f32 = 1.9;
 const DRIFT: f32 = 0.38;
 /// The sine of the highest elevation the strip holds.
 const STRIP_TOP: f32 = 0.72;
+/// The glass mists over in the last seconds of a stop, the next stop's sky
+/// is baked behind it, and it clears from the rim inward in its first.
+const MIST_IN: f32 = 4.0;
+const MIST_OUT: f32 = 5.0;
 
 /// The uniform block (`Params` in the shader).
 #[repr(C)]
@@ -64,6 +68,7 @@ pub(crate) struct Params {
     sun_light: [f32; 4],
     moon: [f32; 4],
     moon_light: [f32; 4],
+    moon_phase: [f32; 4],
     zenith: [f32; 4],
     horizon: [f32; 4],
     glow: [f32; 4],
@@ -89,6 +94,8 @@ pub(crate) struct Params {
     beacon: [f32; 4],
     scenery: [[f32; 4]; 4],
     scene_look: [f32; 4],
+    mist: [f32; 4],
+    mist_edge: [f32; 4],
 }
 
 /// What the gale does `into` seconds into a stop whose dice are `dice`:
@@ -651,7 +658,8 @@ const WEATHERS: [Weather; 8] = [
 /// sky's lights; by day the sun and the moon each may or may not be in
 /// view, by night the stars are out with the moon or without; only the
 /// squall and the gale wet the glass. Lightning and green water at once
-/// draw the green water alone.
+/// draw the green water alone. Under the mist at a change of stop the
+/// stars are out of sight, but not the aurora.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Pipeline {
     condition: Condition,
@@ -660,13 +668,16 @@ struct Pipeline {
     stars: bool,
     drops: bool,
     events: u32,
+    mist: bool,
+    aurora: bool,
 }
 
 impl Pipeline {
     /// The pipelines that come up: for each condition, what of the sky is
     /// in view at every moment of the stops it can hold (the sun's and the
     /// moon's paths are the day's alone), with drops or without where it
-    /// rains, and the gale's events, which come once the glass is wet.
+    /// rains, and the gale's events, which come once the glass is wet; and
+    /// all of those misted, in the seconds round the change of stop.
     fn all() -> Vec<Pipeline> {
         let mut out: Vec<Pipeline> = Vec::new();
         let stops = (DAY / HOLD) as i64;
@@ -677,29 +688,43 @@ impl Pipeline {
                 if w.when & part_of_day(middle) == 0 {
                     continue;
                 }
-                for k in 0..=50 {
-                    let f = ((stop as f64 + k as f64 / 50.0) * HOLD / DAY) as f32;
+                for k in 0..=100 {
+                    let into = k as f32 * HOLD as f32 / 100.0;
+                    let f = ((stop as f64 * HOLD + into as f64) / DAY) as f32;
                     let (sun, moon, stars) = Self::sky(condition, f.rem_euclid(1.0));
-                    let mut add = |drops: bool, events: u32| {
-                        let p = Pipeline {
-                            condition,
-                            sun,
-                            moon,
-                            stars,
-                            drops,
-                            events,
-                        };
-                        if !out.contains(&p) {
-                            out.push(p);
+                    let misted = into <= MIST_OUT || into >= HOLD as f32 - MIST_IN;
+                    let aurora = stars && condition == Condition::HighLatitude;
+                    for mist in [false, true] {
+                        if mist && !misted {
+                            continue;
                         }
-                    };
-                    add(false, 0);
-                    if w.rain > 0.0 {
-                        add(true, 0);
-                    }
-                    if condition == Condition::Gale {
-                        add(true, 1);
-                        add(true, 2);
+                        let mut add = |drops: bool, events: u32| {
+                            let p = Pipeline {
+                                condition,
+                                sun,
+                                moon,
+                                // The stars fade as the mist comes.
+                                stars: stars && !mist,
+                                drops,
+                                events,
+                                mist,
+                                aurora,
+                            };
+                            if !out.contains(&p) {
+                                out.push(p);
+                            }
+                        };
+                        // The gale's glass is wet by the time the mist clears.
+                        if mist || condition != Condition::Gale {
+                            add(false, 0);
+                        }
+                        if w.rain > 0.0 {
+                            add(true, 0);
+                        }
+                        if condition == Condition::Gale {
+                            add(true, 1);
+                            add(true, 2);
+                        }
                     }
                 }
             }
@@ -725,8 +750,8 @@ impl Pipeline {
     }
 
     /// The pipeline of `pipelines` to draw `wanted` with: itself, or the
-    /// one with least more than it.
-    fn choose(pipelines: &[Pipeline], wanted: Pipeline) -> usize {
+    /// one with least more than it; none if none has all it needs.
+    fn choose(pipelines: &[Pipeline], wanted: Pipeline) -> Option<usize> {
         let covers = |p: &Pipeline| {
             p.condition == wanted.condition
                 && p.events == wanted.events
@@ -734,9 +759,11 @@ impl Pipeline {
                 && p.moon >= wanted.moon
                 && p.stars >= wanted.stars
                 && p.drops >= wanted.drops
+                && p.mist >= wanted.mist
+                && p.aurora >= wanted.aurora
         };
         let extra = |p: &Pipeline| {
-            [p.sun, p.moon, p.stars, p.drops]
+            [p.sun, p.moon, p.stars, p.drops, p.mist, p.aurora]
                 .iter()
                 .filter(|&&b| b)
                 .count()
@@ -746,10 +773,10 @@ impl Pipeline {
             .enumerate()
             .filter(|(_, p)| covers(p))
             .min_by_key(|(_, p)| extra(p))
-            .map_or(0, |(i, _)| i)
+            .map(|(i, _)| i)
     }
 
-    fn constants(self) -> [(&'static str, f64); 6] {
+    fn constants(self) -> [(&'static str, f64); 8] {
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         [
             ("CONDITION", self.condition.index() as f64),
@@ -758,6 +785,8 @@ impl Pipeline {
             ("STARS", flag(self.stars)),
             ("DROPS", flag(self.drops)),
             ("EVENTS", self.events as f64),
+            ("MIST", flag(self.mist)),
+            ("AURORA", flag(self.aurora)),
         ]
     }
 }
@@ -790,6 +819,34 @@ struct Light {
 
 fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The view's ray through point `p` of the glass, as the shader's `ray`
+/// works it out with the same `view`.
+fn ray(p: [f32; 2], view: [f32; 4]) -> [f32; 3] {
+    let [ct, st, c, s] = view;
+    let q = [
+        (ct * p[0] + st * p[1]) * LENS,
+        (ct * p[1] - st * p[0]) * LENS,
+    ];
+    let d = [q[0], q[1] * c + s, c - q[1] * s];
+    scale3(d, 1.0 / dot3(d, d).sqrt())
+}
+
+/// The point of the glass the view sees `d` through (`ray` the other way),
+/// if it is ahead.
+fn glass_point(d: [f32; 3], view: [f32; 4]) -> Option<[f32; 2]> {
+    let [ct, st, c, s] = view;
+    let ahead = d[1] * s + d[2] * c;
+    if ahead <= 1e-3 {
+        return None;
+    }
+    let q = [d[0] / ahead / LENS, (d[1] * c - d[2] * s) / ahead / LENS];
+    Some([ct * q[0] - st * q[1], st * q[0] + ct * q[1]])
 }
 
 fn scale3(a: [f32; 3], k: f32) -> [f32; 3] {
@@ -862,6 +919,9 @@ pub struct Porthole {
     /// with.
     pipelines: Vec<Pipeline>,
     pipeline: usize,
+    /// Frames that wanted a pipeline that was not made (drawn with the
+    /// first instead).
+    unmade: u32,
 
     /// The visit's seed, and what to add to the app's clock for the
     /// voyage's (where its day starts, and the swipes' jumps).
@@ -884,7 +944,7 @@ pub struct Porthole {
 impl Porthole {
     pub fn new(gpu: &Graphics) -> Result<Self> {
         let pipelines = Pipeline::all();
-        let constants: Vec<[(&str, f64); 6]> = pipelines.iter().map(|p| p.constants()).collect();
+        let constants: Vec<[(&str, f64); 8]> = pipelines.iter().map(|p| p.constants()).collect();
         let variants: Vec<&[(&str, f64)]> = constants.iter().map(|c| &c[..]).collect();
         let lens = Lens::new(
             gpu,
@@ -904,6 +964,7 @@ impl Porthole {
         Ok(Self {
             lens,
             pipeline: 0,
+            unmade: 0,
             pipelines,
             seed: None,
             shift: 0.0,
@@ -1116,6 +1177,31 @@ impl Porthole {
             self.glass.drops.retain(|d| d.at[1] > level + 0.04);
         }
         let drops = self.glass.uniforms();
+        // The mist over the glass at the change of stop: coming over it
+        // evenly before, its colour the light's of the condition going;
+        // clearing from the rim inward after, its colour turning to the
+        // light's of the condition come.
+        let left = HOLD as f32 - into;
+        let (mist_level, mist_edge, mist_colour) = if left < MIST_IN {
+            (smooth(MIST_IN, 0.5, left), 9.0, Self::mist_colour(&light))
+        } else if into < MIST_OUT {
+            let before = Self::condition_of(seed, stop - 1).weather();
+            let going = Light::new(sun_elevation, moon_elevation, before, before.overcast);
+            let colour = mix3(
+                Self::mist_colour(&going),
+                Self::mist_colour(&light),
+                smooth(0.0, 0.6 * MIST_OUT, into),
+            );
+            // The edge, a little ragged, from past the rim to the middle.
+            let edge = 1.3 * (1.0 - smooth(0.5, MIST_OUT, into));
+            (1.0, edge, colour)
+        } else {
+            (0.0, 0.0, [0.0; 3])
+        };
+        let misted = mist_level > 0.0 && mist_edge > 0.0;
+        // The stars fade out before the mist comes and in after it has gone.
+        let stars_through_mist =
+            smooth(MIST_IN, MIST_IN + 3.0, left).min(smooth(MIST_OUT, MIST_OUT + 3.0, into));
         // The pipeline: the condition's, with what of the sky is in view,
         // drops if there are any, and what the gale is doing.
         let (sun_shown, moon_shown, stars_shown) = Pipeline::sky(condition, f);
@@ -1123,15 +1209,23 @@ impl Porthole {
             condition,
             sun: sun_shown,
             moon: moon_shown,
-            stars: stars_shown,
+            stars: stars_shown && !misted,
             drops: weather.rain > 0.0 && !self.glass.drops.is_empty(),
             events: if level > -1.2 {
                 2
             } else {
                 u32::from(gale.bolt + gale.flash > 0.0)
             },
+            mist: misted,
+            aurora: stars_shown && condition == Condition::HighLatitude,
         };
-        self.pipeline = Pipeline::choose(&self.pipelines, wanted);
+        self.pipeline = Pipeline::choose(&self.pipelines, wanted).unwrap_or_else(|| {
+            if self.unmade == 0 {
+                tracing::warn!(?wanted, "no porthole pipeline for the frame");
+            }
+            self.unmade += 1;
+            0
+        });
         // On the horizon: the island at landfall, with a ship hull down
         // off it, or icebergs in the high latitudes; drifting slowly by
         // as the ship sails on. The aurora on a high-latitude night.
@@ -1162,7 +1256,8 @@ impl Porthole {
                         dice.range(-0.55, 0.55) + by,
                         dice.range(0.03, 0.11),
                         dice.range(0.01, 0.03),
-                        1.0,
+                        // An iceberg, tabular to peaked.
+                        1.0 + dice.next(),
                     ]);
                 }
                 aurora = (1.0 - light.day) * dice.range(0.6, 1.0);
@@ -1190,12 +1285,40 @@ impl Porthole {
         };
         let clear = 1.0 - overcast;
         let glint = scale3(glint, glint_light * clear * clear);
+        // Where the moon is on the glass, and its face's right, up and
+        // middle along the sun, for its phase: drawn there, flat, with no
+        // ray to work out a pixel.
+        let view = [tilt.cos(), tilt.sin(), pitch.cos(), pitch.sin()];
+        let (moon_on_glass, moon_phase) = match glass_point(moon, view) {
+            Some(at) => {
+                // Larger than life, as it looks low over the sea.
+                let radius = 0.022;
+                let step = 1e-3;
+                let here = ray(at, view);
+                let along = |dx: f32, dy: f32| {
+                    let there = ray([at[0] + dx, at[1] + dy], view);
+                    let d = [there[0] - here[0], there[1] - here[1], there[2] - here[2]];
+                    let length = dot3(d, d).sqrt();
+                    (scale3(d, 1.0 / length), length / step)
+                };
+                let (right, scale) = along(step, 0.0);
+                let (up, _) = along(0.0, step);
+                (
+                    [at[0], at[1], scale / radius, 0.0],
+                    [dot3(right, sun), dot3(up, sun), dot3(moon, sun), 0.0],
+                )
+            }
+            // Behind: far off the glass.
+            None => ([1e3, 1e3, 1.0, 0.0], [0.0; 4]),
+        };
         // Foam is whiter than the sky it lies under.
         let foam = mix3(scale3(light.horizon, 1.7), light.cloud_lit, 0.3);
         Params {
             frame: [SIZE as f32 * 0.5, SIZE as f32 * 0.5, FIELD, 1.0 / FIELD],
-            view: [tilt.cos(), tilt.sin(), pitch.cos(), pitch.sin()],
-            optics: [LENS, EYE, 0.0, 0.0],
+            view,
+            // The lens; and how fast the haze over the horizon thins
+            // upwards.
+            optics: [LENS, EYE, 1.0 / (haze * 250.0), 0.0],
             sun: [sun[0], sun[1], sun[2], 0.0095],
             sun_light: [
                 light.sun[0] * (1.0 - overcast),
@@ -1204,7 +1327,8 @@ impl Porthole {
                 1.6,
             ],
             // Larger than life, as it looks low over the sea.
-            moon: [moon[0], moon[1], moon[2], 0.022],
+            moon: moon_on_glass,
+            moon_phase,
             moon_light: [
                 light.moon[0] * (1.0 - overcast),
                 light.moon[1] * (1.0 - overcast),
@@ -1215,7 +1339,7 @@ impl Porthole {
                 light.zenith[0],
                 light.zenith[1],
                 light.zenith[2],
-                light.stars * (1.0 - overcast),
+                light.stars * (1.0 - overcast) * stars_through_mist,
             ],
             horizon: [light.horizon[0], light.horizon[1], light.horizon[2], haze],
             glow: [light.glow[0], light.glow[1], light.glow[2], 0.0],
@@ -1265,10 +1389,19 @@ impl Porthole {
             scene_look: [
                 count as f32,
                 aurora,
-                1.0 - light.day,
+                // The ship's lamps, lit once the sun is out of sight.
+                if sun_shown { 0.0 } else { 1.0 - light.day },
                 (clock % 9000.0) as f32,
             ],
+            mist: [mist_colour[0], mist_colour[1], mist_colour[2], mist_level],
+            mist_edge: [mist_edge, 0.0, 0.0, 0.0],
         }
+    }
+
+    /// The mist's colour under `light`: the glass lit from outside, the
+    /// sky's brightness spread through it.
+    fn mist_colour(light: &Light) -> [f32; 3] {
+        scale3(mix3(light.horizon, light.cloud_lit, 0.4), 1.05)
     }
 
     #[cfg(test)]
@@ -1411,8 +1544,19 @@ mod tests {
                 seen[scene.pipeline] = true;
             }
         }
+        assert_eq!(scene.unmade, 0, "frames wanted pipelines not made");
         let missing: Vec<_> = pipelines.iter().zip(&seen).filter(|(_, s)| !**s).collect();
         assert!(missing.is_empty(), "never drawn: {missing:?}");
+    }
+
+    #[test]
+    fn the_glass_point_is_where_the_ray_goes() {
+        let view = [0.1f32.cos(), 0.1f32.sin(), 0.2f32.cos(), 0.2f32.sin()];
+        for p in [[0.0, 0.0], [0.6, -0.3], [-0.8, 0.5]] {
+            let back = glass_point(ray(p, view), view).expect("ahead");
+            assert!((back[0] - p[0]).abs() < 1e-4 && (back[1] - p[1]).abs() < 1e-4);
+        }
+        assert!(glass_point([0.0, 0.0, -1.0], view).is_none());
     }
 
     #[test]
@@ -1509,9 +1653,15 @@ mod tests {
             let seconds = scene.seconds_for(stop as f64 * HOLD + 50.0, seed);
             save("aurora".into(), scene.frame_at(&gpu, seconds, seed));
         }
-        // Through a day, every hundredth of it.
+        // The mist at a change of stop by day: coming over, full as the
+        // next sky is baked, and clearing.
+        for (k, at) in [-2.5, 0.2, 2.0, 3.6].into_iter().enumerate() {
+            let seconds = scene.seconds_for(7.0 * HOLD + at, seed);
+            save(format!("mist-{k}"), scene.frame_at(&gpu, seconds, seed));
+        }
+        // Through a day, every twentieth of it, clear of the mist.
         for k in 0..20 {
-            let seconds = scene.seconds_for(k as f64 * DAY / 20.0 + 30.0, seed);
+            let seconds = scene.seconds_for(k as f64 * DAY / 20.0 + 46.0, seed);
             let pixels = scene.frame_at(&gpu, seconds, seed);
             save(format!("day-{k:02}"), pixels);
         }

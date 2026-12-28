@@ -87,6 +87,10 @@ the pipeline variants and the bake.
    - Over a few seconds the glass mists over: a milky blend and a blur stand-in.
    - The next sky is baked behind it.
    - The mist clears from the edges inward.
+   - Built: mist forms over the last 4 s of a stop and clears from the rim inward over the
+     first 5 s of the next, its colour turning from the old condition's light to the new.
+     The stars fade out before it and in after, so the misted pipelines (`MIST`) leave them
+     out; the aurora has its own flag (`AURORA`) and stays.
 7. **Pipelines.**
    - Many small pipelines rather than branches in one: one per condition and per what is
      in view (the sun's disc, the moon, the stars, drops on the glass, the gale's
