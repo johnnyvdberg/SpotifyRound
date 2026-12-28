@@ -29,10 +29,12 @@ Globe geometry pipeline #0       vs_main        VS-bin    33   4     0   23     
 (mesa internal)                  reset occlusion query cs CS        39   4     0    9     4        0:0    0    9
 (wgpu internal) Indirect dispatch validation pipeline #1 main           CS       151   4     0   38     8        0:0    0   54
 (wgpu internal) Indirect draw validation pipeline #1 main           CS       274   4     0   59    19        0:0    0   45
+Dive3d sprites drawn #0          cs_sprites     CS       911   2     0  248    46        0:0    2   95
+Dive3d instances posed #0        cs_pose        CS       579   2     0  132    64        0:0    0   60
 Dive3d water #0                  fs_background  FS       152   4     0   52    16        0:0    0    9
 Dive3d water #0                  vs_background  VS        36   4     0   24     6        0:0    0    1
 Dive3d water #0                  vs_background  VS-bin    33   4     0   23     7        0:0    0    0
-Dive3d water #1                  fs_background  FS       432   4     0  153    32        0:0    2   22
+Dive3d water #1                  fs_background  FS       423   4     0  143    32        0:0    1   23
 Dive3d water #1                  vs_background  VS        36   4     0   24     6        0:0    0    1
 Dive3d water #1                  vs_background  VS-bin    33   4     0   23     7        0:0    0    0
 Dive3d water, cheap #0           fs_background_cheap FS       102   4     0   28    10        0:0    0   18
@@ -51,23 +53,23 @@ Dive3d models plain free sway #0 fs_model       FS        87   4     0    7    2
 Dive3d models plain free sway #0 vs_model       VS       430   2     1  202    46        0:0    1   24
 Dive3d models plain free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d models plain free sway #1 fs_model       FS        87   4     0    7    28        0:0    0    2
-Dive3d models plain free sway #1 vs_model       VS       430   2     1  200    47        0:0    1   23
-Dive3d models plain free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d models plain free sway #1 vs_model       VS       422   2     1  199    47        0:0    1   23
+Dive3d models plain free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d models plain free any-anim #0 fs_model       FS        87   4     0    7    28        0:0    0    2
-Dive3d models plain free any-anim #0 vs_model       VS       959   2     1  376    61        0:0    1   73
-Dive3d models plain free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d models plain free any-anim #0 vs_model       VS       745   2     1  310    59        0:0    1   53
+Dive3d models plain free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d models plain grounded still #0 fs_model       FS       113   4     0    9    32        0:0    0    1
-Dive3d models plain grounded still #0 vs_model       VS       441   2     1  212    46        0:0    1   24
+Dive3d models plain grounded still #0 vs_model       VS       445   2     1  212    47        0:0    1   26
 Dive3d models plain grounded still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d models plain grounded sway #0 fs_model       FS       113   4     0    9    32        0:0    0    1
 Dive3d models plain grounded sway #0 vs_model       VS       468   2     1  218    45        0:0    1   26
 Dive3d models plain grounded sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d models plain grounded sway #1 fs_model       FS       113   4     0    9    32        0:0    0    1
-Dive3d models plain grounded sway #1 vs_model       VS       475   2     1  220    45        0:0    1   27
-Dive3d models plain grounded sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d models plain grounded sway #1 vs_model       VS       468   2     1  219    46        0:0    1   27
+Dive3d models plain grounded sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d models plain grounded any-anim #0 fs_model       FS       113   4     0    9    32        0:0    0    1
-Dive3d models plain grounded any-anim #0 vs_model       VS       769   2     1  303    58        0:0    1   58
-Dive3d models plain grounded any-anim #0 vs_model       VS-bin   371   4     0  136    32        0:0    1   33
+Dive3d models plain grounded any-anim #0 vs_model       VS       578   2     1  251    57        0:0    1   35
+Dive3d models plain grounded any-anim #0 vs_model       VS-bin   170   4     0   77    31        0:0    1    7
 Dive3d models material14 free still #0 fs_model       FS       131   4     0   23    29        0:0    0    2
 Dive3d models material14 free still #0 vs_model       VS       396   2     1  191    47        0:0    1   21
 Dive3d models material14 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -75,35 +77,35 @@ Dive3d models material14 free sway #0 fs_model       FS       131   4     0   23
 Dive3d models material14 free sway #0 vs_model       VS       430   2     1  202    46        0:0    1   24
 Dive3d models material14 free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d models material14 free sway #1 fs_model       FS       131   4     0   23    29        0:0    0    2
-Dive3d models material14 free sway #1 vs_model       VS       430   2     1  200    47        0:0    1   23
-Dive3d models material14 free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d models material14 free sway #1 vs_model       VS       422   2     1  199    47        0:0    1   23
+Dive3d models material14 free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d models material14 free any-anim #0 fs_model       FS       131   4     0   23    29        0:0    0    2
-Dive3d models material14 free any-anim #0 vs_model       VS       959   2     1  376    61        0:0    1   73
-Dive3d models material14 free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d models material14 free any-anim #0 vs_model       VS       745   2     1  310    59        0:0    1   53
+Dive3d models material14 free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d models material14 grounded still #0 fs_model       FS       130   4     0   18    32        0:0    0    1
-Dive3d models material14 grounded still #0 vs_model       VS       441   2     1  212    46        0:0    1   24
+Dive3d models material14 grounded still #0 vs_model       VS       445   2     1  212    47        0:0    1   26
 Dive3d models material14 grounded still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d models material14 grounded sway #0 fs_model       FS       130   4     0   18    32        0:0    0    1
 Dive3d models material14 grounded sway #0 vs_model       VS       468   2     1  218    45        0:0    1   26
 Dive3d models material14 grounded sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d models material14 grounded sway #1 fs_model       FS       130   4     0   18    32        0:0    0    1
-Dive3d models material14 grounded sway #1 vs_model       VS       475   2     1  220    45        0:0    1   27
-Dive3d models material14 grounded sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d models material14 grounded sway #1 vs_model       VS       468   2     1  219    46        0:0    1   27
+Dive3d models material14 grounded sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d models material14 grounded any-anim #0 fs_model       FS       130   4     0   18    32        0:0    0    1
-Dive3d models material14 grounded any-anim #0 vs_model       VS       769   2     1  303    58        0:0    1   58
-Dive3d models material14 grounded any-anim #0 vs_model       VS-bin   371   4     0  136    32        0:0    1   33
+Dive3d models material14 grounded any-anim #0 vs_model       VS       578   2     1  251    57        0:0    1   35
+Dive3d models material14 grounded any-anim #0 vs_model       VS-bin   170   4     0   77    31        0:0    1    7
 Dive3d models material1 free still #0 fs_model       FS       187   4     0   29    30        0:0    0    3
-Dive3d models material1 free still #0 vs_model       VS       405   2     1  191    47        0:0    2   25
+Dive3d models material1 free still #0 vs_model       VS       401   2     1  191    47        0:0    2   25
 Dive3d models material1 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d models material1 free sway #0 fs_model       FS       187   4     0   29    30        0:0    0    3
 Dive3d models material1 free sway #0 vs_model       VS       431   2     1  203    47        0:0    2   25
 Dive3d models material1 free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d models material1 free sway #1 fs_model       FS       187   4     0   29    30        0:0    0    3
-Dive3d models material1 free sway #1 vs_model       VS       434   2     1  200    48        0:0    2   24
-Dive3d models material1 free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d models material1 free sway #1 vs_model       VS       424   2     1  199    48        0:0    2   27
+Dive3d models material1 free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d models material1 free any-anim #0 fs_model       FS       187   4     0   29    30        0:0    0    3
-Dive3d models material1 free any-anim #0 vs_model       VS       960   2     1  375    62        0:0    2   73
-Dive3d models material1 free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d models material1 free any-anim #0 vs_model       VS       746   2     1  309    60        0:0    2   54
+Dive3d models material1 free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d models material1 grounded still #0 fs_model       FS       213   4     0   41    32        0:0    0    4
 Dive3d models material1 grounded still #0 vs_model       VS       447   2     1  213    48        0:0    1   26
 Dive3d models material1 grounded still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -111,11 +113,11 @@ Dive3d models material1 grounded sway #0 fs_model       FS       213   4     0  
 Dive3d models material1 grounded sway #0 vs_model       VS       485   2     1  219    49        0:0    1   27
 Dive3d models material1 grounded sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d models material1 grounded sway #1 fs_model       FS       213   4     0   41    32        0:0    0    4
-Dive3d models material1 grounded sway #1 vs_model       VS       475   2     1  222    46        0:0    1   24
-Dive3d models material1 grounded sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d models material1 grounded sway #1 vs_model       VS       476   2     1  221    49        0:0    1   25
+Dive3d models material1 grounded sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d models material1 grounded any-anim #0 fs_model       FS       213   4     0   41    32        0:0    0    4
-Dive3d models material1 grounded any-anim #0 vs_model       VS       766   2     1  304    59        0:0    1   57
-Dive3d models material1 grounded any-anim #0 vs_model       VS-bin   371   4     0  136    32        0:0    1   33
+Dive3d models material1 grounded any-anim #0 vs_model       VS       575   2     1  252    58        0:0    1   32
+Dive3d models material1 grounded any-anim #0 vs_model       VS-bin   170   4     0   77    31        0:0    1    7
 Dive3d models material2 free still #0 fs_model       FS       115   4     0   19    30        0:0    0    3
 Dive3d models material2 free still #0 vs_model       VS       396   2     1  191    47        0:0    1   21
 Dive3d models material2 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -123,23 +125,23 @@ Dive3d models material2 free sway #0 fs_model       FS       115   4     0   19 
 Dive3d models material2 free sway #0 vs_model       VS       430   2     1  202    46        0:0    1   24
 Dive3d models material2 free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d models material2 free sway #1 fs_model       FS       115   4     0   19    30        0:0    0    3
-Dive3d models material2 free sway #1 vs_model       VS       430   2     1  200    47        0:0    1   23
-Dive3d models material2 free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d models material2 free sway #1 vs_model       VS       422   2     1  199    47        0:0    1   23
+Dive3d models material2 free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d models material2 free any-anim #0 fs_model       FS       115   4     0   19    30        0:0    0    3
-Dive3d models material2 free any-anim #0 vs_model       VS       959   2     1  376    61        0:0    1   73
-Dive3d models material2 free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d models material2 free any-anim #0 vs_model       VS       745   2     1  310    59        0:0    1   53
+Dive3d models material2 free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d models material2 grounded still #0 fs_model       FS       139   4     0   21    32        0:0    0    3
-Dive3d models material2 grounded still #0 vs_model       VS       441   2     1  212    46        0:0    1   24
+Dive3d models material2 grounded still #0 vs_model       VS       445   2     1  212    47        0:0    1   26
 Dive3d models material2 grounded still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d models material2 grounded sway #0 fs_model       FS       139   4     0   21    32        0:0    0    3
 Dive3d models material2 grounded sway #0 vs_model       VS       468   2     1  218    45        0:0    1   26
 Dive3d models material2 grounded sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d models material2 grounded sway #1 fs_model       FS       139   4     0   21    32        0:0    0    3
-Dive3d models material2 grounded sway #1 vs_model       VS       475   2     1  220    45        0:0    1   27
-Dive3d models material2 grounded sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d models material2 grounded sway #1 vs_model       VS       468   2     1  219    46        0:0    1   27
+Dive3d models material2 grounded sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d models material2 grounded any-anim #0 fs_model       FS       139   4     0   21    32        0:0    0    3
-Dive3d models material2 grounded any-anim #0 vs_model       VS       769   2     1  303    58        0:0    1   58
-Dive3d models material2 grounded any-anim #0 vs_model       VS-bin   371   4     0  136    32        0:0    1   33
+Dive3d models material2 grounded any-anim #0 vs_model       VS       578   2     1  251    57        0:0    1   35
+Dive3d models material2 grounded any-anim #0 vs_model       VS-bin   170   4     0   77    31        0:0    1    7
 Dive3d models material5 free still #0 fs_vault       FS       105   4     0   22    31        0:0    1    1
 Dive3d models material5 free still #0 vs_model       VS       649   2     0  243    57        0:0    0   34
 Dive3d models material5 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -147,11 +149,11 @@ Dive3d models material5 free sway #0 fs_vault       FS       105   4     0   22 
 Dive3d models material5 free sway #0 vs_model       VS       677   2     0  249    57        0:0    0   34
 Dive3d models material5 free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d models material5 free sway #1 fs_vault       FS       105   4     0   22    31        0:0    1    1
-Dive3d models material5 free sway #1 vs_model       VS       688   2     0  250    59        0:0    0   40
-Dive3d models material5 free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d models material5 free sway #1 vs_model       VS       679   2     0  249    59        0:0    0   40
+Dive3d models material5 free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d models material5 free any-anim #0 fs_vault       FS       105   4     0   22    31        0:0    1    1
-Dive3d models material5 free any-anim #0 vs_model       VS      1218   2     0  421    58        0:0    0   92
-Dive3d models material5 free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d models material5 free any-anim #0 vs_model       VS       984   2     0  355    55        0:0    0   68
+Dive3d models material5 free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d models material5 grounded still #0 fs_vault       FS       105   4     0   22    31        0:0    1    1
 Dive3d models material5 grounded still #0 vs_model       VS       649   2     0  243    57        0:0    0   34
 Dive3d models material5 grounded still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -159,11 +161,11 @@ Dive3d models material5 grounded sway #0 fs_vault       FS       105   4     0  
 Dive3d models material5 grounded sway #0 vs_model       VS       677   2     0  249    57        0:0    0   34
 Dive3d models material5 grounded sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d models material5 grounded sway #1 fs_vault       FS       105   4     0   22    31        0:0    1    1
-Dive3d models material5 grounded sway #1 vs_model       VS       688   2     0  250    59        0:0    0   40
-Dive3d models material5 grounded sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d models material5 grounded sway #1 vs_model       VS       679   2     0  249    59        0:0    0   40
+Dive3d models material5 grounded sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d models material5 grounded any-anim #0 fs_vault       FS       105   4     0   22    31        0:0    1    1
-Dive3d models material5 grounded any-anim #0 vs_model       VS       970   2     0  328    60        0:0    0   80
-Dive3d models material5 grounded any-anim #0 vs_model       VS-bin   371   4     0  136    32        0:0    1   33
+Dive3d models material5 grounded any-anim #0 vs_model       VS       785   2     0  273    60        0:0    1   53
+Dive3d models material5 grounded any-anim #0 vs_model       VS-bin   170   4     0   77    31        0:0    1    7
 Dive3d models material6 free still #0 fs_model       FS        99   4     0   36    16        0:0    0    2
 Dive3d models material6 free still #0 vs_model       VS       165   4     0   87    28        0:0    1    7
 Dive3d models material6 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -171,11 +173,11 @@ Dive3d models material6 free sway #0 fs_model       FS        99   4     0   36 
 Dive3d models material6 free sway #0 vs_model       VS       190   4     0   96    26        0:0    0    6
 Dive3d models material6 free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d models material6 free sway #1 fs_model       FS        99   4     0   36    16        0:0    0    2
-Dive3d models material6 free sway #1 vs_model       VS       190   4     0   97    26        0:0    0    5
-Dive3d models material6 free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d models material6 free sway #1 vs_model       VS       178   4     0   96    26        0:0    0    5
+Dive3d models material6 free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d models material6 free any-anim #0 fs_model       FS        99   4     0   36    16        0:0    0    2
-Dive3d models material6 free any-anim #0 vs_model       VS       667   2     0  274    50        0:0    0   47
-Dive3d models material6 free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d models material6 free any-anim #0 vs_model       VS       450   2     0  208    47        0:0    0   28
+Dive3d models material6 free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d models material8 free still #0 fs_model       FS       121   4     0   20    30        0:0    0    4
 Dive3d models material8 free still #0 vs_model       VS       396   2     1  191    47        0:0    1   21
 Dive3d models material8 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -183,23 +185,23 @@ Dive3d models material8 free sway #0 fs_model       FS       121   4     0   20 
 Dive3d models material8 free sway #0 vs_model       VS       430   2     1  202    46        0:0    1   24
 Dive3d models material8 free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d models material8 free sway #1 fs_model       FS       121   4     0   20    30        0:0    0    4
-Dive3d models material8 free sway #1 vs_model       VS       430   2     1  200    47        0:0    1   23
-Dive3d models material8 free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d models material8 free sway #1 vs_model       VS       422   2     1  199    47        0:0    1   23
+Dive3d models material8 free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d models material8 free any-anim #0 fs_model       FS       121   4     0   20    30        0:0    0    4
-Dive3d models material8 free any-anim #0 vs_model       VS       959   2     1  376    61        0:0    1   73
-Dive3d models material8 free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d models material8 free any-anim #0 vs_model       VS       745   2     1  310    59        0:0    1   53
+Dive3d models material8 free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d models material8 grounded still #0 fs_model       FS       148   4     0   24    32        0:0    0    4
-Dive3d models material8 grounded still #0 vs_model       VS       441   2     1  212    46        0:0    1   24
+Dive3d models material8 grounded still #0 vs_model       VS       445   2     1  212    47        0:0    1   26
 Dive3d models material8 grounded still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d models material8 grounded sway #0 fs_model       FS       148   4     0   24    32        0:0    0    4
 Dive3d models material8 grounded sway #0 vs_model       VS       468   2     1  218    45        0:0    1   26
 Dive3d models material8 grounded sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d models material8 grounded sway #1 fs_model       FS       148   4     0   24    32        0:0    0    4
-Dive3d models material8 grounded sway #1 vs_model       VS       475   2     1  220    45        0:0    1   27
-Dive3d models material8 grounded sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d models material8 grounded sway #1 vs_model       VS       468   2     1  219    46        0:0    1   27
+Dive3d models material8 grounded sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d models material8 grounded any-anim #0 fs_model       FS       148   4     0   24    32        0:0    0    4
-Dive3d models material8 grounded any-anim #0 vs_model       VS       769   2     1  303    58        0:0    1   58
-Dive3d models material8 grounded any-anim #0 vs_model       VS-bin   371   4     0  136    32        0:0    1   33
+Dive3d models material8 grounded any-anim #0 vs_model       VS       578   2     1  251    57        0:0    1   35
+Dive3d models material8 grounded any-anim #0 vs_model       VS-bin   170   4     0   77    31        0:0    1    7
 Dive3d models material12 free still #0 fs_model       FS        81   4     0   16    25        0:0    0    2
 Dive3d models material12 free still #0 vs_model       VS       212   4     0  112    32        0:0    0    7
 Dive3d models material12 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -207,23 +209,23 @@ Dive3d models material12 free sway #0 fs_model       FS        81   4     0   16
 Dive3d models material12 free sway #0 vs_model       VS       234   4     0  125    32        0:0    0    3
 Dive3d models material12 free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d models material12 free sway #1 fs_model       FS        81   4     0   16    25        0:0    0    2
-Dive3d models material12 free sway #1 vs_model       VS       240   4     0  125    32        0:0    0    6
-Dive3d models material12 free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d models material12 free sway #1 vs_model       VS       229   4     0  124    32        0:0    0    3
+Dive3d models material12 free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d models material12 free any-anim #0 fs_model       FS        81   4     0   16    25        0:0    0    2
-Dive3d models material12 free any-anim #0 vs_model       VS       702   2     0  289    58        0:0    0   47
-Dive3d models material12 free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d models material12 free any-anim #0 vs_model       VS       484   2     0  221    54        0:0    0   25
+Dive3d models material12 free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d models material13 free still #0 fs_canvas      FS        33   4     0    4    12        0:0    0    1
 Dive3d models material13 free still #0 vs_model       VS       370   2     1  177    46        0:0    2   22
 Dive3d models material13 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d models plain free still salon #0 fs_model       FS        79   4     0    7    27        0:0    0    2
-Dive3d models plain free still salon #0 vs_model       VS       842   2     0  323    61        0:0    0   48
-Dive3d models plain free still salon #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d models plain free still salon #0 vs_model       VS       608   2     0  256    58        0:0    0   28
+Dive3d models plain free still salon #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d models material14 free still salon #0 fs_model       FS       128   4     0   23    28        0:0    0    3
-Dive3d models material14 free still salon #0 vs_model       VS       842   2     0  323    61        0:0    0   48
-Dive3d models material14 free still salon #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d models material14 free still salon #0 vs_model       VS       608   2     0  256    58        0:0    0   28
+Dive3d models material14 free still salon #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d models material2 free still salon #0 fs_model       FS       110   4     0   19    29        0:0    0    5
-Dive3d models material2 free still salon #0 vs_model       VS       842   2     0  323    61        0:0    0   48
-Dive3d models material2 free still salon #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d models material2 free still salon #0 vs_model       VS       608   2     0  256    58        0:0    0   28
+Dive3d models material2 free still salon #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d sealed models plain free still #0 fs_model       FS        87   4     0    7    28        0:0    0    2
 Dive3d sealed models plain free still #0 vs_model       VS       396   2     1  191    47        0:0    1   21
 Dive3d sealed models plain free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -231,23 +233,23 @@ Dive3d sealed models plain free sway #0 fs_model       FS        87   4     0   
 Dive3d sealed models plain free sway #0 vs_model       VS       430   2     1  202    46        0:0    1   24
 Dive3d sealed models plain free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d sealed models plain free sway #1 fs_model       FS        87   4     0    7    28        0:0    0    2
-Dive3d sealed models plain free sway #1 vs_model       VS       430   2     1  200    47        0:0    1   23
-Dive3d sealed models plain free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d sealed models plain free sway #1 vs_model       VS       422   2     1  199    47        0:0    1   23
+Dive3d sealed models plain free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d sealed models plain free any-anim #0 fs_model       FS        87   4     0    7    28        0:0    0    2
-Dive3d sealed models plain free any-anim #0 vs_model       VS       959   2     1  376    61        0:0    1   73
-Dive3d sealed models plain free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d sealed models plain free any-anim #0 vs_model       VS       745   2     1  310    59        0:0    1   53
+Dive3d sealed models plain free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d sealed models plain grounded still #0 fs_model       FS       113   4     0    9    32        0:0    0    1
-Dive3d sealed models plain grounded still #0 vs_model       VS       441   2     1  212    46        0:0    1   24
+Dive3d sealed models plain grounded still #0 vs_model       VS       445   2     1  212    47        0:0    1   26
 Dive3d sealed models plain grounded still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d sealed models plain grounded sway #0 fs_model       FS       113   4     0    9    32        0:0    0    1
 Dive3d sealed models plain grounded sway #0 vs_model       VS       468   2     1  218    45        0:0    1   26
 Dive3d sealed models plain grounded sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d sealed models plain grounded sway #1 fs_model       FS       113   4     0    9    32        0:0    0    1
-Dive3d sealed models plain grounded sway #1 vs_model       VS       475   2     1  220    45        0:0    1   27
-Dive3d sealed models plain grounded sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d sealed models plain grounded sway #1 vs_model       VS       468   2     1  219    46        0:0    1   27
+Dive3d sealed models plain grounded sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d sealed models plain grounded any-anim #0 fs_model       FS       113   4     0    9    32        0:0    0    1
-Dive3d sealed models plain grounded any-anim #0 vs_model       VS       769   2     1  303    58        0:0    1   58
-Dive3d sealed models plain grounded any-anim #0 vs_model       VS-bin   371   4     0  136    32        0:0    1   33
+Dive3d sealed models plain grounded any-anim #0 vs_model       VS       578   2     1  251    57        0:0    1   35
+Dive3d sealed models plain grounded any-anim #0 vs_model       VS-bin   170   4     0   77    31        0:0    1    7
 Dive3d sealed models material14 free still #0 fs_model       FS       131   4     0   23    29        0:0    0    2
 Dive3d sealed models material14 free still #0 vs_model       VS       396   2     1  191    47        0:0    1   21
 Dive3d sealed models material14 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -255,35 +257,35 @@ Dive3d sealed models material14 free sway #0 fs_model       FS       131   4    
 Dive3d sealed models material14 free sway #0 vs_model       VS       430   2     1  202    46        0:0    1   24
 Dive3d sealed models material14 free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d sealed models material14 free sway #1 fs_model       FS       131   4     0   23    29        0:0    0    2
-Dive3d sealed models material14 free sway #1 vs_model       VS       430   2     1  200    47        0:0    1   23
-Dive3d sealed models material14 free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d sealed models material14 free sway #1 vs_model       VS       422   2     1  199    47        0:0    1   23
+Dive3d sealed models material14 free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d sealed models material14 free any-anim #0 fs_model       FS       131   4     0   23    29        0:0    0    2
-Dive3d sealed models material14 free any-anim #0 vs_model       VS       959   2     1  376    61        0:0    1   73
-Dive3d sealed models material14 free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d sealed models material14 free any-anim #0 vs_model       VS       745   2     1  310    59        0:0    1   53
+Dive3d sealed models material14 free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d sealed models material14 grounded still #0 fs_model       FS       130   4     0   18    32        0:0    0    1
-Dive3d sealed models material14 grounded still #0 vs_model       VS       441   2     1  212    46        0:0    1   24
+Dive3d sealed models material14 grounded still #0 vs_model       VS       445   2     1  212    47        0:0    1   26
 Dive3d sealed models material14 grounded still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d sealed models material14 grounded sway #0 fs_model       FS       130   4     0   18    32        0:0    0    1
 Dive3d sealed models material14 grounded sway #0 vs_model       VS       468   2     1  218    45        0:0    1   26
 Dive3d sealed models material14 grounded sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d sealed models material14 grounded sway #1 fs_model       FS       130   4     0   18    32        0:0    0    1
-Dive3d sealed models material14 grounded sway #1 vs_model       VS       475   2     1  220    45        0:0    1   27
-Dive3d sealed models material14 grounded sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d sealed models material14 grounded sway #1 vs_model       VS       468   2     1  219    46        0:0    1   27
+Dive3d sealed models material14 grounded sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d sealed models material14 grounded any-anim #0 fs_model       FS       130   4     0   18    32        0:0    0    1
-Dive3d sealed models material14 grounded any-anim #0 vs_model       VS       769   2     1  303    58        0:0    1   58
-Dive3d sealed models material14 grounded any-anim #0 vs_model       VS-bin   371   4     0  136    32        0:0    1   33
+Dive3d sealed models material14 grounded any-anim #0 vs_model       VS       578   2     1  251    57        0:0    1   35
+Dive3d sealed models material14 grounded any-anim #0 vs_model       VS-bin   170   4     0   77    31        0:0    1    7
 Dive3d sealed models material1 free still #0 fs_model       FS       187   4     0   29    30        0:0    0    3
-Dive3d sealed models material1 free still #0 vs_model       VS       405   2     1  191    47        0:0    2   25
+Dive3d sealed models material1 free still #0 vs_model       VS       401   2     1  191    47        0:0    2   25
 Dive3d sealed models material1 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d sealed models material1 free sway #0 fs_model       FS       187   4     0   29    30        0:0    0    3
 Dive3d sealed models material1 free sway #0 vs_model       VS       431   2     1  203    47        0:0    2   25
 Dive3d sealed models material1 free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d sealed models material1 free sway #1 fs_model       FS       187   4     0   29    30        0:0    0    3
-Dive3d sealed models material1 free sway #1 vs_model       VS       434   2     1  200    48        0:0    2   24
-Dive3d sealed models material1 free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d sealed models material1 free sway #1 vs_model       VS       424   2     1  199    48        0:0    2   27
+Dive3d sealed models material1 free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d sealed models material1 free any-anim #0 fs_model       FS       187   4     0   29    30        0:0    0    3
-Dive3d sealed models material1 free any-anim #0 vs_model       VS       960   2     1  375    62        0:0    2   73
-Dive3d sealed models material1 free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d sealed models material1 free any-anim #0 vs_model       VS       746   2     1  309    60        0:0    2   54
+Dive3d sealed models material1 free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d sealed models material1 grounded still #0 fs_model       FS       213   4     0   41    32        0:0    0    4
 Dive3d sealed models material1 grounded still #0 vs_model       VS       447   2     1  213    48        0:0    1   26
 Dive3d sealed models material1 grounded still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -291,11 +293,11 @@ Dive3d sealed models material1 grounded sway #0 fs_model       FS       213   4 
 Dive3d sealed models material1 grounded sway #0 vs_model       VS       485   2     1  219    49        0:0    1   27
 Dive3d sealed models material1 grounded sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d sealed models material1 grounded sway #1 fs_model       FS       213   4     0   41    32        0:0    0    4
-Dive3d sealed models material1 grounded sway #1 vs_model       VS       475   2     1  222    46        0:0    1   24
-Dive3d sealed models material1 grounded sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d sealed models material1 grounded sway #1 vs_model       VS       476   2     1  221    49        0:0    1   25
+Dive3d sealed models material1 grounded sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d sealed models material1 grounded any-anim #0 fs_model       FS       213   4     0   41    32        0:0    0    4
-Dive3d sealed models material1 grounded any-anim #0 vs_model       VS       766   2     1  304    59        0:0    1   57
-Dive3d sealed models material1 grounded any-anim #0 vs_model       VS-bin   371   4     0  136    32        0:0    1   33
+Dive3d sealed models material1 grounded any-anim #0 vs_model       VS       575   2     1  252    58        0:0    1   32
+Dive3d sealed models material1 grounded any-anim #0 vs_model       VS-bin   170   4     0   77    31        0:0    1    7
 Dive3d sealed models material2 free still #0 fs_model       FS       115   4     0   19    30        0:0    0    3
 Dive3d sealed models material2 free still #0 vs_model       VS       396   2     1  191    47        0:0    1   21
 Dive3d sealed models material2 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -303,23 +305,23 @@ Dive3d sealed models material2 free sway #0 fs_model       FS       115   4     
 Dive3d sealed models material2 free sway #0 vs_model       VS       430   2     1  202    46        0:0    1   24
 Dive3d sealed models material2 free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d sealed models material2 free sway #1 fs_model       FS       115   4     0   19    30        0:0    0    3
-Dive3d sealed models material2 free sway #1 vs_model       VS       430   2     1  200    47        0:0    1   23
-Dive3d sealed models material2 free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d sealed models material2 free sway #1 vs_model       VS       422   2     1  199    47        0:0    1   23
+Dive3d sealed models material2 free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d sealed models material2 free any-anim #0 fs_model       FS       115   4     0   19    30        0:0    0    3
-Dive3d sealed models material2 free any-anim #0 vs_model       VS       959   2     1  376    61        0:0    1   73
-Dive3d sealed models material2 free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d sealed models material2 free any-anim #0 vs_model       VS       745   2     1  310    59        0:0    1   53
+Dive3d sealed models material2 free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d sealed models material2 grounded still #0 fs_model       FS       139   4     0   21    32        0:0    0    3
-Dive3d sealed models material2 grounded still #0 vs_model       VS       441   2     1  212    46        0:0    1   24
+Dive3d sealed models material2 grounded still #0 vs_model       VS       445   2     1  212    47        0:0    1   26
 Dive3d sealed models material2 grounded still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d sealed models material2 grounded sway #0 fs_model       FS       139   4     0   21    32        0:0    0    3
 Dive3d sealed models material2 grounded sway #0 vs_model       VS       468   2     1  218    45        0:0    1   26
 Dive3d sealed models material2 grounded sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d sealed models material2 grounded sway #1 fs_model       FS       139   4     0   21    32        0:0    0    3
-Dive3d sealed models material2 grounded sway #1 vs_model       VS       475   2     1  220    45        0:0    1   27
-Dive3d sealed models material2 grounded sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d sealed models material2 grounded sway #1 vs_model       VS       468   2     1  219    46        0:0    1   27
+Dive3d sealed models material2 grounded sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d sealed models material2 grounded any-anim #0 fs_model       FS       139   4     0   21    32        0:0    0    3
-Dive3d sealed models material2 grounded any-anim #0 vs_model       VS       769   2     1  303    58        0:0    1   58
-Dive3d sealed models material2 grounded any-anim #0 vs_model       VS-bin   371   4     0  136    32        0:0    1   33
+Dive3d sealed models material2 grounded any-anim #0 vs_model       VS       578   2     1  251    57        0:0    1   35
+Dive3d sealed models material2 grounded any-anim #0 vs_model       VS-bin   170   4     0   77    31        0:0    1    7
 Dive3d sealed models material5 free still #0 fs_vault       FS       105   4     0   22    31        0:0    1    1
 Dive3d sealed models material5 free still #0 vs_model       VS       649   2     0  243    57        0:0    0   34
 Dive3d sealed models material5 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -327,11 +329,11 @@ Dive3d sealed models material5 free sway #0 fs_vault       FS       105   4     
 Dive3d sealed models material5 free sway #0 vs_model       VS       677   2     0  249    57        0:0    0   34
 Dive3d sealed models material5 free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d sealed models material5 free sway #1 fs_vault       FS       105   4     0   22    31        0:0    1    1
-Dive3d sealed models material5 free sway #1 vs_model       VS       688   2     0  250    59        0:0    0   40
-Dive3d sealed models material5 free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d sealed models material5 free sway #1 vs_model       VS       679   2     0  249    59        0:0    0   40
+Dive3d sealed models material5 free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d sealed models material5 free any-anim #0 fs_vault       FS       105   4     0   22    31        0:0    1    1
-Dive3d sealed models material5 free any-anim #0 vs_model       VS      1218   2     0  421    58        0:0    0   92
-Dive3d sealed models material5 free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d sealed models material5 free any-anim #0 vs_model       VS       984   2     0  355    55        0:0    0   68
+Dive3d sealed models material5 free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d sealed models material5 grounded still #0 fs_vault       FS       105   4     0   22    31        0:0    1    1
 Dive3d sealed models material5 grounded still #0 vs_model       VS       649   2     0  243    57        0:0    0   34
 Dive3d sealed models material5 grounded still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -339,11 +341,11 @@ Dive3d sealed models material5 grounded sway #0 fs_vault       FS       105   4 
 Dive3d sealed models material5 grounded sway #0 vs_model       VS       677   2     0  249    57        0:0    0   34
 Dive3d sealed models material5 grounded sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d sealed models material5 grounded sway #1 fs_vault       FS       105   4     0   22    31        0:0    1    1
-Dive3d sealed models material5 grounded sway #1 vs_model       VS       688   2     0  250    59        0:0    0   40
-Dive3d sealed models material5 grounded sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d sealed models material5 grounded sway #1 vs_model       VS       679   2     0  249    59        0:0    0   40
+Dive3d sealed models material5 grounded sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d sealed models material5 grounded any-anim #0 fs_vault       FS       105   4     0   22    31        0:0    1    1
-Dive3d sealed models material5 grounded any-anim #0 vs_model       VS       970   2     0  328    60        0:0    0   80
-Dive3d sealed models material5 grounded any-anim #0 vs_model       VS-bin   371   4     0  136    32        0:0    1   33
+Dive3d sealed models material5 grounded any-anim #0 vs_model       VS       785   2     0  273    60        0:0    1   53
+Dive3d sealed models material5 grounded any-anim #0 vs_model       VS-bin   170   4     0   77    31        0:0    1    7
 Dive3d sealed models material6 free still #0 fs_model       FS        99   4     0   36    16        0:0    0    2
 Dive3d sealed models material6 free still #0 vs_model       VS       165   4     0   87    28        0:0    1    7
 Dive3d sealed models material6 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -351,11 +353,11 @@ Dive3d sealed models material6 free sway #0 fs_model       FS        99   4     
 Dive3d sealed models material6 free sway #0 vs_model       VS       190   4     0   96    26        0:0    0    6
 Dive3d sealed models material6 free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d sealed models material6 free sway #1 fs_model       FS        99   4     0   36    16        0:0    0    2
-Dive3d sealed models material6 free sway #1 vs_model       VS       190   4     0   97    26        0:0    0    5
-Dive3d sealed models material6 free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d sealed models material6 free sway #1 vs_model       VS       178   4     0   96    26        0:0    0    5
+Dive3d sealed models material6 free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d sealed models material6 free any-anim #0 fs_model       FS        99   4     0   36    16        0:0    0    2
-Dive3d sealed models material6 free any-anim #0 vs_model       VS       667   2     0  274    50        0:0    0   47
-Dive3d sealed models material6 free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d sealed models material6 free any-anim #0 vs_model       VS       450   2     0  208    47        0:0    0   28
+Dive3d sealed models material6 free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d sealed models material8 free still #0 fs_model       FS       121   4     0   20    30        0:0    0    4
 Dive3d sealed models material8 free still #0 vs_model       VS       396   2     1  191    47        0:0    1   21
 Dive3d sealed models material8 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -363,23 +365,23 @@ Dive3d sealed models material8 free sway #0 fs_model       FS       121   4     
 Dive3d sealed models material8 free sway #0 vs_model       VS       430   2     1  202    46        0:0    1   24
 Dive3d sealed models material8 free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d sealed models material8 free sway #1 fs_model       FS       121   4     0   20    30        0:0    0    4
-Dive3d sealed models material8 free sway #1 vs_model       VS       430   2     1  200    47        0:0    1   23
-Dive3d sealed models material8 free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d sealed models material8 free sway #1 vs_model       VS       422   2     1  199    47        0:0    1   23
+Dive3d sealed models material8 free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d sealed models material8 free any-anim #0 fs_model       FS       121   4     0   20    30        0:0    0    4
-Dive3d sealed models material8 free any-anim #0 vs_model       VS       959   2     1  376    61        0:0    1   73
-Dive3d sealed models material8 free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d sealed models material8 free any-anim #0 vs_model       VS       745   2     1  310    59        0:0    1   53
+Dive3d sealed models material8 free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d sealed models material8 grounded still #0 fs_model       FS       148   4     0   24    32        0:0    0    4
-Dive3d sealed models material8 grounded still #0 vs_model       VS       441   2     1  212    46        0:0    1   24
+Dive3d sealed models material8 grounded still #0 vs_model       VS       445   2     1  212    47        0:0    1   26
 Dive3d sealed models material8 grounded still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d sealed models material8 grounded sway #0 fs_model       FS       148   4     0   24    32        0:0    0    4
 Dive3d sealed models material8 grounded sway #0 vs_model       VS       468   2     1  218    45        0:0    1   26
 Dive3d sealed models material8 grounded sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d sealed models material8 grounded sway #1 fs_model       FS       148   4     0   24    32        0:0    0    4
-Dive3d sealed models material8 grounded sway #1 vs_model       VS       475   2     1  220    45        0:0    1   27
-Dive3d sealed models material8 grounded sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d sealed models material8 grounded sway #1 vs_model       VS       468   2     1  219    46        0:0    1   27
+Dive3d sealed models material8 grounded sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d sealed models material8 grounded any-anim #0 fs_model       FS       148   4     0   24    32        0:0    0    4
-Dive3d sealed models material8 grounded any-anim #0 vs_model       VS       769   2     1  303    58        0:0    1   58
-Dive3d sealed models material8 grounded any-anim #0 vs_model       VS-bin   371   4     0  136    32        0:0    1   33
+Dive3d sealed models material8 grounded any-anim #0 vs_model       VS       578   2     1  251    57        0:0    1   35
+Dive3d sealed models material8 grounded any-anim #0 vs_model       VS-bin   170   4     0   77    31        0:0    1    7
 Dive3d sealed models material12 free still #0 fs_model       FS        81   4     0   16    25        0:0    0    2
 Dive3d sealed models material12 free still #0 vs_model       VS       212   4     0  112    32        0:0    0    7
 Dive3d sealed models material12 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -387,46 +389,46 @@ Dive3d sealed models material12 free sway #0 fs_model       FS        81   4    
 Dive3d sealed models material12 free sway #0 vs_model       VS       234   4     0  125    32        0:0    0    3
 Dive3d sealed models material12 free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d sealed models material12 free sway #1 fs_model       FS        81   4     0   16    25        0:0    0    2
-Dive3d sealed models material12 free sway #1 vs_model       VS       240   4     0  125    32        0:0    0    6
-Dive3d sealed models material12 free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d sealed models material12 free sway #1 vs_model       VS       229   4     0  124    32        0:0    0    3
+Dive3d sealed models material12 free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d sealed models material12 free any-anim #0 fs_model       FS        81   4     0   16    25        0:0    0    2
-Dive3d sealed models material12 free any-anim #0 vs_model       VS       702   2     0  289    58        0:0    0   47
-Dive3d sealed models material12 free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d sealed models material12 free any-anim #0 vs_model       VS       484   2     0  221    54        0:0    0   25
+Dive3d sealed models material12 free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d sealed models material13 free still #0 fs_canvas      FS        33   4     0    4    12        0:0    0    1
 Dive3d sealed models material13 free still #0 vs_model       VS       370   2     1  177    46        0:0    2   22
 Dive3d sealed models material13 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d sealed models plain free still salon #0 fs_model       FS        79   4     0    7    27        0:0    0    2
-Dive3d sealed models plain free still salon #0 vs_model       VS       842   2     0  323    61        0:0    0   48
-Dive3d sealed models plain free still salon #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d sealed models plain free still salon #0 vs_model       VS       608   2     0  256    58        0:0    0   28
+Dive3d sealed models plain free still salon #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d sealed models material14 free still salon #0 fs_model       FS       128   4     0   23    28        0:0    0    3
-Dive3d sealed models material14 free still salon #0 vs_model       VS       842   2     0  323    61        0:0    0   48
-Dive3d sealed models material14 free still salon #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d sealed models material14 free still salon #0 vs_model       VS       608   2     0  256    58        0:0    0   28
+Dive3d sealed models material14 free still salon #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d sealed models material2 free still salon #0 fs_model       FS       110   4     0   19    29        0:0    0    5
-Dive3d sealed models material2 free still salon #0 vs_model       VS       842   2     0  323    61        0:0    0   48
-Dive3d sealed models material2 free still salon #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d sealed models material2 free still salon #0 vs_model       VS       608   2     0  256    58        0:0    0   28
+Dive3d sealed models material2 free still salon #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d models city part0 #0      fs_model       FS       183   4     0   36    31        0:0    0   14
-Dive3d models city part0 #0      vs_model       VS       418   2     1  199    49        0:0    1   25
+Dive3d models city part0 #0      vs_model       VS       416   2     1  199    49        0:0    1   25
 Dive3d models city part0 #0      vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d models city part1 #0      fs_model       FS       572   2     0  164    44        0:0    0   26
-Dive3d models city part1 #0      vs_model       VS       439   2     1  214    50        0:0    1   24
+Dive3d models city part1 #0      vs_model       VS       436   2     1  214    50        0:0    1   24
 Dive3d models city part1 #0      vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d models city part2 #0      fs_model       FS       161   4     0   39    32        0:0    0    3
 Dive3d models city part2 #0      vs_model       VS       396   2     1  191    47        0:0    1   21
 Dive3d models city part2 #0      vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d models city part3 #0      fs_model       FS       134   4     0   26    31        0:0    0    3
-Dive3d models city part3 #0      vs_model       VS       423   2     1  203    48        0:0    1   25
+Dive3d models city part3 #0      vs_model       VS       419   2     1  203    48        0:0    1   25
 Dive3d models city part3 #0      vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d sealed models city part0 #0 fs_model       FS       183   4     0   36    31        0:0    0   14
-Dive3d sealed models city part0 #0 vs_model       VS       418   2     1  199    49        0:0    1   25
+Dive3d sealed models city part0 #0 vs_model       VS       416   2     1  199    49        0:0    1   25
 Dive3d sealed models city part0 #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d sealed models city part1 #0 fs_model       FS       572   2     0  164    44        0:0    0   26
-Dive3d sealed models city part1 #0 vs_model       VS       439   2     1  214    50        0:0    1   24
+Dive3d sealed models city part1 #0 vs_model       VS       436   2     1  214    50        0:0    1   24
 Dive3d sealed models city part1 #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d sealed models city part2 #0 fs_model       FS       161   4     0   39    32        0:0    0    3
 Dive3d sealed models city part2 #0 vs_model       VS       396   2     1  191    47        0:0    1   21
 Dive3d sealed models city part2 #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d sealed models city part3 #0 fs_model       FS       134   4     0   26    31        0:0    0    3
-Dive3d sealed models city part3 #0 vs_model       VS       423   2     1  203    48        0:0    1   25
+Dive3d sealed models city part3 #0 vs_model       VS       419   2     1  203    48        0:0    1   25
 Dive3d sealed models city part3 #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d corners #0                fs_mask        FS         8   4     0    0     0        0:0    0    3
 Dive3d corners #0                vs_mask        VS        74   4     0   40    10        0:0    0    1
@@ -438,11 +440,11 @@ Dive3d fading models material6 free sway #0 fs_model       FS        94   4     
 Dive3d fading models material6 free sway #0 vs_model       VS       190   4     0   96    26        0:0    0    6
 Dive3d fading models material6 free sway #0 vs_model       VS-bin    91   4     0   49    20        0:0    1    0
 Dive3d fading models material6 free sway #1 fs_model       FS        94   4     0   38    16        0:0    1    2
-Dive3d fading models material6 free sway #1 vs_model       VS       190   4     0   97    26        0:0    0    5
-Dive3d fading models material6 free sway #1 vs_model       VS-bin    91   4     0   47    20        0:0    1    0
+Dive3d fading models material6 free sway #1 vs_model       VS       178   4     0   96    26        0:0    0    5
+Dive3d fading models material6 free sway #1 vs_model       VS-bin    83   4     0   46    20        0:0    1    1
 Dive3d fading models material6 free any-anim #0 fs_model       FS        94   4     0   38    16        0:0    1    2
-Dive3d fading models material6 free any-anim #0 vs_model       VS       667   2     0  274    50        0:0    0   47
-Dive3d fading models material6 free any-anim #0 vs_model       VS-bin   591   2     0  223    47        0:0    1   47
+Dive3d fading models material6 free any-anim #0 vs_model       VS       450   2     0  208    47        0:0    0   28
+Dive3d fading models material6 free any-anim #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
 Dive3d glass material0 anim0 #0  fs_glass       FS        53   4     0    4    17        0:0    0    3
 Dive3d glass material0 anim0 #0  vs_model       VS       313   2     1  154    44        0:0    1   21
 Dive3d glass material0 anim0 #0  vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -450,26 +452,23 @@ Dive3d glass material0 anim4 #0  fs_glass       FS        53   4     0    4    1
 Dive3d glass material0 anim4 #0  vs_model       VS       345   2     1  165    44        0:0    1   21
 Dive3d glass material0 anim4 #0  vs_model       VS-bin    92   4     0   49    20        0:0    1    1
 Dive3d glass material7 anim5 #0  fs_glass       FS       193   2     0   57    40        0:0    0    2
-Dive3d glass material7 anim5 #0  vs_model       VS       467   2     1  215    46        0:0    1   26
-Dive3d glass material7 anim5 #0  vs_model       VS-bin   119   4     0   62    23        0:0    1    2
+Dive3d glass material7 anim5 #0  vs_model       VS       458   2     1  208    48        0:0    1   27
+Dive3d glass material7 anim5 #0  vs_model       VS-bin   103   4     0   55    22        0:0    1    4
 Dive3d glass material3 anim0 #0  fs_glass       FS       148   4     0   39    23        0:0    0   10
 Dive3d glass material3 anim0 #0  vs_model       VS       314   2     1  155    44        0:0    1   21
 Dive3d glass material3 anim0 #0  vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d glass material9 anim10 #0 fs_glass       FS        85   4     0   14    28        0:0    0    3
-Dive3d glass material9 anim10 #0 vs_model       VS       531   2     1  234    50        0:0    2   26
-Dive3d glass material9 anim10 #0 vs_model       VS-bin   199   4     0   98    29        0:0    1    2
+Dive3d glass material9 anim10 #0 vs_model       VS       517   2     1  228    49        0:0    2   27
+Dive3d glass material9 anim10 #0 vs_model       VS-bin   181   4     0   90    30        0:0    1    1
 Dive3d glass material10 anim11 #0 fs_glass       FS       169   4     0   34    30        0:0    0    2
-Dive3d glass material10 anim11 #0 vs_model       VS       476   2     1  212    47        0:0    1   24
-Dive3d glass material10 anim11 #0 vs_model       VS-bin   122   4     0   59    23        0:0    1    0
+Dive3d glass material10 anim11 #0 vs_model       VS       408   2     1  192    49        0:0    1   27
+Dive3d glass material10 anim11 #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d glass material0 anim0 salon #0 fs_glass       FS        48   4     0    4    16        0:0    0    2
-Dive3d glass material0 anim0 salon #0 vs_model       VS       252   4     0  103    32        0:0    1    5
+Dive3d glass material0 anim0 salon #0 vs_model       VS       249   4     0  103    32        0:0    1    5
 Dive3d glass material0 anim0 salon #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d sprites #0                fs_sprite      FS        56   4     0   13    15        0:0    0    1
-Dive3d sprites #0                vs_sprite      VS       489   2     0  202    41        0:0    2   52
-Dive3d sprites #0                vs_sprite      VS-bin   311   4     0  123    26        0:0    1   31
-Dive3d bubbles #0                fs_sprite      FS        56   4     0   13    15        0:0    0    1
-Dive3d bubbles #0                vs_sprite      VS       318   2     0  167    38        0:0    0    1
-Dive3d bubbles #0                vs_sprite      VS-bin   214   2     0  118    27        0:0    0    0
+Dive3d sprites #0                vs_sprite      VS        70   4     0   46     8        0:0    0    1
+Dive3d sprites #0                vs_sprite      VS-bin    57   4     0   34     6        0:0    0    0
 Dive3d shadows #0                fs_shadow      FS        34   4     0    1     9        0:0    0    1
 Dive3d shadows #0                vs_shadow      VS       110   4     0   65    20        0:0    0    1
 Dive3d shadows #0                vs_shadow      VS-bin    94   4     0   50    11        0:0    1    1

@@ -346,8 +346,9 @@ fn water_ceiling(dir: vec3<f32>, t: f32) -> vec3<f32> {
     let up = max(dir.y, 0.002);
     let reach = clamp(-g.camera.y / up, 0.0, 180.0);
     let at = g.camera.xz + dir.xz * reach;
-    // Beyond the sea's sight the surface is the water's own haze.
-    let haze = fog_toward(dir * reach);
+    // Beyond the sea's sight the surface is the water's own haze:
+    // `fog_toward(dir * reach)`, for a `dir` of unit length.
+    let haze = fog_of(reach * (1.0 - UP_CLEAR * smooth01(0.0, 0.4, dir.y)));
     let open = water_at(dir);
     if (haze > 0.995) {
         return open;

@@ -26,15 +26,16 @@ Exit status: 0 ok, 1 a shader failed one of the above, 2 no shaders at all
 """
 import sys
 
-STAGES = ("FS", "VS", "VS-bin")
+STAGES = ("FS", "VS", "VS-bin", "CS")
 # A shader is listed as grown past this ratio, by at least MIN_GROWTH
 # instructions (a few added to a tiny shader are nothing).
 GROWTH = 1.25
 MIN_GROWTH = 20
-# The most instructions a shader drawn every frame may have, by stage: a
+# The most instructions a shader run every frame may have, by stage (CS: a
+# compute pass, once an item): a
 # little over the largest there are (2026-12-28). A shader over these needs
 # splitting, not a higher budget.
-BUDGET = {"FS": 1250, "VS": 1300, "VS-bin": 750}
+BUDGET = {"FS": 1250, "VS": 1300, "VS-bin": 750, "CS": 1250}
 # Entry points run once, to bake a map, which the budget leaves alone.
 BAKES = ("fs_bake_", "vs_bake_")
 

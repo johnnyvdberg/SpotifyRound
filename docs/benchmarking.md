@@ -132,7 +132,13 @@ Keeping shaders small. What has grown them, and what fixed it:
   so every vertex pays for it: the salon's lighting nearly doubled every lit model's vertex
   shader; the bubbles' path did the same to every sprite's. Give that kind its own pipeline
   (an `override` it branches on, the instances sorted or flagged so the CPU draws them apart):
-  `SALON` and `BUBBLES` in `scene.wesl`, `MODEL == 9` for the starbase's orbiters.
+  `SALON` in `scene.wesl`, `MODEL == 9` for the starbase's orbiters.
+- Work that is the same for every vertex of an item, in its vertex shader. The Pi runs a vertex
+  shader for every vertex, and twice (binning, then drawing), so do it once a frame in a compute
+  pass (`PerItem` in `dive3d/mod.rs`) and let the draw read the result as its instances:
+  `cs_sprites` works out each sprite's path, light and fade (`vs_sprite` only places the
+  corners), `cs_pose` folds whatever moves a whole model into its matrix (a hinged shell or a
+  beating flipper then draws through the still pipeline).
 - A per-vertex test written as an `if`. The salon's cull of the sprites cost 125-240 vertex
   instructions as a branch and almost nothing as arithmetic (`step`, pushing `z` behind the eye).
 - A function worked out several times over in one invocation. The city bake summed four calls of

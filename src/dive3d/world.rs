@@ -353,7 +353,7 @@ pub mod material {
 
 // Sprite kinds.
 const MOTE: f32 = 0.0;
-pub const BUBBLE: f32 = 1.0;
+const BUBBLE: f32 = 1.0;
 const GLOW: f32 = 2.0;
 const EMBER: f32 = 3.0;
 
