@@ -289,6 +289,12 @@ pub struct Light {
     pub colour: [f32; 3],
     /// The shader's flicker phase; zero means steady.
     pub phase: f32,
+    /// Lights the seabed alone, through its light map (`FloorLight`), and is
+    /// never one of the eight lights the models take: the many small glows
+    /// on the floor (colonies, lamps, lava), which would crowd the big
+    /// lights out of the models' eight, and cost the seabed only the few
+    /// texels each covers.
+    pub floor_only: bool,
 }
 
 /// Animations, as the vertex shader knows them.
@@ -2362,6 +2368,7 @@ impl Frame {
             range,
             colour,
             phase: 0.0,
+            floor_only: false,
         });
     }
 
@@ -2375,6 +2382,26 @@ impl Frame {
             range,
             colour,
             phase,
+            floor_only: false,
+        });
+    }
+
+    /// A small light on the seabed only ([`Light::floor_only`]), flickering
+    /// with `phase` unless it is zero: the glow a lamp, a colony or a lava
+    /// strip throws on the floor round it. A range much under the light
+    /// map's texel and a half (0.35) is smeared out by it.
+    fn floor_glow(&mut self, pos: [f32; 3], range: f32, colour: [f32; 3], phase: f32) {
+        // Faded with the edge of the reach of what is being placed.
+        let colour = colour.map(|c| c * edge());
+        if colour.iter().all(|&c| c < 0.002) {
+            return;
+        }
+        self.lights.push(Light {
+            pos,
+            range,
+            colour,
+            phase,
+            floor_only: true,
         });
     }
 }
@@ -4755,6 +4782,7 @@ fn bloom_garden(f: &mut Frame, _w: &World, site: GardenSite) {
         f.glass(Model::Tube, between(root, top, 0.006), [0.16, 0.52, 0.55])
             .moving(anim::WRITHE, yaw, 0.01, 0.9);
         f.sprite(top, 0.02, [0.18, 0.46, 0.38], GLOW);
+        f.floor_glow(top, 0.35, [0.30, 0.95, 0.80], 0.0);
     }
 }
 
@@ -4857,6 +4885,7 @@ fn trench(w: &World, f: &mut Frame) {
                 .moving(anim::SWAY, yaw, 0.04, 0.7)
                 .glowing(0.12)
                 .grounded();
+                f.floor_glow([x, y + h * 0.6, z], 0.35, [0.60, 0.36, 0.24], 0.0);
             } else if pick < 0.8 {
                 // A crinoid: a stalk and a crown of feathery arms.
                 let h = 0.2 + 0.12 * hash(ix, iz, 516);
@@ -4983,6 +5012,11 @@ fn trench(w: &World, f: &mut Frame) {
             rate,
             0.0,
         );
+        // What it throws on the rock: the low ones a pool, the high none.
+        if p[1] - y < 1.0 {
+            let k = a * 1.3;
+            f.floor_glow(p, 0.45, hue.map(|v| v * k), phase + 0.5);
+        }
     }
 }
 
@@ -7195,6 +7229,12 @@ fn gallery(w: &World, f: &mut Frame) {
                     1.0,
                     1.0,
                 );
+                f.floor_glow(
+                    hang,
+                    1.0,
+                    [1.6 * show, 1.05 * show, 0.47 * show],
+                    hash(i, 10, 1700) * TAU + 0.5,
+                );
             }
         }
         let end = i == 0 || i == bays;
@@ -7389,6 +7429,12 @@ fn room(w: &World, f: &mut Frame, x: f32, floor: f32, i: i32) {
             h(22) * TAU,
             1.0,
             1.0,
+        );
+        f.floor_glow(
+            lamp,
+            0.55,
+            [1.4 * show, 0.9 * show, 0.42 * show],
+            h(22) * TAU + 0.5,
         );
     }
     // The ceiling: whole, holed where the stair goes up, or fallen.
@@ -8545,6 +8591,7 @@ fn halls(w: &World, f: &mut Frame) {
                         1.1,
                         1.0,
                     );
+                    f.floor_glow([x, y + 0.08, p[2]], 0.7, [2.1, 0.6, 0.12], h(k, 901) * TAU);
                     for e in 0..3 {
                         f.ember_sprite(
                             [
@@ -8635,6 +8682,7 @@ fn halls(w: &World, f: &mut Frame) {
                         0.4 + 0.6 * h(k, 916),
                         0.0,
                     );
+                    f.floor_glow(q, 0.45, tint.map(|v| v * 0.75), h(k, 915) * TAU);
                 }
                 // Tube worms in a clump on the floor before the wall: pale
                 // stalks with glowing crowns.
@@ -8650,6 +8698,12 @@ fn halls(w: &World, f: &mut Frame) {
                     f.put(Model::Cylinder, between(p, tip, 0.012), [0.62, 0.60, 0.52]);
                     f.glow_sprite(tip, 0.03, [0.9, 0.25, 0.35], h(k, 921) * TAU, 0.8, 0.0);
                 }
+                f.floor_glow(
+                    [bed[0], bed[1] + 0.15, bed[2]],
+                    0.5,
+                    [1.05, 0.24, 0.36],
+                    1.3,
+                );
                 // A still pool in the floor, lit from below by what lives in
                 // it: it holds the colonies' light as a sheet of green.
                 let pool = ground(hall.x + 0.2, wide * 0.55);
@@ -8990,6 +9044,7 @@ fn cave_props(w: &World, f: &mut Frame) {
                 // the camera clock, as the nooks are in the static cache.
                 if k % 3 == 0 {
                     f.glow_sprite(tip, 0.03, [0.9, 0.75, 1.65], k as f32 * 2.1, 1.3, 0.0);
+                    f.floor_glow(tip, 0.45, [0.36, 0.27, 0.72], k as f32 * 2.1);
                 }
             }
         }
@@ -14199,7 +14254,9 @@ fn abyss_glow(w: &World, f: &mut Frame) {
         } else {
             [0.10, 0.75, 0.62]
         };
-        // A colony is a few lights in a patch on the rock.
+        // A colony is a few lights in a patch on the rock. No light of its
+        // own on the rock (`Frame::floor_glow`): the abyss's rock is so dark
+        // that one bright enough to show would not look like the abyss.
         for k in 0..3 {
             let h = |n: u32| hash(ix, iz, 1604 + k * 4 + n);
             let p = [x + (h(0) - 0.5) * 0.18, 0.0, z + (h(1) - 0.5) * 0.18];

@@ -146,6 +146,9 @@ Keeping shaders small. What has grown them, and what fixed it:
   counts. Mind the map's resolution: at the finest seabed spacing (512 texels a side) the jellies'
   wide lights made the splat cost about eighty times the loop it replaced; at 128 it is about
   five times the loop in the brightest seas, and with no light near the map is not drawn.
+  Small glows on the floor (`Frame::floor_glow`, `Light::floor_only`) go to the map alone:
+  a light of range 0.5 covers about 250 texels, so dozens cost less than one jelly, and they
+  never crowd the big lights out of the eight the models take.
 - A per-vertex test written as an `if`. The salon's cull of the sprites cost 125-240 vertex
   instructions as a branch and almost nothing as arithmetic (`step`, pushing `z` behind the eye).
 - A function worked out several times over in one invocation. The city bake summed four calls of

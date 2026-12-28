@@ -799,6 +799,10 @@ struct Ground {
     // How much living reef covers the coral's seabed here, from the
     // fraction of the tile's layer (`terrain::REEF_SHARE`).
     @location(8) reef: f32,
+    // The point lights' share of `light` that shows through the fog beyond
+    // where the rock itself does: light carries `LIGHT_SIGHT` times as far,
+    // so a glowing colony on a far wall lights a patch of it out of the dark.
+    @location(9) lamp: vec3<f32>,
 };
 
 @vertex
@@ -839,8 +843,11 @@ fn vs_terrain(
             vec3<f32>(0.55, 0.92, 0.86) * sun * max(dot(n, g.sun.xyz) * 0.75 + 0.25, 0.0) * 1.5
             + vec3<f32>(0.05, 0.10, 0.12) * (0.35 + 0.65 * (n.y * 0.5 + 0.5)) * (sun * 2.0 + 0.25)
         );
+        out.lamp = vec3<f32>(0.0);
     } else {
-        out.light = open_light(world, n) + floor_light(world);
+        let lamp = floor_light(world);
+        out.light = open_light(world, n) + lamp;
+        out.lamp = lamp * max(out.fog.a - fog_of(length(world - g.camera.xyz) / LIGHT_SIGHT), 0.0);
     }
     out.light += glow.rgb * (city * CITY_SPILL);
     return out;
@@ -899,7 +906,7 @@ fn fs_terrain(in: Ground) -> @location(0) vec4<f32> {
         colour,
         in.fog.rgb,
         max(in.fog.a, smooth01(10.0, 35.0, length(in.world - g.camera.xyz)) * 0.55),
-    );
+    ) + albedo * in.lamp;
     // Underwater grade: the water takes the colour out of the distance and
     // lifts the blue, folded into the fog mix that was already happening.
     if (switched(32u)) {

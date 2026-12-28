@@ -4619,7 +4619,7 @@ fn globals(w: &World, frame: &Frame) -> Globals {
         cam[1] + out[1] * 1.5,
         cam[2] + out[2] * 1.5,
     ];
-    let mut lights: Vec<_> = frame.lights.iter().collect();
+    let mut lights: Vec<_> = frame.lights.iter().filter(|l| !l.floor_only).collect();
     lights.sort_by(|a, b| {
         let score = |l: &&world::Light| {
             let d = [
@@ -6265,7 +6265,7 @@ mod tests {
         // per-vertex point-light loop currently does for every model vertex.
         let instances: usize = frame.solid.iter().map(Vec::len).sum::<usize>()
             + frame.glass.iter().map(Vec::len).sum::<usize>();
-        let lights = &frame.lights;
+        let lights: Vec<_> = frame.lights.iter().filter(|l| !l.floor_only).collect();
         let begun = std::time::Instant::now();
         for _ in 0..100 {
             let mut sum = 0.0f32;

@@ -49,8 +49,8 @@ Dive3d water, cheap #0           vs_background  VS-bin    33   4     0   23     
 Dive3d water, shimmer #0         fs_background_shimmer FS       196   4     0   71    19        0:0    0   11
 Dive3d water, shimmer #0         vs_background  VS        36   4     0   24     6        0:0    0    1
 Dive3d water, shimmer #0         vs_background  VS-bin    33   4     0   23     7        0:0    0    0
-Dive3d seabed #0                 fs_terrain     FS       109   4     0   21    27        0:0    0    1
-Dive3d seabed #0                 vs_terrain     VS       323   2     0  170    45        0:0    1   11
+Dive3d seabed #0                 fs_terrain     FS       118   4     0   24    30        0:0    0    1
+Dive3d seabed #0                 vs_terrain     VS       355   2     0  175    49        0:0    1   18
 Dive3d seabed #0                 vs_terrain     VS-bin    54   4     0   26    14        0:0    1    2
 Dive3d models plain free still #0 fs_model       FS        87   4     0    7    28        0:0    0    2
 Dive3d models plain free still #0 vs_model       VS       396   2     1  191    47        0:0    1   21
