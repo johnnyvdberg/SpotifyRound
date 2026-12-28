@@ -432,6 +432,12 @@ are built on the CPU already; static light could be baked into them).
 **Expected gain.** Beyond early-Z, unmeasured; at most the 1.4 ms median that remains of the
 seabed's cost, and the CHEAP_TERRAIN bound says the vertex lighting is only ~0.1 ms of it.
 
+**Since (2026-12-28).** The point lights now reach the seabed through a light map drawn each
+frame (`FloorLight`), and `vs_terrain` is 323 instructions. The map takes every light, not the
+nearest four, and is there for that; it cannot save more than the ~0.1 ms above, and in the seas
+with many wide lights (jellies, lures) its splat costs more than the loop did. Time it on the Pi
+with `DIVE3D_SKIP=2` against the previous commit before counting it as a gain.
+
 ### 3.6 Sprites: the vents' plumes
 
 **Evidence.** Leaving all sprites out saves 0.43 ms median but up to 4.10 ms. By kind

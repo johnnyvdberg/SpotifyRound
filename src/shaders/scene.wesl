@@ -40,7 +40,8 @@ struct Globals {
     levels: vec4<f32>,
     // x: world seed; y: lava glow; z: share of the lava cave; w: share of ice.
     world: vec4<f32>,
-    // x: point lights in use.
+    // x: point lights in use; yz: the middle of the seabed's light map
+    // (`floor_light`), x and z; w: half its side, 0 with none.
     counts: vec4<f32>,
     // rgb: what the water above the window leaves of daylight's colours,
     // having taken its red first, then its green.
@@ -81,6 +82,10 @@ struct Globals {
 // Their normals (`textures::Painted::normals`): x across the tile and y up
 // it, 0..1 about one half.
 @group(0) @binding(16) var fine_normals: texture_2d_array<f32>;
+// The point lights on the seabed this frame (`floor_light`), and the seabed
+// they light, drawn from above: its height, and its normal (`fs_floor_map`).
+@group(0) @binding(17) var light_map: texture_2d<f32>;
+@group(0) @binding(18) var floor_map: texture_2d<f32>;
 // Textures store 0..1.6 as 0..1, so they can brighten as well as darken.
 const TEXTURE_RANGE: f32 = 1.6;
 // log2 of the surfaces' size, `textures::SIZE`.
@@ -484,6 +489,11 @@ fn salon_light(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 
 // Sun, sky, searchlight and point lights on a surface at `p` facing `n`.
 fn light_at(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    return open_light(p, n) + point_lights(p, n);
+}
+
+// Sun, sky and searchlight on a surface at `p` facing `n`.
+fn open_light(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let below = max(g.levels.x - p.y, 0.0);
     let sun = g.sun.w * exp(-below * 0.22);
     var light = vec3<f32>(0.55, 0.92, 0.86) * sun * max(dot(n, g.sun.xyz) * 0.75 + 0.25, 0.0) * 1.5;
@@ -497,7 +507,117 @@ fn light_at(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let d = length(to);
     let cone = smooth01(0.82, 0.95, dot(to / d, g.lamp.xyz));
     light += vec3<f32>(1.0, 0.92, 0.76) * g.lamp.w * cone * (max(dot(n, -to / d), 0.0) * 0.8 + 0.2) / (1.0 + d * d * 0.05) * 2.2;
-    return light + point_lights(p, n);
+    return light;
+}
+
+// One point light at `light` (xyz, w its range), of colour `colour`, on a
+// surface at `p` facing `n`: `point_lights`' term, without its flicker, for
+// the light map. The loop keeps its own copy, which culls a light before
+// working out its flicker: written through this, every model's vertex
+// shader grew by up to thirty instructions.
+fn point_light(light: vec4<f32>, colour: vec3<f32>, p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let lv = light.xyz - p;
+    let r = light.w;
+    let d2 = dot(lv, lv);
+    // Beyond four ranges a light's falloff is exactly zero.
+    if (d2 >= 16.0 * r * r) {
+        return vec3<f32>(0.0);
+    }
+    let fall = 1.0 / (1.0 + d2 / (r * r)) * (1.0 - smooth01(r * 2.0, r * 4.0, sqrt(d2)));
+    return colour * fall * (max(dot(n, lv * inverseSqrt(max(d2, 1e-6))), 0.0) * 0.8 + 0.2);
+}
+
+// The point lights on the seabed at `p`, from this frame's light map: every
+// light that reaches it, not only the four `point_lights` takes, worked out
+// once a texel of the floor under it (`fs_light_splat`) rather than at every
+// vertex. Nothing beyond the map, which covers the sea's sight.
+fn floor_light(p: vec3<f32>) -> vec3<f32> {
+    let half = g.counts.w;
+    if (half <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let uv = (p.xz - g.counts.yz) / half * 0.5 + 0.5;
+    // Faded over the map's last twentieth, so no edge shows.
+    let inside = 1.0 - smooth01(0.45, 0.5, max(abs(uv.x - 0.5), abs(uv.y - 0.5)));
+    return textureSampleLevel(light_map, caustic_sampler, uv, 0.0).rgb * inside;
+}
+
+// The seabed from above, for the light map (`floor`): its tiles drawn
+// orthographically over the map's square, the highest surface kept.
+struct FloorTexel {
+    @builtin(position) position: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) height: f32,
+};
+
+// Where the map's square puts a point of the seabed (x, z), in clip space:
+// its rows run with z.
+fn floor_clip(xz: vec2<f32>) -> vec2<f32> {
+    let uv = (xz - g.counts.yz) / g.counts.w * 0.5 + 0.5;
+    return vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+}
+
+@vertex
+fn vs_floor_map(@location(0) world: vec3<f32>, @location(1) normal: vec3<f32>) -> FloorTexel {
+    var out: FloorTexel;
+    // Higher is nearer (`terrain::LOWEST`..`HIGHEST`): where the levels'
+    // tiles overlap, and over their skirts, the top one is kept.
+    out.position = vec4<f32>(floor_clip(world.xz), clamp((world.y + 16.0) / 24.0, 0.0, 1.0), 1.0);
+    out.normal = normal;
+    out.height = world.y;
+    return out;
+}
+
+@fragment
+fn fs_floor_map(in: FloorTexel) -> @location(0) vec4<f32> {
+    // The normal's x and z; its y is the rest of a unit vector, always up.
+    let n = normalize(in.normal);
+    return vec4<f32>(in.height, n.x, n.z, 1.0);
+}
+
+// A point light drawn as a square over its reach on the map, adding its
+// light to every texel of the seabed under it.
+struct Splat {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) light: vec4<f32>,
+    @location(1) @interpolate(flat) colour: vec4<f32>,
+};
+
+@vertex
+fn vs_light_splat(
+    @builtin(vertex_index) index: u32,
+    @location(0) light: vec4<f32>,
+    @location(1) colour: vec4<f32>,
+) -> Splat {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+    );
+    var out: Splat;
+    // Four ranges, where its falloff reaches zero (`point_light`).
+    out.position = vec4<f32>(floor_clip(light.xz + corners[index] * light.w * 4.0), 0.0, 1.0);
+    out.light = light;
+    var flicker = 1.0;
+    if (colour.w > 0.0001) {
+        flicker = 0.8 + 0.2 * sin(g.camera.w * 1.9 + colour.w);
+    }
+    out.colour = vec4<f32>(colour.rgb * flicker, 0.0);
+    return out;
+}
+
+@fragment
+fn fs_light_splat(in: Splat) -> @location(0) vec4<f32> {
+    let texel = vec2<i32>(in.position.xy);
+    let under = textureLoad(floor_map, texel, 0);
+    if (under.a < 0.5) {
+        return vec4<f32>(0.0);
+    }
+    // The texel's middle on the seabed, as `floor_clip` placed it.
+    let size = vec2<f32>(textureDimensions(floor_map));
+    let uv = (vec2<f32>(texel) + 0.5) / size;
+    let xz = g.counts.yz + (vec2<f32>(uv.x, 1.0 - uv.y) * 2.0 - 1.0) * g.counts.w;
+    let n = vec3<f32>(under.g, sqrt(max(1.0 - under.g * under.g - under.b * under.b, 0.0)), under.b);
+    return vec4<f32>(point_light(in.light, in.colour.rgb, vec3<f32>(xz.x, under.r, xz.y), n), 1.0);
 }
 
 // The point lights alone on a surface at `p` facing `n`: lava pools, lamps
@@ -720,7 +840,7 @@ fn vs_terrain(
             + vec3<f32>(0.05, 0.10, 0.12) * (0.35 + 0.65 * (n.y * 0.5 + 0.5)) * (sun * 2.0 + 0.25)
         );
     } else {
-        out.light = light_at(world, n);
+        out.light = open_light(world, n) + floor_light(world);
     }
     out.light += glow.rgb * (city * CITY_SPILL);
     return out;

@@ -139,6 +139,13 @@ Keeping shaders small. What has grown them, and what fixed it:
   `cs_sprites` works out each sprite's path, light and fade (`vs_sprite` only places the
   corners), `cs_pose` folds whatever moves a whole model into its matrix (a hinged shell or a
   beating flipper then draws through the still pipeline).
+- Work that is the same for every vertex near the same place. The seabed's point lights were a
+  loop over four lights at every terrain vertex; `FloorLight` draws the floor from above into a
+  map each frame and splats each light over its reach onto it, and `vs_terrain` reads one texel
+  (`floor_light`). The cost follows the lights' footprints, not the vertices, and every light
+  counts. Mind the map's resolution: at the finest seabed spacing (512 texels a side) the jellies'
+  wide lights made the splat cost about eighty times the loop it replaced; at 128 it is about
+  five times the loop in the brightest seas, and with no light near the map is not drawn.
 - A per-vertex test written as an `if`. The salon's cull of the sprites cost 125-240 vertex
   instructions as a branch and almost nothing as arithmetic (`step`, pushing `z` behind the eye).
 - A function worked out several times over in one invocation. The city bake summed four calls of
