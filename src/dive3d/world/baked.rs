@@ -91,6 +91,11 @@ pub fn bake_here(bakes: bool) {
     BAKES.set(bakes);
 }
 
+/// Whether this thread bakes the chunks it reads that are not baked yet.
+pub fn bakes_here() -> bool {
+    BAKES.get()
+}
+
 /// `work`, baking what it reads that is not baked yet, whatever this
 /// thread does otherwise.
 pub fn baking<T>(work: impl FnOnce() -> T) -> T {
@@ -153,24 +158,124 @@ impl Baked {
         value
     }
 
-    /// Bake the chunk at `key` and keep it, letting the farthest go if too
-    /// many are kept. Two threads asking at once each bake it; the first
-    /// kept is the one both use from then on, and they are the same.
-    fn bake(&self, key: Key, exact: impl Fn(f32, f32) -> f32) -> Chunk {
-        let _span = tracing::trace_span!("seabed bake").entered();
-        let (x0, z0) = (key.0 * CELLS as i32, key.1 * CELLS as i32);
-        let chunk: Chunk = (0..SIDE * SIDE)
-            .map(|n| {
-                let (i, j) = ((n % SIDE) as i32, (n / SIDE) as i32);
-                // As the frame's own four samples are worked out, where
-                // it does not bake: from the same whole texel numbers.
-                exact((x0 + i) as f32 * TEXEL, (z0 + j) as f32 * TEXEL)
-            })
-            .collect();
-        let mut chunks = self.chunks.write().expect("a bake panicked");
-        if chunks.len() >= KEPT {
-            chunks.retain(|k, _| (k.0 - key.0).pow(2) + (k.1 - key.1).pow(2) <= REACH * REACH);
+    /// The height at lattice point (i, j) (at `TEXEL` times each): baked,
+    /// or worked out from `exact` where it is not, without baking it. The
+    /// terrain's vertices, whose every level's spacing is a whole number of
+    /// texels, are these points.
+    pub fn sample(&self, i: i32, j: i32, exact: impl Fn(f32, f32) -> f32) -> f32 {
+        let n = CELLS as i32;
+        let key = (i.div_euclid(n), j.div_euclid(n));
+        let at = (j.rem_euclid(n) as usize) * SIDE + i.rem_euclid(n) as usize;
+        let last = LAST.with_borrow(|last| {
+            last.iter()
+                .flatten()
+                .find_map(|(id, k, chunk)| (*id == self.id && *k == key).then(|| chunk[at]))
+        });
+        if let Some(value) = last {
+            return value;
         }
-        chunks.entry(key).or_insert(chunk).clone()
+        let kept = self
+            .chunks
+            .read()
+            .expect("a bake panicked")
+            .get(&key)
+            .cloned();
+        match kept {
+            Some(chunk) => {
+                let value = chunk[at];
+                LAST.with_borrow_mut(|last| {
+                    last.rotate_right(1);
+                    last[0] = Some((self.id, key, chunk));
+                });
+                value
+            }
+            None => exact(i as f32 * TEXEL, j as f32 * TEXEL),
+        }
     }
+
+    /// Bake every chunk within `reach` of (x, z) that is not baked yet:
+    /// across the cores when there are many, as for the first build of a
+    /// visit, which would otherwise bake two hundred one after another;
+    /// here when there are a few, as for each build after.
+    pub fn prefetch(&self, x: f32, z: f32, reach: f32, exact: impl Fn(f32, f32) -> f32 + Sync) {
+        let side = TEXEL * CELLS as f32;
+        let span =
+            |c: f32| ((c - reach) / side).floor() as i32..=((c + reach) / side).floor() as i32;
+        let missing: Vec<Key> = {
+            let chunks = self.chunks.read().expect("a bake panicked");
+            span(x)
+                .flat_map(|i| span(z).map(move |j| (i, j)))
+                .filter(|k| !chunks.contains_key(k))
+                .collect()
+        };
+        if missing.is_empty() {
+            return;
+        }
+        let _span = tracing::trace_span!("seabed prefetch").entered();
+        let threads = if missing.len() < 8 {
+            1
+        } else {
+            std::thread::available_parallelism().map_or(1, |n| n.get())
+        };
+        let baked: Vec<(Key, Chunk)> = if threads < 2 {
+            missing.iter().map(|&k| (k, fill(k, &exact))).collect()
+        } else {
+            let share = missing.len().div_ceil(threads);
+            std::thread::scope(|scope| {
+                let exact = &exact;
+                let parts: Vec<_> = missing
+                    .chunks(share)
+                    .map(|keys| {
+                        scope.spawn(move || {
+                            keys.iter()
+                                .map(|&k| (k, fill(k, exact)))
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                parts
+                    .into_iter()
+                    .flat_map(|p| p.join().expect("a bake panicked"))
+                    .collect()
+            })
+        };
+        let centre = ((x / side).floor() as i32, (z / side).floor() as i32);
+        let mut chunks = self.chunks.write().expect("a bake panicked");
+        for (key, chunk) in baked {
+            keep(&mut chunks, centre, key, chunk);
+        }
+    }
+
+    /// Bake the chunk at `key` and keep it. Two threads asking at once each
+    /// bake it; the first kept is the one both use from then on, and they
+    /// are the same.
+    fn bake(&self, key: Key, exact: impl Fn(f32, f32) -> f32) -> Chunk {
+        let chunk = fill(key, &exact);
+        let mut chunks = self.chunks.write().expect("a bake panicked");
+        keep(&mut chunks, key, key, chunk)
+    }
+}
+
+/// The chunk at `key`, worked out from `exact`.
+fn fill(key: Key, exact: &impl Fn(f32, f32) -> f32) -> Chunk {
+    let _span = tracing::trace_span!("seabed bake").entered();
+    let (x0, z0) = (key.0 * CELLS as i32, key.1 * CELLS as i32);
+    (0..SIDE * SIDE)
+        .map(|n| {
+            let (i, j) = ((n % SIDE) as i32, (n / SIDE) as i32);
+            // As the frame's own samples are worked out, where it does not
+            // bake: from the same whole texel numbers.
+            exact((x0 + i) as f32 * TEXEL, (z0 + j) as f32 * TEXEL)
+        })
+        .collect()
+}
+
+/// Keep `chunk` at `key`, letting those farther than [`REACH`] from
+/// `centre` go if too many are kept; the one kept there, which is `chunk`
+/// unless another thread kept its own first.
+fn keep(chunks: &mut HashMap<Key, Chunk>, centre: Key, key: Key, chunk: Chunk) -> Chunk {
+    if chunks.len() >= KEPT {
+        chunks.retain(|k, _| (k.0 - centre.0).pow(2) + (k.1 - centre.1).pow(2) <= REACH * REACH);
+    }
+    chunks.entry(key).or_insert(chunk).clone()
 }

@@ -20,7 +20,7 @@ use super::textures::Surface;
 use crate::voyage::{BIOMES, Biome};
 
 mod baked;
-pub use baked::leave_baking;
+pub use baked::{TEXEL, bake_here, bakes_here, leave_baking};
 mod museum;
 pub mod salon;
 pub use museum::{Tour, museum_ahead, museum_reach, tour};
@@ -1066,6 +1066,18 @@ impl Seabed {
         self.baked.height(x, z, |x, z| self.ground_exact(x, z))
     }
 
+    /// The seabed's height at lattice point (i, j), [`baked::TEXEL`] apart:
+    /// baked, or exact where nothing is baked yet, which is the same.
+    pub fn lattice(&self, i: i32, j: i32) -> f32 {
+        self.baked.sample(i, j, |x, z| self.ground_exact(x, z))
+    }
+
+    /// Bake the seabed within `reach` of (x, z) before it is asked for.
+    fn prefetch(&self, x: f32, z: f32, reach: f32) {
+        self.baked
+            .prefetch(x, z, reach, |x, z| self.ground_exact(x, z));
+    }
+
     /// The seabed's height at (x, z), exactly as `ground` in the shader: the
     /// biome's depth, the heightmap's relief and grain, the shape each biome
     /// gives its floor, a little fine roughness and the mountains that rise in
@@ -1102,24 +1114,36 @@ impl Seabed {
         // brine flats almost leave them out, so the salt plain runs to the
         // water instead of ending at a sharp pyramid, and the drowned city
         // keeps them low, so its far towers stand where the hills would.
-        let far = smooth(9.0, 26.0, off)
-            * (0.15
-                + 0.65
-                    * ridges
-                    * (0.65 * vnoise(x * 0.16, z * 0.16 + 3.0, 4)
-                        + 0.35 * vnoise(x * 0.47, z * 0.43, 6)))
-            * Self::by_biome(
-                &g,
-                [
-                    1.0, 1.0, 1.0, 0.8, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.15, 1.0, 0.3, 1.0,
-                    1.0, 0.6, 0.5,
-                ],
-            );
+        // Their noise only where they rise: most of what is placed lies
+        // nearer the corridor than that.
+        let distant = smooth(9.0, 26.0, off);
+        let far = if distant > 0.0 {
+            distant
+                * (0.15
+                    + 0.65
+                        * ridges
+                        * (0.65 * vnoise(x * 0.16, z * 0.16 + 3.0, 4)
+                            + 0.35 * vnoise(x * 0.47, z * 0.43, 6)))
+                * Self::by_biome(
+                    &g,
+                    [
+                        1.0, 1.0, 1.0, 0.8, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.15, 1.0, 0.3, 1.0,
+                        1.0, 0.6, 0.5,
+                    ],
+                )
+        } else {
+            0.0
+        };
         // The lava cave's massif, rising either side of its tunnel.
-        let mut massif = b.weight(CAVE) as f32
-            * MASSIF
-            * smooth(tunnel_wide(x) * 1.05, tunnel_wide(x) * 1.8, off)
-            * (0.85 + 0.3 * vnoise(x * 0.4, z * 0.4, 5));
+        let molten = b.weight(CAVE) as f32;
+        let mut massif = if molten > 0.0 {
+            molten
+                * MASSIF
+                * smooth(tunnel_wide(x) * 1.05, tunnel_wide(x) * 1.8, off)
+                * (0.85 + 0.3 * vnoise(x * 0.4, z * 0.4, 5))
+        } else {
+            0.0
+        };
         // Cut back to the floor where a side passage runs into it. Only here:
         // the shader's `ground` beds models in the sand, and nothing it beds
         // stands in a passage.
@@ -3007,6 +3031,9 @@ const CACHE_SIGHT: f32 = 0.25;
 /// again every few frames; placed for a cone this much wider it is built a
 /// dozen times instead.
 const CACHE_TURN_INDOORS: f32 = 0.25;
+/// How far round the window the seabed is baked before the still scenery
+/// is placed: the farthest sight, short of the baked chunks' reach.
+const PREFETCH: f32 = 16.0;
 /// How much of its margins the static cache uses before the next is placed
 /// on its own thread: the rest, a second or so, is the build's time.
 const CACHE_EARLY: f32 = 0.75;
@@ -3086,6 +3113,12 @@ macro_rules! placer {
 fn place_static(world: &World, exact: bool, mut frame: Frame) -> (Placed, Frame) {
     let _span = tracing::trace_span!("static scenery").entered();
     let placed = Placed::wanted(world);
+    // The ground it will stand things on, baked first, across the cores
+    // when there is much of it (`baked`).
+    let p = world.pose.pos;
+    world
+        .seabed
+        .prefetch(p[0], p[2], world.cull().min(PREFETCH) + 1.0);
     let wood = carried(Surface::Wood, 1.5);
     let marble = fixed(Surface::Marble, 3.0);
     let rock = fixed(Surface::Rock, 3.0);
@@ -13696,6 +13729,8 @@ mod tests {
                 (seabed.ground(x, z) - seabed.ground_exact(x, z)).abs() < 1e-4,
                 "off at the sample ({x}, {z})"
             );
+            // The terrain's vertices read the same, baked or not.
+            assert_eq!(seabed.lattice(i, j), seabed.ground_exact(x, z));
             // Over the coral: the blue hole's walls, falling six units in a
             // few texels, are as faceted baked as the drawn seabed is.
             let (x, z) = (x0 + k as f32 * 0.002, (k % 97) as f32 * 0.11 - 5.0);

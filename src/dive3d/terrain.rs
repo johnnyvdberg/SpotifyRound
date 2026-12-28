@@ -431,6 +431,9 @@ fn shade(
 
 /// One tile, by level and column and row of that level's tiles.
 type Key = (usize, i32, i32);
+/// A tile built: its vertices, and the centre and radius of a sphere
+/// around them.
+type Built = (Vec<Point>, [f32; 3], f32);
 
 struct Tile {
     slot: u32,
@@ -534,7 +537,18 @@ impl Terrain {
             keep
         });
 
+        // The tiles drawn, and those to build: wanted, not built, and within
+        // a bound around every height the seabed can have of the view, so
+        // tiles out of view are not built.
         let mut drawn = Vec::new();
+        let draw = |t: &Tile, drawn: &mut Vec<(f32, u32)>| {
+            if w.visible(t.centre, t.radius) {
+                let d = [t.centre[0] - c[0], t.centre[1] - c[1], t.centre[2] - c[2]];
+                let reach = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - t.radius;
+                drawn.push((reach, t.slot));
+            }
+        };
+        let mut missing = Vec::new();
         for (level, [x, z]) in squares.iter().enumerate() {
             let size = tile(level);
             let spacing = spacings[level];
@@ -544,59 +558,93 @@ impl Terrain {
                     if !wanted(&key) {
                         continue;
                     }
-                    // A bound around every height the seabed can have first, so
-                    // tiles out of view are not built.
-                    if !self.tiles.contains_key(&key) {
-                        let middle = [
-                            (i as f32 + 0.5) * size,
-                            (LOWEST + HIGHEST) * 0.5,
-                            (j as f32 + 0.5) * size,
-                        ];
-                        let rise = (HIGHEST - LOWEST) * 0.5 + SKIRT * spacing;
-                        if !w.visible(middle, (size * size * 0.5 + rise * rise).sqrt()) {
-                            continue;
-                        }
-                        let Some(slot) = self.free.pop() else {
-                            continue;
-                        };
-                        let (points, centre, radius) = build(w, spacing, i, j);
-                        upload(slot, &points);
-                        self.tiles.insert(
-                            key,
-                            Tile {
-                                slot,
-                                centre,
-                                radius,
-                            },
-                        );
+                    if let Some(t) = self.tiles.get(&key) {
+                        draw(t, &mut drawn);
+                        continue;
                     }
-                    let t = &self.tiles[&key];
-                    if w.visible(t.centre, t.radius) {
-                        let d = [t.centre[0] - c[0], t.centre[1] - c[1], t.centre[2] - c[2]];
-                        let reach = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - t.radius;
-                        drawn.push((reach, t.slot));
+                    let middle = [
+                        (i as f32 + 0.5) * size,
+                        (LOWEST + HIGHEST) * 0.5,
+                        (j as f32 + 0.5) * size,
+                    ];
+                    let rise = (HIGHEST - LOWEST) * 0.5 + SKIRT * spacing;
+                    if w.visible(middle, (size * size * 0.5 + rise * rise).sqrt()) {
+                        missing.push(key);
                     }
                 }
             }
+        }
+        missing.truncate(self.free.len());
+        for (key, (points, centre, radius)) in built(w, &spacings, &missing) {
+            let slot = self.free.pop().expect("one free for each");
+            upload(slot, &points);
+            let t = Tile {
+                slot,
+                centre,
+                radius,
+            };
+            draw(&t, &mut drawn);
+            self.tiles.insert(key, t);
         }
         drawn.sort_by(|a, b| a.0.total_cmp(&b.0));
         drawn.into_iter().map(|(_, slot)| slot).collect()
     }
 }
 
+/// The tiles `keys` (level, i, j), built: here when there are a few, and
+/// across the cores when the boat crosses a coarser level's tile and a row
+/// of them is wanted at once, which built here took up to a dozen
+/// milliseconds in that frame. The threads bake the seabed as this one
+/// does, or leave it as this one does (`world::baked`).
+fn built(w: &World, spacings: &[f32], keys: &[Key]) -> Vec<(Key, Built)> {
+    let one = |&(level, i, j): &Key| ((level, i, j), build(w, spacings[level], i, j));
+    if keys.len() < 8 {
+        return keys.iter().map(one).collect();
+    }
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let _span = tracing::trace_span!("terrain tiles").entered();
+    let bakes = world::bakes_here();
+    let share = keys.len().div_ceil(threads);
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = keys
+            .chunks(share)
+            .map(|keys| {
+                scope.spawn(move || {
+                    world::bake_here(bakes);
+                    keys.iter().map(one).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|p| p.join().expect("a tile's build panicked"))
+            .collect()
+    })
+}
+
 /// Tile (i, j) of `level`: its vertices, and the centre and radius of a
 /// sphere around them.
-fn build(w: &World, s: f32, i: i32, j: i32) -> (Vec<Point>, [f32; 3], f32) {
+fn build(w: &World, s: f32, i: i32, j: i32) -> Built {
     let (x0, z0) = (i * QUADS as i32, j * QUADS as i32);
     // Heights with a border one vertex wide, for the normals at the edges:
     // the same central differences, a spacing either way, as the lattice's.
     let border = SIDE + 2;
     let mut heights = vec![0.0f32; border * border];
+    // Every level's spacing is a whole number of the baked seabed's texels,
+    // so its vertices are the baked samples, read rather than worked out
+    // where they are baked (`world::baked`); the benchmark's old spacing
+    // is not, and works them out.
+    let texels = s / world::TEXEL;
+    let step = texels.round() as i32;
+    let on_lattice = (texels - step as f32).abs() < 1e-3;
     for b in 0..border {
         for a in 0..border {
-            let x = (x0 + a as i32 - 1) as f32 * s;
-            let z = (z0 + b as i32 - 1) as f32 * s;
-            heights[b * border + a] = w.seabed.ground_exact(x, z);
+            let (u, v) = (x0 + a as i32 - 1, z0 + b as i32 - 1);
+            heights[b * border + a] = if on_lattice {
+                w.seabed.lattice(u * step, v * step)
+            } else {
+                w.seabed.ground_exact(u as f32 * s, v as f32 * s)
+            };
         }
     }
     let h = |a: usize, b: usize| heights[(b + 1) * border + a + 1];
