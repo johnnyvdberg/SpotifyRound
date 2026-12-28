@@ -3332,19 +3332,12 @@ impl Nautilus {
                 .is_some_and(|(c, _, _)| {
                     (world.pose.pos[1] - c[1]).hypot(world.pose.pos[2] - c[2]) < world::TUNNEL * 0.7
                 });
-        let mut uniforms = globals(&world, &self.frame);
-        uniforms.ice = [
-            self.ice_origin[0],
-            self.ice_origin[1],
-            1.0 / ICE_BAKE_SIZE,
-            0.0,
-        ];
         // The seabed's light map, drawn only while a light reaches the
         // seabed drawn: with none, `vs_terrain` reads nothing and the map's
-        // passes are left out.
-        let middle = [uniforms.floor_map[0], uniforms.floor_map[1]];
+        // passes are left out. Without it the models take every light
+        // through their loop (`Frame::model_lights`).
+        let middle = FloorLight::middle(world.pose.pos);
         let floor_lights = if self.skips(part::LIGHTS) {
-            uniforms.counts[0] = 0.0;
             0
         } else {
             self.floor_light
@@ -3354,6 +3347,16 @@ impl Nautilus {
             && !tiles.is_empty()
             && !self.skips(part::SEA)
             && !self.skips(part::TERRAIN);
+        let mut uniforms = globals(&world, &self.frame, light_map);
+        if self.skips(part::LIGHTS) {
+            uniforms.counts[0] = 0.0;
+        }
+        uniforms.ice = [
+            self.ice_origin[0],
+            self.ice_origin[1],
+            1.0 / ICE_BAKE_SIZE,
+            0.0,
+        ];
         if rebuilt {
             self.floor_light.rebuilt();
         }
@@ -4522,7 +4525,8 @@ fn water_tone(d: f32) -> [f32; 3] {
     mix3(c, [0.002, 0.009, 0.020], soft(0.66, 1.08, d))
 }
 
-fn globals(w: &World, frame: &Frame) -> Globals {
+/// The scene's uniforms; `map`, whether this frame has the light map.
+fn globals(w: &World, frame: &Frame, map: bool) -> Globals {
     let pose: Pose = w.pose;
     let depth = 1.0 - (-(pose.depth as f32) / 7.0).exp();
     let here = Biome::in_order(f64::from(pose.pos[0]), &w.seabed.order);
@@ -4679,7 +4683,7 @@ fn globals(w: &World, frame: &Frame) -> Globals {
         cam[1] + out[1] * 1.5,
         cam[2] + out[2] * 1.5,
     ];
-    let mut lights: Vec<_> = frame.model_lights().collect();
+    let mut lights: Vec<_> = frame.model_lights(map).collect();
     lights.sort_by(|a, b| {
         let score = |l: &world::Light| {
             let d = [
@@ -4687,7 +4691,10 @@ fn globals(w: &World, frame: &Frame) -> Globals {
                 l.pos[1] - ahead[1],
                 l.pos[2] - ahead[2],
             ];
-            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() / l.range
+            let score = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() / l.range;
+            // The hull's lamps light what passes close by: after the lights
+            // that reach the view's middle (`world::Light::hull`).
+            if l.hull { score + 2.0 } else { score }
         };
         score(a).total_cmp(&score(b))
     });
@@ -6326,7 +6333,7 @@ mod tests {
         // per-vertex point-light loop currently does for every model vertex.
         let instances: usize = frame.solid.iter().map(Vec::len).sum::<usize>()
             + frame.glass.iter().map(Vec::len).sum::<usize>();
-        let lights: Vec<_> = frame.model_lights().collect();
+        let lights: Vec<_> = frame.model_lights(true).collect();
         let begun = std::time::Instant::now();
         for _ in 0..100 {
             let mut sum = 0.0f32;

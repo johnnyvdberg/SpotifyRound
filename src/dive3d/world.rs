@@ -297,6 +297,9 @@ pub struct Light {
     /// there would crowd the big lights out of the models' eight. The seabed
     /// takes every light through its map whatever this is.
     pub low: f32,
+    /// One of the lamps on the Nautilus's flanks ([`hull_lights`]): the
+    /// models' loop takes it only after the lights that reach the view.
+    pub hull: bool,
 }
 
 /// Work out how low each of `lights` is over the seabed (`Light::low`),
@@ -305,7 +308,9 @@ fn settle_lights(world: &World, lights: &mut [Light]) {
     for l in lights {
         if l.low < 1.0 {
             let above = l.pos[1] - world.ground(l.pos[0], l.pos[2]);
-            l.low = 1.0 - smooth(0.6, 1.4, above);
+            // One well under the ground's surface is in a hollow or a
+            // passage the map's floor does not have: the loop's.
+            l.low = (1.0 - smooth(0.6, 1.4, above)) * smooth(-0.6, -0.2, above);
         }
     }
 }
@@ -2412,16 +2417,21 @@ impl Frame {
             colour,
             phase,
             low: if on_floor { 1.0 } else { 0.0 },
+            hull: false,
         });
     }
 
-    /// The lights the models take their eight from: each but those on the
-    /// floor, dimmed by the share of it the light map gives them.
-    pub fn model_lights(&self) -> impl Iterator<Item = Light> + '_ {
-        self.lights.iter().filter(|l| l.low < 0.999).map(|l| Light {
-            colour: l.colour.map(|c| c * (1.0 - l.low)),
-            ..*l
-        })
+    /// The lights the models take their eight from. With the light `map`,
+    /// each but those on the floor, dimmed by the share of it the map gives
+    /// them; without it, every light whole.
+    pub fn model_lights(&self, map: bool) -> impl Iterator<Item = Light> + '_ {
+        self.lights
+            .iter()
+            .filter(move |l| !map || l.low < 0.999)
+            .map(move |l| Light {
+                colour: l.colour.map(|c| if map { c * (1.0 - l.low) } else { c }),
+                ..*l
+            })
     }
 }
 
@@ -12822,10 +12832,10 @@ const HULL_LIGHTS: [f32; BIOMES] = [
     0.0, 0.7, 0.6, 0.0,
 ];
 
-/// The lamps along the hull either side of the window, lighting the floor
+/// The lamps on the hull's flanks, port and starboard, lighting the floor
 /// and what swims past beside the boat in the dark seas. They ride with the
-/// boat, so they are placed each frame; a little outboard of the glass and
-/// below it, so they light the water outside and not the frame.
+/// hull, so they are placed each frame; outboard of it and below its
+/// middle, so they light the water and not the hull.
 fn hull_lights(w: &World, f: &mut Frame) {
     let here = w.biome(w.pose.pos[0], w.pose.pos[2]);
     let on: f32 = (0..BIOMES)
@@ -12834,17 +12844,17 @@ fn hull_lights(w: &World, f: &mut Frame) {
     if on < 0.01 {
         return;
     }
-    let [right, up, out] = w.pose.basis;
-    let c = w.pose.pos;
+    let [middle, _, up, port] = w.pose.hull;
     let k = 1.1 * on;
     for side in [-1.0f32, 1.0] {
-        let at = |a: usize| c[a] + right[a] * 1.3 * side - up[a] * 0.45 + out[a] * 0.3;
+        let at = |a: usize| middle[a] + port[a] * 1.8 * side - up[a] * 0.9;
         f.lights.push(Light {
             pos: [at(0), at(1), at(2)],
             range: 2.4,
             colour: [k, 0.9 * k, 0.72 * k],
             phase: 0.0,
             low: 0.0,
+            hull: true,
         });
     }
 }

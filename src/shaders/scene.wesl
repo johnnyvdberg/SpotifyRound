@@ -492,9 +492,10 @@ fn salon_light(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return light;
 }
 
-// Sun, sky, searchlight and point lights on a surface at `p` facing `n`.
+// Sun, sky, searchlight and point lights on a surface at `p` facing `n`:
+// the low lights through their map, the rest through the loop.
 fn light_at(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    return open_light(p, n) + point_lights(p, n);
+    return open_light(p, n) + point_lights(p, n) + model_floor_light(p);
 }
 
 // Sun, sky and searchlight on a surface at `p` facing `n`.
@@ -1334,7 +1335,7 @@ fn vs_model(v: Model, i: Instance) -> Lit {
                 + vec3<f32>(0.05, 0.10, 0.12) * (0.35 + 0.65 * (light_n.y * 0.5 + 0.5)) * (sun * 2.0 + 0.25)
             );
         } else {
-            light = light_at(world, light_n) + model_floor_light(world);
+            light = light_at(world, light_n);
         }
         out.albedo *= light;
         out.floor *= light;
@@ -1361,7 +1362,7 @@ fn vs_model(v: Model, i: Instance) -> Lit {
         if (dot(facing, g.camera.xyz - world) < 0.0) {
             facing = -facing;
         }
-        out.local_normal = colour + point_lights(world, facing) * out.albedo * 1.2;
+        out.local_normal = colour + (point_lights(world, facing) + model_floor_light(world)) * out.albedo * 1.2;
         // Where the rock still runs hot: broad patches whose cracks glow,
         // most of them low down, where the lava flowed last. A noise a
         // vertex, so no pixel pays for it.
