@@ -48,7 +48,7 @@ src/
 ├── dive3d/            idle scene: the Nautilus' voyage, rasterised in 3D
 │   ├── mod.rs         renderer: passes, pipelines, lighting; draws the sea full-panel
 │   ├── helm.rs        how the boat moves: a 20 m hull's track, height, pitch, roll and clearances
-│   ├── heightmap.rs   the random seabed of each visit: rolling ground, ridges and canyons
+│   ├── heightmap.rs   the random seabed of each visit: rolling ground, ridges, canyons, beds, gullies
 │   ├── terrain.rs     the seabed in tiles, built as they come into view and dropped behind
 │   ├── textures.rs    the procedural surfaces: rock, planks, marble, scales, coral, basalt…
 │   ├── world.rs       what is in the water each frame: features, swimmers, lights, sprites

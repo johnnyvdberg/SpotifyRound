@@ -159,7 +159,7 @@ fn at<const N: usize>(map: &[[f32; N]], i: usize, j: usize, di: i32, dj: i32) ->
 pub fn generate(seed: u64) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
     let salt = (seed % 1_000_003) as i32 * 16;
     // Warp the domain, so the ground wanders instead of lying in a grid.
-    let wander = warp(salt + 1, 1.0 / 20.0, 3, 2.5);
+    let wander = warp(salt + 1, 1.0 / 20.0, 3, 3.5);
     let mut rolling = fractal(salt + 2, FractalType::FBm, 4.0 / PERIOD, 4);
     // Less of the finer octaves than FastNoiseLite's default half: silt
     // has smoothed the small hummocks away.
@@ -173,6 +173,8 @@ pub fn generate(seed: u64) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
     // and pitted rock underfoot, coarse enough that every terrain level
     // still samples it rather than aliasing it.
     let grain = fractal(salt + 5, FractalType::FBm, 16.0 / PERIOD, 3);
+    // Where the rock lies in beds, stepping down in ledges and mesas.
+    let bedded = fractal(salt + 6, FractalType::FBm, 2.0 / PERIOD, 2);
     let raw = bake(SIZE, |x, z| {
         let (_, _, w) = shift(&wander, x, z);
         let roll = rolling.get_noise_3d(w[0], w[1], w[2]);
@@ -181,6 +183,8 @@ pub fn generate(seed: u64) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
         let canyon = 1.0 - (course.abs() / CANYON).min(1.0);
         let h = (roll * ROLL + ridge * ridge * ridge * 0.8 - canyon * canyon * 0.9) * SCALE + LIFT;
         let p = cylinder(x, z);
+        let beds = smooth(0.0, 0.45, bedded.get_noise_3d(p[0], p[1], p[2]));
+        let h = h + (terrace(h, BED) - h) * beds * 0.85;
         [h, grain.get_noise_3d(p[0], p[1], p[2]) * GRAIN]
     });
     // Soften the finest grain a touch, as silt would.
@@ -192,6 +196,7 @@ pub fn generate(seed: u64) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
                 (h(0, 0) * 4.0 + h(1, 0) + h(-1, 0) + h(0, 1) + h(0, -1)) / 8.0;
         }
     }
+    let smoothed = erode(&smoothed, salt);
     let mut map = vec![[0.0f32; 4]; SIZE * SIZE];
     for j in 0..SIZE {
         for i in 0..SIZE {
@@ -209,6 +214,95 @@ pub fn generate(seed: u64) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
     (map, forms(salt))
 }
 
+/// `h` stepped in beds `step` high: a flat tread, then a steep riser over
+/// the last part of the step, as bedded rock weathers.
+fn terrace(h: f32, step: f32) -> f32 {
+    let k = h / step;
+    let f = k.floor();
+    (f + smooth(0.55, 0.95, k - f)) * step
+}
+
+/// Gullies cut down every slope of `height`, each texel's own: across a
+/// mosaic of cells [`GULLY`] to the tile, a wave runs from each cell's
+/// point along the slope's contour, so its crests and troughs run down the
+/// fall line, and the cells' waves blend by nearness (the erosion filter
+/// Rune Johansen and Clay John describe). The cells divide the tile, so it
+/// stays seamless; there is no flow to follow, so every texel is worked out
+/// alone and in parallel. Two octaves, the finer half the size; the level
+/// ground has none.
+fn erode(height: &[f32], salt: i32) -> Vec<f32> {
+    // The slope the gullies run down, over a unit or so, so they follow the
+    // hill and not its own grain.
+    let reach = 4;
+    let grad = |i: usize, j: usize| {
+        let h = |di: i32, dj: i32| {
+            let x = (i as i32 + di).rem_euclid(SIZE as i32) as usize;
+            let y = (j as i32 + dj).rem_euclid(SIZE as i32) as usize;
+            height[y * SIZE + x]
+        };
+        let span = 2.0 * reach as f32 * TEXEL;
+        [
+            (h(reach, 0) - h(-reach, 0)) / span,
+            (h(0, reach) - h(0, -reach)) / span,
+        ]
+    };
+    let mut out = height.to_vec();
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let rows = SIZE.div_ceil(threads);
+    std::thread::scope(|scope| {
+        for (k, chunk) in out.chunks_mut(rows * SIZE).enumerate() {
+            let grad = &grad;
+            scope.spawn(move || {
+                for (n, h) in chunk.iter_mut().enumerate() {
+                    let (i, j) = (n % SIZE, k * rows + n / SIZE);
+                    let g = grad(i, j);
+                    let fall = (g[0] * g[0] + g[1] * g[1]).sqrt();
+                    let steep = smooth(0.04, 0.3, fall);
+                    if steep <= 0.0 {
+                        continue;
+                    }
+                    // Along the contour: the waves vary along it, so their
+                    // crests run down the slope.
+                    let along = [-g[1] / fall, g[0] / fall];
+                    let (x, z) = (i as f32 * TEXEL, j as f32 * TEXEL);
+                    let coarse = gully(x, z, along, GULLY, salt);
+                    let fine = gully(x, z, along, GULLY * 2, salt + 1);
+                    *h += steep * (GULLY_DEPTH * coarse + 0.5 * GULLY_DEPTH * fine);
+                }
+            });
+        }
+    });
+    out
+}
+
+/// One octave of [`erode`]'s gullies at (x, z): `cells` to the tile, waves
+/// along `along`, -1 in a gully's bed to 1 on the spur between.
+fn gully(x: f32, z: f32, along: [f32; 2], cells: i32, salt: i32) -> f32 {
+    let scale = cells as f32 / PERIOD;
+    let (px, pz) = (x * scale, z * scale);
+    let (cx, cz) = (px.floor(), pz.floor());
+    let (fx, fz) = (px - cx, pz - cz);
+    let (mut sum, mut weight) = (0.0, 0.0);
+    for dj in -1..=1 {
+        for di in -1..=1 {
+            let ci = (cx as i32 + di).rem_euclid(cells);
+            let cj = (cz as i32 + dj).rem_euclid(cells);
+            let h = (ci as u32).wrapping_mul(0x9e37_79b9)
+                ^ (cj as u32).wrapping_mul(0x85eb_ca6b)
+                ^ salt as u32;
+            let h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
+            let jx = (h & 0xffff) as f32 / 65_535.0 - 0.5;
+            let jz = (h >> 16) as f32 / 65_535.0 - 0.5;
+            let ox = di as f32 + 0.8 * jx - fx;
+            let oz = dj as f32 + 0.8 * jz - fz;
+            let w = (-2.0 * (ox * ox + oz * oz)).exp();
+            sum += (TAU * (ox * along[0] + oz * along[1])).cos() * w;
+            weight += w;
+        }
+    }
+    sum / weight
+}
+
 /// Weights that bring FastNoiseLite's fields to the spread of the value
 /// noise the seabed was first tuned on, so every sea's `RELIEF` and shapes
 /// keep their measure.
@@ -217,6 +311,12 @@ const LIFT: f32 = 0.11;
 const SCALE: f32 = 1.18;
 const CANYON: f32 = 0.09;
 const GRAIN: f32 = 1.0;
+/// The beds' height, in the heightmap's -1..1.
+const BED: f32 = 0.22;
+/// The coarser gullies' cells to the tile: one every 1.6 units.
+const GULLY: i32 = 40;
+/// How deep the coarser gullies cut on a steep slope, either way.
+const GULLY_DEPTH: f32 = 0.07;
 
 /// The forms tile ([`Form`]).
 fn forms(salt: i32) -> Vec<[f32; 4]> {
