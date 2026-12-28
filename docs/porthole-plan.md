@@ -139,7 +139,15 @@ moving shapes, so a sight costs pixels only where it is.
 hops, the birds' glides, the bolt's branches, the spray) from simple curves with a little
 noise.
 
-**What the shader gets:**
+**As built:** the sights are drawn into a layer of their own before the view each frame
+(`Lens::render_layered`): every moving part is a quad over the part of the glass it covers,
+drawn by its kind's own small pipeline (`fs_sight_*`: scenery, ship, bolt, splash, fish, bird,
+streak), and `fs_main` reads the layer once, at the pixel the glass bends its view to, so
+drops refract the sights and the mist hides them. The horizon's landmarks moved there too,
+with their reflections, which took the skyline out of the view's pipelines. This replaces the
+slots-and-masks plan below.
+
+**What the shader gets (the first plan):**
 - Up to 8 sight slots in the uniforms: kind, bearing and range on the sea, age, and a few
   parameters each.
 - Splash and spray particles share the raindrops' list (64 in all).

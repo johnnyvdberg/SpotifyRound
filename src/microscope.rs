@@ -571,6 +571,7 @@ impl Microscope {
                 .each_ref()
                 .map(|c| &c[..]),
             None,
+            None,
         );
         Ok(Self {
             lens,

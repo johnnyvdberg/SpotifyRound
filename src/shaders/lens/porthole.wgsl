@@ -77,22 +77,34 @@ struct Params {
     // A lighthouse on the horizon (in fog): its bearing, which way its
     // beam points (0 at the ship), and how bright it shows.
     beacon: vec4<f32>,
-    // What stands on the horizon: bearing, half its width, height (sine of
-    // elevation), kind (0 an island, 1 to 2 an iceberg tabular to peaked, 2 a ship); how many,
-    // the aurora's strength, how much the ship's lamps show, seconds.
-    scenery: array<vec4<f32>, 4>,
+    // Spare; the aurora's strength, how much ships' lamps show, seconds.
     scene_look: vec4<f32>,
     // The mist over the glass at a change of stop: its colour and how
     // thick; the radius it has cleared back to from the rim.
     mist: vec4<f32>,
     mist_edge: vec4<f32>,
+    // The shapes drawn into the sight layer (`porthole_sights.wgsl`).
+    shapes: array<Shape, SHAPES>,
 };
+
+// A shape in the sight layer: the rectangle of the glass it covers (field
+// units, low corner then high), and what its kind makes of three more.
+struct Shape {
+    area: vec4<f32>,
+    a: vec4<f32>,
+    b: vec4<f32>,
+    c: vec4<f32>,
+};
+
+const SHAPES: u32 = 24u;
 
 @group(0) @binding(0) var<uniform> u: Params;
 // The cloud strip (`fs_bake_clouds`), and below it the wave tile
 // (`fs_bake_waves`).
 @group(0) @binding(1) var baked: texture_2d<f32>;
 @group(0) @binding(2) var baked_sampler: sampler;
+// The sights drawn this frame, premultiplied (`fs_sight_*`).
+@group(0) @binding(3) var sights: texture_2d<f32>;
 
 // Which condition this pipeline draws (`Condition` in porthole.rs): each
 // keeps only what it shows.
@@ -243,15 +255,6 @@ fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
         }
     }
     let az = atan2(d.x, d.z);
-    if ((high_latitude() || landfall()) && d.y < 0.03) {
-        let shape = skyline(az, d.y);
-        if (shape.a > 0.0) {
-            col = mix(col, shape.rgb, shape.a);
-            if (shape.a >= 1.0) {
-                return mix(col, u.horizon.rgb, 0.35);
-            }
-        }
-    }
     if (AURORA && u.scene_look.y > 0.0 && d.y > 0.02) {
         col += aurora(az, d.y);
     }
@@ -284,78 +287,6 @@ fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
         col += beacon(az, d.y);
     }
     return col;
-}
-
-// What stands on the horizon at bearing `az`, if it reaches elevation `e`:
-// its colour, and how much of the pixel it covers.
-fn skyline(az: f32, e: f32) -> vec4<f32> {
-    let pixel = u.frame.w * u.optics.x;
-    var out = vec4<f32>(0.0);
-    for (var i = 0; i < i32(u.scene_look.x); i++) {
-        let s = u.scenery[i];
-        let x = (az - s.x) / s.y;
-        if (abs(x) >= 1.0) {
-            continue;
-        }
-        // Rough along its top: the wave tile's height, read along a line,
-        // and its slope there.
-        let grain = wave_tile(vec2<f32>(az * 9.0, f32(i) * 0.37));
-        let rough = grain.w;
-        // Which way the light falls across it (+1 from the right), and how
-        // high up it the pixel is.
-        let side = sign(u.light.x - s.x);
-        let up = clamp(e / max(s.z, 1e-4), 0.0, 1.0);
-        // Its face: gullies, crags or facets across it, up and along.
-        let face = wave_tile(vec2<f32>(az * 6.0, e * 40.0) + f32(i) * 0.29);
-        let crag = (face.x * side + 0.5 * face.y) * 2.5;
-        var h: f32;
-        var colour: vec3<f32>;
-        if (landfall() && s.w < 0.5) {
-            // An island: hills, the higher in the middle, wooded and dark
-            // against the sky, hazed by the distance.
-            let big = wave_tile(vec2<f32>(az * 2.2, 0.71));
-            let small = wave_tile(vec2<f32>(az * 4.7, 0.23));
-            let lumps = 0.75 * big.w + 0.25 * small.w;
-            let hills = 0.25 + 0.75 * smoothstep(0.25, 0.7, lumps);
-            let across = 1.0 - x * x;
-            h = s.z * across * (1.6 - 0.6 * across) * hills * (0.9 + 0.1 * rough);
-            // The slopes turned to the light lit, the others in shade,
-            // with the ridges' gullies; hazier down by the water.
-            let slope = (0.75 * big.x + 0.5 * small.x) * side;
-            let facing = clamp(0.5 - 3.0 * slope * up - crag, 0.0, 1.0) * u.light.w;
-            let dark = u.cloud_shade.rgb * 0.3;
-            colour = mix(dark, u.cloud_lit.rgb * 0.55, facing * 0.6);
-            colour = mix(colour, u.horizon.rgb, 0.3 + 0.25 * (1.0 - up));
-        } else if (high_latitude()) {
-            // An iceberg: flat-topped and steep-sided, white on the side
-            // the light falls on, blue in its shade.
-            // Some tabular, some peaked.
-            let peak = mix(1.0, 1.0 - abs(x), s.w - 1.0);
-            h = s.z * smoothstep(1.0, 0.75, abs(x)) * peak * (0.8 + 0.2 * rough);
-            // Its faces: the half turned to the light lit, broken by its
-            // facets, blue in the shade and at the waterline.
-            let lit = clamp(select(0.3, 0.95, x * side > 0.0) - 0.3 * crag, 0.0, 1.0);
-            colour = mix(vec3<f32>(0.3, 0.48, 0.6) * u.cloud_lit.rgb, u.cloud_lit.rgb * 1.1, lit * (0.75 + 0.25 * up));
-        } else {
-            // A ship hull down: a low hull and a block amidships; her
-            // lamps at night.
-            let hull = select(0.35, 1.0, abs(x - 0.1) < 0.28);
-            h = s.z * hull * smoothstep(1.0, 0.9, abs(x));
-            colour = u.cloud_shade.rgb * 0.25;
-            // Her lamps are lit once the sun has gone.
-            if (!SUN) {
-                let lamp = min(abs(x - 0.1), abs(x + 0.7)) * s.y;
-                let lamp_h = e - s.z * select(0.4, 1.15, abs(x - 0.1) < 0.1);
-                let glow = exp(-(lamp * lamp + lamp_h * lamp_h) / (pixel * pixel * 2.0));
-                out = vec4<f32>(max(out.rgb, vec3<f32>(1.0, 0.85, 0.6) * glow * u.scene_look.z * 3.0), max(out.a, min(glow * u.scene_look.z, 1.0)));
-            }
-        }
-        let cover = smoothstep(h + pixel, h - pixel, e);
-        if (cover > out.a) {
-            out = vec4<f32>(colour, cover);
-        }
-    }
-    return out;
 }
 
 // The aurora at bearing `az`, elevation `e`: curtains hanging from a wavy
@@ -764,6 +695,10 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     if (on_sea) {
         col = sea_over(water, col);
     }
+    // The sights, over the sea and the sky, seen through the glass.
+    let pixel = vec2<f32>(u.frame.x + bent.x * u.frame.z, u.frame.y - bent.y * u.frame.z);
+    let sight = textureSampleLevel(sights, baked_sampler, pixel / (2.0 * u.frame.xy), 0.0);
+    col = col * (1.0 - sight.a) + sight.rgb;
     if (rain_shown()) {
         // The streaks, and the wet glass dulling what is behind it.
         col += u.cloud_lit.rgb * 0.08 * rain_streaks(p);

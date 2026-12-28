@@ -48,6 +48,24 @@ pub struct Baking<'a> {
     pub parts: &'a [(&'a str, [u32; 4])],
 }
 
+/// A layer a scene draws each frame before the frame itself, which the
+/// frame then reads at binding 3: small shapes (`kinds`, each a fragment
+/// entry point with `vs_sight` as its vertex shader) drawn as instanced
+/// quads over transparent, premultiplied, so each costs pixels only where it
+/// is ([`Lens::render_layered`]).
+pub struct Layering<'a> {
+    pub kinds: &'a [&'a str],
+}
+
+struct Layer {
+    view: wgpu::TextureView,
+    /// One a kind.
+    pipelines: Vec<wgpu::RenderPipeline>,
+    /// Binds a stand-in for the layer, which cannot be read while it is
+    /// drawn into.
+    group: wgpu::BindGroup,
+}
+
 /// A texture a scene bakes into and its frames sample.
 struct Bake {
     view: wgpu::TextureView,
@@ -72,6 +90,7 @@ pub struct Lens {
     bind_group: wgpu::BindGroup,
     frames: Vec<Frame>,
     bake: Option<Bake>,
+    layer: Option<Layer>,
 }
 
 impl Lens {
@@ -80,7 +99,8 @@ impl Lens {
     /// pipeline for each of `variants`, its override constants. With `bake`,
     /// a texture its parts' entry points draw into ([`Lens::bake`]) and
     /// `fs_main` reads at bindings 1 and 2; without,
-    /// they are bound to a texel that is never read.
+    /// they are bound to a texel that is never read. With `layer`, the
+    /// layer's texture at binding 3, likewise.
     pub fn new(
         gpu: &Graphics,
         label: &'static str,
@@ -88,6 +108,7 @@ impl Lens {
         uniform_size: u64,
         variants: &[&[(&str, f64)]],
         bake: Option<Baking>,
+        layer: Option<Layering>,
     ) -> Self {
         let device = &gpu.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -123,6 +144,16 @@ impl Lens {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -134,6 +165,7 @@ impl Lens {
                         vs: &str,
                         fs: &str,
                         format: wgpu::TextureFormat,
+                        blend: Option<wgpu::BlendState>,
                         constants: &[(&str, f64)]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -149,8 +181,9 @@ impl Lens {
                     entry_point: Some(fs),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        // Every pixel drawn is painted, opaque.
-                        blend: None,
+                        // Every pixel drawn is painted, opaque, but the
+                        // layer's shapes.
+                        blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                     compilation_options: wgpu::PipelineCompilationOptions {
@@ -179,6 +212,7 @@ impl Lens {
                     "vs_main",
                     "fs_main",
                     wgpu::TextureFormat::Rgba8Unorm,
+                    None,
                     constants,
                 )
             })
@@ -219,7 +253,7 @@ impl Lens {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let group = |view: &wgpu::TextureView| {
+        let group = |view: &wgpu::TextureView, layer: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout: &layout,
@@ -235,6 +269,10 @@ impl Lens {
                     wgpu::BindGroupEntry {
                         binding: 2,
                         resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(layer),
                     },
                 ],
             })
@@ -255,16 +293,47 @@ impl Lens {
                     } else {
                         format!("{label} bake")
                     };
-                    (pipeline(&name, "vs_full", entry, BAKE_FORMAT, &[]), rect)
+                    (
+                        pipeline(&name, "vs_full", entry, BAKE_FORMAT, None, &[]),
+                        rect,
+                    )
                 })
                 .collect();
             Bake {
                 parts,
-                group: group(&stand_in),
+                group: group(&stand_in, &stand_in),
                 view,
             }
         });
-        let bind_group = group(bake.as_ref().map_or(&stand_in, |b| &b.view));
+        let baked = bake.as_ref().map_or(&stand_in, |b| &b.view);
+        let layer = layer.map(|layering| {
+            let view = texture(
+                label,
+                [SIZE, SIZE],
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            );
+            let pipelines = layering
+                .kinds
+                .iter()
+                .map(|&entry| {
+                    pipeline(
+                        &format!("{label} {entry}"),
+                        "vs_sight",
+                        entry,
+                        wgpu::TextureFormat::Rgba8Unorm,
+                        Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        &[],
+                    )
+                })
+                .collect();
+            Layer {
+                pipelines,
+                group: group(baked, &stand_in),
+                view,
+            }
+        });
+        let bind_group = group(baked, layer.as_ref().map_or(&stand_in, |l| &l.view));
         let frames = (0..SLOTS)
             .map(|_| {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -295,6 +364,7 @@ impl Lens {
             bind_group,
             frames,
             bake,
+            layer,
         }
     }
 
@@ -346,12 +416,48 @@ impl Lens {
         frame: usize,
         variant: usize,
     ) -> Result<()> {
+        self.render_layered(gpu, uniforms, frame, variant, &[])
+    }
+
+    /// As [`Lens::render`], first clearing the layer and drawing into it,
+    /// for each of `shapes`, its kind's quads for that range of instances.
+    pub fn render_layered(
+        &self,
+        gpu: &Graphics,
+        uniforms: &[u8],
+        frame: usize,
+        variant: usize,
+        shapes: &[(usize, std::ops::Range<u32>)],
+    ) -> Result<()> {
         gpu.queue.write_buffer(&self.uniforms, 0, uniforms);
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some(self.label),
             });
+        if let Some(layer) = &self.layer {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(self.label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &layer.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &layer.group, &[]);
+            for (kind, instances) in shapes {
+                pass.set_pipeline(&layer.pipelines[*kind]);
+                pass.draw(0..6, instances.clone());
+            }
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(self.label),
