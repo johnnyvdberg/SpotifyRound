@@ -71,9 +71,10 @@ sixteen-sided polygon round the field stop, the corners cleared to the window's 
   (`fs_bake_target`), in the dark middle of the slew where the stop begins, and each frame reads it
   where the telescope points, shimmer and all. The Moon's crater loop and the domain-warped gas
   run once a stop, not once a pixel a frame; the Moon is a touch softer for it (half a pixel).
-- **A pipeline a kind.** The frame's shader is specialised (`KIND`) to the baked layer, the
-  planets, the comet or the clusters, each holding only its own code: 994 to 1629 instructions
-  on the V3D, none spilling, where the one shader for everything had 5190 and spilled.
+- **A pipeline a kind.** The frame's shader is specialised (`KIND`, `VARIANT`) to the baked
+  layer, each planet, the comet or each cluster, each holding only its own code: 978 to 1233
+  instructions on the V3D, none spilling, where the one shader for everything had 5190 and
+  spilled.
 - **Only the stars there are.** The target's bright stars (at most twelve) are looped over as
   many as there are, each skipped where its glow has faded under a 10 000th.
 
