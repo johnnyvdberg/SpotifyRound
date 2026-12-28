@@ -69,8 +69,8 @@ component SceneTile inherits Rectangle {
 }
 
 // The screensaver chooser a swipe down on the player opens: the Earth turning,
-// the Nautilus' voyage, the solar tour, the telescope, the microscope, or any
-// at random. A tap outside closes it.
+// the Nautilus' voyage, the solar tour, the telescope, the microscope, the
+// porthole, or any at random. A tap outside closes it.
 export component ScenePicker inherits Rectangle {
     width: 1080px;
     height: 1080px;
@@ -150,7 +150,7 @@ export component ScenePicker inherits Rectangle {
     }
 
     SceneTile {
-        x: 540px - 20px - self.width;
+        x: 540px - self.width * 1.5 - 20px;
         y: 570px;
         label: "Observatory";
         picture: @image-url("../images/scenes/observatory.png");
@@ -163,7 +163,7 @@ export component ScenePicker inherits Rectangle {
     }
 
     SceneTile {
-        x: 540px + 20px;
+        x: 540px - self.width / 2;
         y: 570px;
         label: "Microscope";
         picture: @image-url("../images/scenes/microscope.png");
@@ -172,6 +172,19 @@ export component ScenePicker inherits Rectangle {
         picked => {
             App.choosing = false;
             App.show-visualizer(4);
+        }
+    }
+
+    SceneTile {
+        x: 540px + self.width / 2 + 20px;
+        y: 570px;
+        label: "Porthole";
+        picture: @image-url("../images/scenes/porthole.png");
+        detail: "A day at sea";
+        rim: #7fb6d6;
+        picked => {
+            App.choosing = false;
+            App.show-visualizer(5);
         }
     }
 

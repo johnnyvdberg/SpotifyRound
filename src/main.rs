@@ -17,6 +17,7 @@ mod microscope;
 mod motion;
 mod noise3d;
 mod observatory;
+mod porthole;
 mod profiling;
 mod ring;
 mod service;

@@ -3,9 +3,9 @@
 //! shows (`Visual::diagnose`): the Earth round its turn, every sea of the
 //! Nautilus' circuit, every stretch of a solar tour and every stage of a
 //! starbase visit, every encounter, a world of each kind, every target of
-//! the observatory and every slide under each of the microscope's
-//! objectives. Every step is a fixed moment of a fixed seed, so two runs
-//! draw the same frames and their figures can be set side by side.
+//! the observatory, every slide under each of the microscope's
+//! objectives and every weather through the porthole. Every step is a fixed
+//! moment of a fixed seed, so two runs draw the same frames and their figures can be set side by side.
 //!
 //! How a step is timed, so its figures are the scene's own:
 //!

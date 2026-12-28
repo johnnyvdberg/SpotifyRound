@@ -319,7 +319,7 @@ export global App {
     callback wake();
     // Swipe down on the player opens the screensaver chooser (`choosing`),
     // which shows the scene picked: 0 the Earth, 1 the Nautilus, 2 the solar tour,
-    // 3 the observatory, 4 the microscope, -1 any.
+    // 3 the observatory, 4 the microscope, 5 the porthole, -1 any.
     in-out property <bool> choosing: false;
     callback show-visualizer(int);
     // Run every scene through everything it shows, timing each, and write

@@ -22,6 +22,7 @@ use crate::globe::Globe;
 use crate::gpu::Graphics;
 use crate::microscope::Microscope;
 use crate::observatory::Observatory;
+use crate::porthole::Porthole;
 use crate::solar::console::Console;
 use crate::solar::labels::BodyLabel;
 use crate::solar::{Hud, Solar};
@@ -115,15 +116,18 @@ pub enum Scene {
     Observatory,
     /// Slides of pond life under a microscope.
     Microscope,
+    /// The sea and the sky through a ship's porthole, over a day.
+    Porthole,
 }
 
 impl Scene {
-    pub const ALL: [Scene; 5] = [
+    pub const ALL: [Scene; 6] = [
         Scene::Globe,
         Scene::Nautilus,
         Scene::Solar,
         Scene::Observatory,
         Scene::Microscope,
+        Scene::Porthole,
     ];
 
     pub fn index(self) -> usize {
@@ -139,6 +143,7 @@ impl Scene {
             Scene::Solar => crate::solar::SIZE as f32,
             Scene::Observatory => crate::observatory::SIZE as f32,
             Scene::Microscope => crate::microscope::SIZE as f32,
+            Scene::Porthole => crate::porthole::SIZE as f32,
         }
     }
 
@@ -149,6 +154,7 @@ impl Scene {
             Scene::Solar => Box::new(Solar::new(gpu)?),
             Scene::Observatory => Box::new(Observatory::new(gpu)?),
             Scene::Microscope => Box::new(Microscope::new(gpu)?),
+            Scene::Porthole => Box::new(Porthole::new(gpu)?),
         };
         // Its pipelines compiled: keep them for the next start.
         gpu.save_pipeline_cache();
@@ -156,7 +162,7 @@ impl Scene {
     }
 
     /// The scene named by `SPOTIFY_ROUND_SCENE` (`globe`, `nautilus`, `solar`,
-    /// `observatory` or `microscope`), which
+    /// `observatory`, `microscope` or `porthole`), which
     /// then shows from the start and stays: a fixed load for measuring one
     /// scene, together with `SPOTIFY_ROUND_FULL_SPEED`.
     pub fn forced() -> Option<Self> {
@@ -172,6 +178,7 @@ impl Scene {
                 "solar" => Some(Scene::Solar),
                 "observatory" => Some(Scene::Observatory),
                 "microscope" => Some(Scene::Microscope),
+                "porthole" => Some(Scene::Porthole),
                 other => {
                     tracing::warn!(scene = other, "SPOTIFY_ROUND_SCENE names no scene");
                     None
@@ -1123,7 +1130,10 @@ mod tests {
                         let ms = begun.elapsed().as_secs_f32() * 1e3 / 3.0;
                         let place = visual.whereabouts().unwrap_or_default();
                         // A lens scene's step names what it shows.
-                        if matches!(scene, Scene::Observatory | Scene::Microscope) {
+                        if matches!(
+                            scene,
+                            Scene::Observatory | Scene::Microscope | Scene::Porthole
+                        ) {
                             assert!(
                                 label.starts_with(&place),
                                 "{scene:?} step {k}: {label} shows {place}"
@@ -1283,7 +1293,7 @@ mod tests {
         // Each scene: its name, its bezel's colour, a frame, the share of the
         // frame round its centre to show, and that centre.
         type Shot = (&'static str, [u8; 3], RgbaImage, f32, [f32; 2]);
-        let shots: [Shot; 5] = [
+        let shots: [Shot; 6] = [
             (
                 "earth",
                 [0x7c, 0xc4, 0xff],
@@ -1327,6 +1337,16 @@ mod tests {
                 frame(
                     crate::microscope::Microscope::render_slide("Diatoms, Rheinberg", 30.0, 40),
                     crate::microscope::SIZE,
+                ),
+                0.9,
+                [0.5, 0.5],
+            ),
+            (
+                "porthole",
+                [0x7f, 0xb6, 0xd6],
+                frame(
+                    crate::porthole::Porthole::render_condition("Trade winds", 5),
+                    crate::porthole::SIZE,
                 ),
                 0.9,
                 [0.5, 0.5],
@@ -1405,6 +1425,7 @@ mod tests {
             assert_eq!(Scene::random(0b100), Scene::Solar);
             assert_eq!(Scene::random(0b1000), Scene::Observatory);
             assert_eq!(Scene::random(0b10000), Scene::Microscope);
+            assert_eq!(Scene::random(0b100000), Scene::Porthole);
         }
     }
 }

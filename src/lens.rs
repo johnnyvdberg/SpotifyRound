@@ -69,7 +69,7 @@ impl Lens {
     /// Compile `shader` (with `fs_main` as its fragment entry point) and make
     /// a uniform buffer of `uniform_size` bytes for it at binding 0: one
     /// pipeline for each of `variants`, its override constants. With `bake`,
-    /// a texture of that side the shader's `fs_bake_target` draws into
+    /// a texture of that width and height the shader's `fs_bake_target` draws into
     /// ([`Lens::bake`]) and `fs_main` reads at bindings 1 and 2; without,
     /// they are bound to a texel that is never read.
     pub fn new(
@@ -78,7 +78,7 @@ impl Lens {
         shader: &str,
         uniform_size: u64,
         variants: &[&[(&str, f64)]],
-        bake: Option<u32>,
+        bake: Option<[u32; 2]>,
     ) -> Self {
         let device = &gpu.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -180,13 +180,13 @@ impl Lens {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let texture = |label: &str, side: u32, format, usage| {
+        let texture = |label: &str, [width, height]: [u32; 2], format, usage| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
                     size: wgpu::Extent3d {
-                        width: side,
-                        height: side,
+                        width,
+                        height,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
@@ -198,7 +198,12 @@ impl Lens {
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
-        let stand_in = texture(label, 1, BAKE_FORMAT, wgpu::TextureUsages::TEXTURE_BINDING);
+        let stand_in = texture(
+            label,
+            [1, 1],
+            BAKE_FORMAT,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some(label),
             mag_filter: wgpu::FilterMode::Linear,
@@ -225,10 +230,10 @@ impl Lens {
                 ],
             })
         };
-        let bake = bake.map(|side| {
+        let bake = bake.map(|size| {
             let view = texture(
                 label,
-                side,
+                size,
                 BAKE_FORMAT,
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             );
@@ -512,7 +517,7 @@ mod tests {
     fn frame_time() {
         use crate::visuals::Visual;
         let gpu = crate::gpu::headless().expect("a GPU adapter");
-        let scenes: [(&str, Box<dyn Visual>); 2] = [
+        let scenes: [(&str, Box<dyn Visual>); 3] = [
             (
                 "observatory",
                 Box::new(crate::observatory::Observatory::new(&gpu).expect("an observatory")),
@@ -520,6 +525,10 @@ mod tests {
             (
                 "microscope",
                 Box::new(crate::microscope::Microscope::new(&gpu).expect("a microscope")),
+            ),
+            (
+                "porthole",
+                Box::new(crate::porthole::Porthole::new(&gpu).expect("a porthole")),
             ),
         ];
         for (name, mut scene) in scenes {

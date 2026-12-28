@@ -77,9 +77,9 @@ component IdleGestures inherits TouchArea {
 //
 // A scene chosen at random from the renderers that came up: the Earth turning
 // with its atmosphere out to the rim, the Nautilus' voyage seen through its
-// salon window, the solar tour, or the eyepiece of a telescope or a
-// microscope. Rust draws the frames; this screen only picks the size and
-// cross-fades them over the player.
+// salon window, the solar tour, the eyepiece of a telescope or a
+// microscope, or a ship's porthole. Rust draws the frames; this screen only
+// picks the size and cross-fades them over the player.
 
 export component IdleScreen inherits Rectangle {
     width: 1080px;
@@ -128,9 +128,11 @@ export component IdleScreen inherits Rectangle {
             @image-url("../images/scenes/solar.png"),
             @image-url("../images/scenes/observatory.png"),
             @image-url("../images/scenes/microscope.png"),
+            @image-url("../images/scenes/porthole.png"),
         ];
         property <[string]> names: [
             "The Earth", "The Nautilus", "The Solar tour", "The Observatory", "The Microscope",
+            "The Porthole",
         ];
         // A slow breath, 2.4 s round.
         property <float> breath: 0.5 + 0.5 * Math.sin(animation-tick() / 2400ms * 360deg);

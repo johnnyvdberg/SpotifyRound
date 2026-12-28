@@ -617,7 +617,7 @@ impl Observatory {
                 .map(Kind::constants)
                 .each_ref()
                 .map(|c| &c[..]),
-            Some(BAKE),
+            Some([BAKE, BAKE]),
         );
         Ok(Self {
             lens,
