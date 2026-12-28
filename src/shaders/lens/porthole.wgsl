@@ -70,6 +70,11 @@ struct Params {
     // A lighthouse on the horizon (in fog): its bearing, which way its
     // beam points (0 at the ship), and how bright it shows.
     beacon: vec4<f32>,
+    // What stands on the horizon: bearing, half its width, height (sine of
+    // elevation), kind (0 an island, 1 an iceberg, 2 a ship); how many,
+    // the aurora's strength, how much the ship's lamps show, seconds.
+    scenery: array<vec4<f32>, 4>,
+    scene_look: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Params;
@@ -99,6 +104,14 @@ fn fog() -> bool {
 
 fn moonlit() -> bool {
     return CONDITION == 5;
+}
+
+fn high_latitude() -> bool {
+    return CONDITION == 6;
+}
+
+fn landfall() -> bool {
+    return CONDITION == 7;
 }
 
 fn gale() -> bool {
@@ -194,6 +207,18 @@ fn sky(d: vec3<f32>, lights: bool) -> vec3<f32> {
         }
     }
     let az = atan2(d.x, d.z);
+    if ((high_latitude() || landfall()) && d.y < 0.03) {
+        let shape = skyline(az, d.y);
+        if (shape.a > 0.0) {
+            col = mix(col, shape.rgb, shape.a);
+            if (shape.a >= 1.0) {
+                return mix(col, u.horizon.rgb, 0.35);
+            }
+        }
+    }
+    if (high_latitude() && u.scene_look.y > 0.0 && d.y > 0.02) {
+        col += aurora(az, d.y);
+    }
     let c = clouds_at(d, az);
     if (c.x > 0.002) {
         // Lit where the cloud thins towards the light.
@@ -223,6 +248,72 @@ fn sky(d: vec3<f32>, lights: bool) -> vec3<f32> {
         col += beacon(az, d.y);
     }
     return col;
+}
+
+// What stands on the horizon at bearing `az`, if it reaches elevation `e`:
+// its colour, and how much of the pixel it covers.
+fn skyline(az: f32, e: f32) -> vec4<f32> {
+    let pixel = u.frame.w * u.view.z;
+    var out = vec4<f32>(0.0);
+    for (var i = 0; i < i32(u.scene_look.x); i++) {
+        let s = u.scenery[i];
+        let x = (az - s.x) / s.y;
+        if (abs(x) >= 1.0) {
+            continue;
+        }
+        let rough = noise(vec2<f32>(az * 70.0, f32(i) * 3.1));
+        var h: f32;
+        var colour: vec3<f32>;
+        if (s.w < 0.5) {
+            // An island: hills, the higher in the middle, wooded and dark
+            // against the sky, hazed by the distance.
+            let hills = 0.35 + 0.65 * noise(vec2<f32>(az * 11.0, 7.0)) * noise(vec2<f32>(az * 23.0, 3.0));
+            h = s.z * pow(1.0 - x * x, 0.8) * hills * (0.9 + 0.1 * rough);
+            colour = mix(u.cloud_shade.rgb * 0.3, u.horizon.rgb, 0.35);
+        } else if (s.w < 1.5) {
+            // An iceberg: flat-topped and steep-sided, white on the side
+            // the light falls on, blue in its shade.
+            // Some tabular, some peaked.
+            let peak = mix(1.0, 1.0 - abs(x), fract(s.x * 37.0));
+            h = s.z * smoothstep(1.0, 0.75, abs(x)) * peak * (0.8 + 0.2 * rough);
+            let lit = select(0.35, 1.0, x * (u.light.x - sin(s.x)) > 0.0);
+            colour = mix(vec3<f32>(0.3, 0.48, 0.6) * u.cloud_lit.rgb, u.cloud_lit.rgb * 1.1, lit);
+        } else {
+            // A ship hull down: a low hull and a block amidships; her
+            // lamps at night.
+            let hull = select(0.35, 1.0, abs(x - 0.1) < 0.28);
+            h = s.z * hull * smoothstep(1.0, 0.9, abs(x));
+            colour = u.cloud_shade.rgb * 0.25;
+            let lamp = min(abs(x - 0.1), abs(x + 0.7)) * s.y;
+            let lamp_h = e - s.z * select(0.4, 1.15, abs(x - 0.1) < 0.1);
+            let glow = exp(-(lamp * lamp + lamp_h * lamp_h) / (pixel * pixel * 2.0));
+            out = vec4<f32>(max(out.rgb, vec3<f32>(1.0, 0.85, 0.6) * glow * u.scene_look.z * 3.0), max(out.a, min(glow * u.scene_look.z, 1.0)));
+        }
+        let cover = smoothstep(h + pixel, h - pixel, e);
+        if (cover > out.a) {
+            out = vec4<f32>(colour, cover);
+        }
+    }
+    return out;
+}
+
+// The aurora at bearing `az`, elevation `e`: curtains hanging from a wavy
+// lower edge, rayed and folding, green below and red above.
+fn aurora(az: f32, e: f32) -> vec3<f32> {
+    let t = u.scene_look.w;
+    let fold = az * 1.7 + 0.25 * sin(az * 3.0 + t * 0.07) + 0.12 * sin(az * 7.0 - t * 0.11);
+    let base = 0.16 + 0.07 * sin(fold * 2.3 + t * 0.05) + 0.03 * noise(vec2<f32>(fold * 6.0, t * 0.1));
+    let above = e - base;
+    if (above < -0.02) {
+        return vec3<f32>(0.0);
+    }
+    let rays = noise(vec2<f32>(fold * 40.0, t * 0.3)) * 0.7 + 0.3;
+    let edge = smoothstep(-0.02, 0.01, above);
+    let fade = exp(-max(above, 0.0) * 6.0);
+    let curtain = 0.5 + 0.5 * sin(fold * 5.0 + t * 0.04);
+    let green = vec3<f32>(0.15, 0.9, 0.45) * edge * fade;
+    let red = vec3<f32>(0.6, 0.15, 0.4) * edge * smoothstep(0.05, 0.25, above) * exp(-above * 3.0);
+    return (green + red * 0.5) * rays * curtain * u.scene_look.y * 0.12;
 }
 
 // The lighthouse's beam in the fog: a shaft lit along it as it sweeps, its
@@ -315,14 +406,17 @@ fn sea(d: vec3<f32>) -> vec3<f32> {
         foam = max(foam, smoothstep(0.62, 0.8, streak.w) * smoothstep(0.3, 0.7, big.w) * 0.7);
     }
     col = mix(col, u.foam.rgb, foam * far_big);
-    // The wash along the hull: water churned white streaming past, and
-    // on a moonlit night glowing where it is broken.
+    // The wash along the hull: water churned white in streaks streaming
+    // past, and on a moonlit night glowing where it is broken.
     let hull = smoothstep(16.0, 5.0, reach);
-    let wash = hull * smoothstep(0.45, 0.8, small.z) * smoothstep(0.2, 0.6, big.w);
-    col = mix(col, u.foam.rgb, wash * 0.6);
-    if (moonlit()) {
-        let spark = step(0.86, hash21(floor(at * 6.0 + u.wave_shift.zw * 40.0)));
-        col += vec3<f32>(0.08, 0.5, 0.42) * (wash * 0.12 + hull * spark * small.z * 0.08);
+    if (hull > 0.0) {
+        let churn = wave_tile(at * vec2<f32>(0.05, 0.4) + u.wave_shift.xy * vec2<f32>(6.0, 0.0));
+        let wash = hull * smoothstep(0.5, 0.85, churn.z) * smoothstep(0.3, 0.7, churn.w);
+        col = mix(col, u.foam.rgb, wash * 0.55);
+        if (moonlit()) {
+            let spark = step(0.86, hash21(floor(at * 6.0 + u.wave_shift.zw * 40.0)));
+            col += vec3<f32>(0.08, 0.5, 0.42) * (wash * 0.12 + hull * spark * small.z * 0.08);
+        }
     }
     let haze = 1.0 - exp(-reach * u.horizon.w);
     return mix(col, u.horizon.rgb, haze);

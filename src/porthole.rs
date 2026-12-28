@@ -86,6 +86,8 @@ pub(crate) struct Params {
     flash: [f32; 4],
     bolt: [[f32; 4]; 8],
     beacon: [f32; 4],
+    scenery: [[f32; 4]; 4],
+    scene_look: [f32; 4],
 }
 
 /// What the gale does `into` seconds into a stop whose dice are `dice`:
@@ -976,6 +978,43 @@ impl Porthole {
             self.glass.drops.retain(|d| d.at[1] > level + 0.04);
         }
         let drops = self.glass.uniforms();
+        // On the horizon: the island at landfall, with a ship hull down
+        // off it, or icebergs in the high latitudes; drifting slowly by
+        // as the ship sails on. The aurora on a high-latitude night.
+        let mut scenery = [[0.0f32; 4]; 4];
+        let mut count = 0;
+        let mut aurora = 0.0;
+        let mut place = |thing: [f32; 4]| {
+            scenery[count] = thing;
+            count += 1;
+        };
+        let by = -into * 0.0012;
+        match condition {
+            Condition::Landfall => {
+                place([
+                    dice.range(-0.2, 0.25) + by,
+                    dice.range(0.28, 0.45),
+                    dice.range(0.026, 0.045),
+                    0.0,
+                ]);
+                if dice.next() < 0.6 {
+                    place([dice.range(-0.6, -0.3) + by, 0.12, 0.012, 0.0]);
+                }
+                place([dice.range(-0.4, 0.4) - into * 0.003, 0.022, 0.0045, 2.0]);
+            }
+            Condition::HighLatitude => {
+                for _ in 0..2 + (dice.next() * 2.5) as usize {
+                    place([
+                        dice.range(-0.55, 0.55) + by,
+                        dice.range(0.03, 0.11),
+                        dice.range(0.01, 0.03),
+                        1.0,
+                    ]);
+                }
+                aurora = (1.0 - light.day) * dice.range(0.6, 1.0);
+            }
+            _ => {}
+        }
         // In fog a lighthouse somewhere off the beam, its light turning
         // every twelve seconds, brighter the darker it is.
         let beacon = if condition == Condition::Fog {
@@ -1058,6 +1097,13 @@ impl Porthole {
             flash: [gale.bolt, gale.flash, gale.span[0], gale.span[1]],
             bolt,
             beacon,
+            scenery,
+            scene_look: [
+                count as f32,
+                aurora,
+                1.0 - light.day,
+                (clock % 9000.0) as f32,
+            ],
         }
     }
 
@@ -1272,6 +1318,14 @@ mod tests {
                 let seconds = scene.seconds_for(start + turn * 12.0, seed);
                 save(format!("fog-{what}"), scene.frame_at(&gpu, seconds, seed));
             }
+        }
+        // The aurora over the ice.
+        if let Some(stop) = (0..(DAY / HOLD) as i64 * 16).find(|&k| {
+            let f = ((k as f64 + 0.5) * HOLD / DAY).rem_euclid(1.0) as f32;
+            Porthole::condition_of(seed, k) == Condition::HighLatitude && part_of_day(f) == NIGHT
+        }) {
+            let seconds = scene.seconds_for(stop as f64 * HOLD + 50.0, seed);
+            save("aurora".into(), scene.frame_at(&gpu, seconds, seed));
         }
         // Through a day, every hundredth of it.
         for k in 0..20 {
