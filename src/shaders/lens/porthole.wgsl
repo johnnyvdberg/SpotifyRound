@@ -50,8 +50,8 @@ struct Params {
     // the waves break.
     glint: vec4<f32>,
     foam: vec4<f32>,
-    // The rain: how hard it falls (0..1), seconds (wrapping), the
-    // streaks' slant.
+    // The rain: how hard it falls (0..1), seconds (wrapping, also for the
+    // fog's drift), the streaks' slant.
     rain: vec4<f32>,
     // Drops on the glass: middle, radius and the trail it has left above
     // it, field units.
@@ -67,6 +67,9 @@ struct Params {
     // The bolt: points along it, bearing and sine of elevation, two each,
     // from the cloud base down to the sea.
     bolt: array<vec4<f32>, 8>,
+    // A lighthouse on the horizon (in fog): its bearing, which way its
+    // beam points (0 at the ship), and how bright it shows.
+    beacon: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Params;
@@ -88,6 +91,14 @@ const TILE: f32 = 256.0;
 fn rain_shown() -> bool {
     // The squall and the gale.
     return CONDITION == 2 || CONDITION == 3;
+}
+
+fn fog() -> bool {
+    return CONDITION == 4;
+}
+
+fn moonlit() -> bool {
+    return CONDITION == 5;
 }
 
 fn gale() -> bool {
@@ -201,7 +212,34 @@ fn sky(d: vec3<f32>, lights: bool) -> vec3<f32> {
     if (gale() && u.flash.x + u.flash.y > 0.0) {
         col += lightning(az, d.y, c.x);
     }
+    // The haze thickens towards the horizon, to fog over everything.
+    var haze = u.horizon.rgb;
+    if (fog()) {
+        // Fog drifting past in banks, thicker and thinner.
+        haze *= 0.86 + 0.28 * noise(vec2<f32>(az * 5.0 - u.rain.y * 0.08, d.y * 14.0));
+    }
+    col = mix(col, haze, exp(-d.y / (u.horizon.w * 400.0)));
+    if (fog()) {
+        col += beacon(az, d.y);
+    }
     return col;
+}
+
+// The lighthouse's beam in the fog: a shaft lit along it as it sweeps, its
+// lamp glaring as it turns to the ship.
+fn beacon(az: f32, e: f32) -> vec3<f32> {
+    let off = az - u.beacon.x;
+    let side = sin(u.beacon.y);
+    let facing = max(cos(u.beacon.y), 0.0);
+    let height = e - 0.004;
+    // The shaft reaches out to the side it points, as far as it is turned.
+    let along = select(0.0, exp(-abs(off) / (0.6 * abs(side) + 0.02)), off * side > 0.0);
+    let shaft = along * exp(-height * height / (0.0006 + 0.004 * abs(off)));
+    let lamp = exp(-(off * off + height * height) / 0.0004);
+    let glare = facing * facing * facing * facing;
+    let halo = exp(-sqrt(off * off + height * height) * 6.0);
+    let light = shaft * 0.25 + lamp * (0.3 + 3.0 * glare) + glare * 0.25 * halo;
+    return vec3<f32>(1.0, 0.92, 0.75) * light * u.beacon.z;
 }
 
 // The lightning at bearing `az` and elevation (its sine) `e`: the bolt,
@@ -277,6 +315,15 @@ fn sea(d: vec3<f32>) -> vec3<f32> {
         foam = max(foam, smoothstep(0.62, 0.8, streak.w) * smoothstep(0.3, 0.7, big.w) * 0.7);
     }
     col = mix(col, u.foam.rgb, foam * far_big);
+    // The wash along the hull: water churned white streaming past, and
+    // on a moonlit night glowing where it is broken.
+    let hull = smoothstep(16.0, 5.0, reach);
+    let wash = hull * smoothstep(0.45, 0.8, small.z) * smoothstep(0.2, 0.6, big.w);
+    col = mix(col, u.foam.rgb, wash * 0.6);
+    if (moonlit()) {
+        let spark = step(0.86, hash21(floor(at * 6.0 + u.wave_shift.zw * 40.0)));
+        col += vec3<f32>(0.08, 0.5, 0.42) * (wash * 0.12 + hull * spark * small.z * 0.08);
+    }
     let haze = 1.0 - exp(-reach * u.horizon.w);
     return mix(col, u.horizon.rgb, haze);
 }

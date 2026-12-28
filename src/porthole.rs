@@ -85,6 +85,7 @@ pub(crate) struct Params {
     green: [f32; 4],
     flash: [f32; 4],
     bolt: [[f32; 4]; 8],
+    beacon: [f32; 4],
 }
 
 /// What the gale does `into` seconds into a stop whose dice are `dice`:
@@ -975,6 +976,14 @@ impl Porthole {
             self.glass.drops.retain(|d| d.at[1] > level + 0.04);
         }
         let drops = self.glass.uniforms();
+        // In fog a lighthouse somewhere off the beam, its light turning
+        // every twelve seconds, brighter the darker it is.
+        let beacon = if condition == Condition::Fog {
+            let turn = (clock / 12.0).rem_euclid(1.0) as f32 * std::f32::consts::TAU;
+            [dice.range(-0.45, 0.45), turn, 1.0 - 0.8 * light.day, 0.0]
+        } else {
+            [0.0; 4]
+        };
         let mut bolt = [[0.0f32; 4]; 8];
         for (k, pair) in bolt.iter_mut().enumerate() {
             let [a, b] = [gale.points[2 * k], gale.points[2 * k + 1]];
@@ -1048,6 +1057,7 @@ impl Porthole {
             green: [gale.green.0, gale.green.1, (clock % 1000.0) as f32, 0.0],
             flash: [gale.bolt, gale.flash, gale.span[0], gale.span[1]],
             bolt,
+            beacon,
         }
     }
 
@@ -1249,6 +1259,18 @@ mod tests {
                         scene.frame_at(&gpu, seconds, seed),
                     );
                 }
+            }
+        }
+        // Fog at night: the lighthouse's beam across the ship, and its lamp
+        // turned to it.
+        if let Some(stop) = (0..(DAY / HOLD) as i64 * 8).find(|&k| {
+            let f = ((k as f64 + 0.5) * HOLD / DAY).rem_euclid(1.0) as f32;
+            Porthole::condition_of(seed, k) == Condition::Fog && part_of_day(f) == NIGHT
+        }) {
+            let start = (stop as f64 * HOLD / 12.0).ceil() * 12.0 + 24.0;
+            for (what, turn) in [("beam", 0.25), ("lamp", 0.0)] {
+                let seconds = scene.seconds_for(start + turn * 12.0, seed);
+                save(format!("fog-{what}"), scene.frame_at(&gpu, seconds, seed));
             }
         }
         // Through a day, every hundredth of it.
