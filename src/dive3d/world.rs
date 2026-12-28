@@ -1197,6 +1197,12 @@ impl Seabed {
         self.baked.height(x, z, |x, z| self.ground_exact(x, z))
     }
 
+    /// How much of the [`landscape`] the seabed has at `x` along the voyage
+    /// ([`LAND`], blended between the seas as the land itself is).
+    pub fn land(&self, x: f32) -> f32 {
+        Self::by_biome(&Biome::graded(f64::from(x), &self.order), LAND)
+    }
+
     /// The seabed's height at lattice point (i, j), [`baked::TEXEL`] apart:
     /// baked, or exact where nothing is baked yet, which is the same.
     pub fn lattice(&self, i: i32, j: i32) -> f32 {
@@ -10631,11 +10637,15 @@ fn great_swimmers(w: &World, f: &mut Frame) {
             let fd = d as f32;
             let phase = hash(k, d + 2, 310) * TAU;
             let size = 0.24 * (0.85 + 0.3 * hash(k, d + 10, 310));
-            let p = [
+            let (px, pz) = (
                 x + 0.5 - fd * 0.25 + 0.05 * (w.t * 0.3 + phase).sin(),
-                w.eye() - 0.05 + hash(k, d + 20, 310) * 0.35 + 0.04 * (w.t * 0.6 + phase).sin(),
                 pod + side(k, 310) * fd * 0.15,
-            ];
+            );
+            // At the window's height, over any rock beside the way.
+            let py =
+                (w.eye() - 0.05 + hash(k, d + 20, 310) * 0.35 + 0.04 * (w.t * 0.6 + phase).sin())
+                    .max(w.ground(px, pz) + size);
+            let p = [px, py, pz];
             let show = w.reveal(p, size);
             if show <= 0.001 {
                 continue;
@@ -11321,7 +11331,10 @@ fn squid(w: &World, f: &mut Frame) {
             continue;
         }
         let s = 1.1;
-        let y = w.eye() - 0.1 + 0.1 * (w.t * 0.13 + k as f32).sin();
+        // At the window's height, but over the land beside the way, which
+        // can rise above it.
+        let y =
+            (w.eye() - 0.1 + 0.1 * (w.t * 0.13 + k as f32).sin()).max(w.ground(x, z) + 0.45 * s);
         let head = [x, y, z];
         let show = w.reveal(head, s);
         if show <= 0.001 {

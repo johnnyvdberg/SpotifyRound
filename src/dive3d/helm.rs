@@ -341,27 +341,27 @@ fn cave_start(seabed: &Seabed, x: f32) -> Option<f32> {
 /// helmsman's own about it and the turn into the next biome, and its slope
 /// dz/dx. Its tightest bend is about ten units' radius, so the hull's way stays
 /// clear of what stands beside the corridor.
-fn track(x: f32, phase: f32, open: f32) -> (f32, f32) {
+fn track(x: f32, phase: f32, open: f32, rugged: f32) -> (f32, f32) {
     let (a, b, c) = (
         x * 0.29 + phase,
         x * 0.67 + phase * 1.3,
         x * 0.9 + phase * 2.1,
     );
     let (across, slope) = gate(x, open);
-    // Away from the spurs, to keep to the valley's floor; none where the
-    // water is not open.
-    let (lean, lean_slope) = if open > 0.0 {
+    // Away from the spurs, to keep to the valley's floor; none where there
+    // is no land to keep from.
+    let (lean, lean_slope) = if rugged > 0.0 {
         let (v, slope) = super::world::valley(x);
-        (VALLEY * open * v, VALLEY * open * slope)
+        (VALLEY * rugged * v, VALLEY * rugged * slope)
     } else {
         (0.0, 0.0)
     };
     (
-        corridor(x) + 0.07 * a.sin() + 0.035 * b.sin() + WEAVE * open * c.sin() + across + lean,
+        corridor(x) + 0.07 * a.sin() + 0.035 * b.sin() + WEAVE * rugged * c.sin() + across + lean,
         corridor_slope(x)
             + 0.07 * 0.29 * a.cos()
             + 0.035 * 0.67 * b.cos()
-            + WEAVE * open * 0.9 * c.cos()
+            + WEAVE * rugged * 0.9 * c.cos()
             + slope
             + lean_slope,
     )
@@ -370,7 +370,8 @@ fn track(x: f32, phase: f32, open: f32) -> (f32, f32) {
 /// The track's quicker weave either side, and its lean off the corridor
 /// toward the valley's floor, in world units: both within the lane the
 /// scenery keeps clear, and both gone, as the gate's weave is, down the
-/// cave's tunnel, the galleria and through the museum.
+/// cave's tunnel, the galleria and through the museum, and where the sea
+/// has little or no land: the city's streets, the ruins, the meadow.
 const WEAVE: f32 = 0.05;
 const VALLEY: f32 = 0.12;
 
@@ -528,14 +529,18 @@ impl Helm {
         let x = voyage.x as f32 + 0.025 * (t * TAU / 75.0 + phase).sin();
         // Ease the weave out over the five units before the mouth.
         let open = open(seabed, x);
-        let (z, slope) = track(x, phase, open);
+        // The quicker weave and the lean are for winding through land: none
+        // in the city's streets or among the ruins' columns.
+        let rugged = open * smooth(0.15, 0.5, seabed.land(x));
+        let (z, slope) = track(x, phase, open, rugged);
         // How far along the track the boat goes in `d` more units of the
         // voyage: its way, not its nose, which crabs and swings.
-        let onward = |d: f32| [d, track(x + d, phase, open).0 - z];
+        let onward = |d: f32| [d, track(x + d, phase, open, rugged).0 - z];
         let heading = -slope.atan();
         // How fast the track bends, per unit along it, for the bank.
-        let bend =
-            -(track(x + 0.05, phase, open).1.atan() - track(x - 0.05, phase, open).1.atan()) / 0.1;
+        let bend = -(track(x + 0.05, phase, open, rugged).1.atan()
+            - track(x - 0.05, phase, open, rugged).1.atan())
+            / 0.1;
         // In the museum the tour takes the boat off its track, in at the
         // front door, once round the great hall and out at the back.
         // Down the blue hole the way spirals round the shaft and sets the
@@ -610,7 +615,7 @@ impl Helm {
         let mut about = f32::MIN;
         for k in 0..=6 {
             let ax = x - 0.6 + k as f32 * 0.3;
-            let az = track(ax, phase, open).0;
+            let az = track(ax, phase, open, rugged).0;
             for side in [-0.35, 0.0, 0.35] {
                 about = about.max(seabed.ground(ax, az + side));
             }
@@ -636,7 +641,7 @@ impl Helm {
         for k in 1..=((AHEAD - 0.9) / 0.3) as i32 {
             let d = 0.9 + k as f32 * 0.3;
             let ax = x + d;
-            let az = track(ax, phase, open).0;
+            let az = track(ax, phase, open, rugged).0;
             // Across the whole width the hull sweeps, its ends swinging
             // out as far as half its length when it is set at an angle.
             let g = [-0.6, -0.3, 0.0, 0.3, 0.6]
@@ -958,8 +963,8 @@ mod tests {
                 gated.abs() > 0.012,
                 "the course runs straight through the boundary at leg {k}"
             );
-            let before = track(x - span, phase, 1.0).1.atan();
-            let after = track(x + span, phase, 1.0).1.atan();
+            let before = track(x - span, phase, 1.0, 1.0).1.atan();
+            let after = track(x + span, phase, 1.0, 1.0).1.atan();
             // The turn is spread over half a unit at each side, not a hinge.
             assert!(
                 (after - before).abs() < 0.105,
@@ -968,8 +973,8 @@ mod tests {
             // Without the gate and the weaves the wander over a quarter
             // unit is small; the cave gate itself is tested by the cave
             // survey.
-            let straight = track(x - 0.25, phase, 0.0).1.atan();
-            let still = track(x + 0.25, phase, 0.0).1.atan();
+            let straight = track(x - 0.25, phase, 0.0, 0.0).1.atan();
+            let still = track(x + 0.25, phase, 0.0, 0.0).1.atan();
             // Under two degrees over half a unit: the corridor's own bends,
             // a third of the hull's tightest turn.
             assert!(
