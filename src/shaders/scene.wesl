@@ -119,9 +119,6 @@ override GROUNDED: bool = false;
 // The salon's own models (`world::IN_SALON`): lit by the room, with no
 // water between them and the eye. Only their pipelines compile it.
 override SALON: bool = false;
-// The sprite pipeline for the bubbles (`world::BUBBLE`), drawn after every
-// other sprite; the other one draws no bubbles.
-override BUBBLES: bool = false;
 
 // The material every model this pipeline draws is made of, or -1 to take it
 // from each instance. A pipeline per material compiles only that material's
@@ -1878,21 +1875,9 @@ struct Sprite {
     @location(2) @interpolate(flat) kind: u32,
 };
 
-@vertex
-fn vs_sprite(
-    @builtin(vertex_index) index: u32,
-    @location(0) place: vec4<f32>,
-    @location(1) tint: vec4<f32>,
-    @location(2) stretch: vec4<f32>,
-) -> Sprite {
-    var corners = array<vec2<f32>, 6>(
-        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
-        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
-    );
-    let corner = corners[index];
-    // The bubbles have a pipeline of their own (`BUBBLES`): their path is
-    // most of this shader, and the snow, krill and glows need none of it.
-    let kind = select(u32(tint.w + 0.5), 1u, BUBBLES);
+fn sprite_drawn(place: vec4<f32>, tint: vec4<f32>, stretch: vec4<f32>) -> SpriteDrawn {
+    let kind = u32(tint.w + 0.5);
+    let bubbles = kind == 1u;
     var p = place.xyz;
     var radius = place.w;
     var widen = stretch.x;
@@ -1900,7 +1885,7 @@ fn vs_sprite(
     var bubble_fade = 1.0;
     var ember = vec3<f32>(1.0);
     var colour = tint.rgb;
-    if (BUBBLES) {
+    if (bubbles) {
         // A bubble of a stream (`world::Frame::bubbles`): `place` is its
         // source now and the stream's typical radius, `tint` the brightness
         // and the source's way (x, z), `stretch` the breath's period, the
@@ -2004,15 +1989,15 @@ fn vs_sprite(
         }
     }
     var clip = project(p);
-    var out: Sprite;
+    var out: SpriteDrawn;
     var shown = kind;
     // What is smaller than a pixel is drawn a pixel across: a bubble a few
     // millimetres across is a glint, not a disc. A sprite stands for the
     // cluster of bubbles round it, so it dims less than its own share of
     // the pixel would, down to a quarter, as a stream's sparkle does.
-    if (BUBBLES && stretch.x < 0.0) {
+    if (bubbles && stretch.x < 0.0) {
         shown = 4u;
-    } else if (BUBBLES) {
+    } else if (bubbles) {
         let pixel = 2.0 * g.view.x * max(clip.w, g.view.y) / PIXELS;
         let drawn = max(radius, 0.75 * pixel);
         bubble_fade *= max(radius / drawn, 0.25);
@@ -2024,21 +2009,21 @@ fn vs_sprite(
     // Grown in view space, so the sprite always faces the window; what
     // hangs still in the water (snow, bubbles) streaks across it as the
     // boat goes by, drawn out along its way over the screen.
-    var spread = vec2<f32>(corner.x * radius * widen, corner.y * radius * squash);
-    if ((kind == 0u && stretch.z <= 0.0) || BUBBLES) {
+    // The sprite's two half-axes on the screen, for its corners' x and y.
+    var across = vec2<f32>(radius * widen, 0.0);
+    var up = vec2<f32>(0.0, radius * squash);
+    if ((kind == 0u && stretch.z <= 0.0) || bubbles) {
         let past = -vec3<f32>(g.view.z, 0.0, g.view.w) * SHUTTER;
         let smear = vec2<f32>(dot(g.right.xyz, past), dot(g.up.xyz, past));
         let long = length(smear);
         if (long > 0.25 * radius) {
             let along = smear / long;
-            spread = along * corner.x * (radius + 0.5 * long)
-                + vec2<f32>(-along.y, along.x) * corner.y * radius;
+            across = along * (radius + 0.5 * long);
+            up = vec2<f32>(-along.y, along.x) * radius;
             bubble_fade *= radius / (radius + 0.5 * long);
         }
     }
-    clip.x += spread.x / g.view.x;
-    clip.y += spread.y / g.view.x;
-    out.position = clip;
+    out.axes = vec4<f32>(across, up) / g.view.x;
     // Nothing of the water's hangs in the salon: what is in it is put
     // behind the eye, all six corners together. Worked out without a branch
     // (as `salon_inside` but at once on the three axes): the branch cost
@@ -2046,25 +2031,74 @@ fn vs_sprite(
     let d_salon = p - g.salon[0].xyz;
     let q_salon = abs(vec3<f32>(dot(d_salon, g.salon[1].xyz), dot(d_salon, g.salon[2].xyz), dot(d_salon, g.salon[3].xyz)))
         - vec3<f32>(g.salon[1].w, g.salon[2].w, g.salon[3].w);
-    out.position.z -= g.salon[0].w * step(max(q_salon.x, max(q_salon.y, q_salon.z)), 0.02) * 1e9;
-    out.corner = corner;
+    clip.z -= g.salon[0].w * step(max(q_salon.x, max(q_salon.y, q_salon.z)), 0.02) * 1e9;
+    out.clip = clip;
     let d = length(p - g.camera.xyz);
     // Snow, bubbles and the like show where the searchlight catches them.
     var lit = 1.0;
-    if (kind == 0u || BUBBLES) {
+    if (kind == 0u || bubbles) {
         let to = p - lamp_origin();
         let cone = smooth01(0.80, 0.95, dot(normalize(to), g.lamp.xyz));
         lit = 0.25 + 2.5 * cone * g.lamp.w / (1.0 + dot(to, to) * 0.08) + g.sun.w * 0.6;
         // Foam scatters the light it is in, but is never a lamp itself.
-        if (shown == 4u && BUBBLES) {
+        if (shown == 4u && bubbles) {
             lit = min(lit, 1.0);
         }
     }
     // A glow is a light: it carries further through the water than shapes
     // do, as far as `world::lit_cells` places them.
     let reach = select(1.0, LIGHT_SIGHT, kind == 2u);
-    out.colour = colour * ember * lit * (1.0 - fog_of(d / reach)) * bubble_fade;
-    out.kind = shown;
+    out.colour = vec4<f32>(colour * ember * lit * (1.0 - fog_of(d / reach)) * bubble_fade, f32(shown));
+    return out;
+}
+
+// A sprite as drawn: worked out once a frame (`cs_sprites`), not at each
+// of its six corners, twice (the Pi's binning runs the vertex shader too).
+// `clip` is its middle, `axes` its two half-axes on the screen (clip units:
+// the corners' x and y), `colour` its colour and kind (w).
+struct SpriteDrawn {
+    clip: vec4<f32>,
+    axes: vec4<f32>,
+    colour: vec4<f32>,
+};
+
+struct SpriteIn {
+    place: vec4<f32>,
+    tint: vec4<f32>,
+    stretch: vec4<f32>,
+};
+
+// The sprites as `world` writes them, and as drawn.
+@group(1) @binding(0) var<storage, read> sprites_in: array<SpriteIn>;
+@group(1) @binding(1) var<storage, read_write> sprites_drawn: array<SpriteDrawn>;
+
+@compute @workgroup_size(64)
+fn cs_sprites(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if (i >= arrayLength(&sprites_drawn) || i >= arrayLength(&sprites_in)) {
+        return;
+    }
+    let s = sprites_in[i];
+    sprites_drawn[i] = sprite_drawn(s.place, s.tint, s.stretch);
+}
+
+@vertex
+fn vs_sprite(
+    @builtin(vertex_index) index: u32,
+    @location(0) clip: vec4<f32>,
+    @location(1) axes: vec4<f32>,
+    @location(2) colour: vec4<f32>,
+) -> Sprite {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+    );
+    let corner = corners[index];
+    var out: Sprite;
+    out.position = clip + vec4<f32>(axes.xy * corner.x + axes.zw * corner.y, 0.0, 0.0);
+    out.corner = corner;
+    out.colour = colour.rgb;
+    out.kind = u32(colour.w + 0.5);
     return out;
 }
 

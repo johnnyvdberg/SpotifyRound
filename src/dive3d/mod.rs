@@ -504,9 +504,6 @@ pub(crate) struct Nautilus {
     /// Glass: one pipeline per entry of [`GLASS`].
     glass: Vec<Labelled>,
     sprites: Labelled,
-    /// The bubbles, which `sprites` never draws (`BUBBLES` in `scene.wesl`):
-    /// the last of the sprites (`is_bubble`).
-    bubbles: Labelled,
     /// The contact shadows, multiplied into the floor under what stands on
     /// it.
     shadows: Labelled,
@@ -553,6 +550,7 @@ pub(crate) struct Nautilus {
     staged: Vec<Instance>,
     draws: Vec<Draw>,
     sprite_buffer: wgpu::Buffer,
+    sprite_compute: SpriteCompute,
     colour: wgpu::TextureView,
     /// The sea texture itself, for the full-HD UI layer. The view above is
     /// the same texture when multisampling is off.
@@ -684,11 +682,6 @@ const SALON_MATERIALS: [i32; 3] = [
     world::material::RELIEF as i32,
     world::material::COPPER as i32,
 ];
-
-/// Whether a sprite is a bubble, which the bubbles' pipeline draws.
-fn is_bubble(s: &Sprite) -> bool {
-    s.tint[3] == world::BUBBLE
-}
 
 /// Whether an instance is part of the salon.
 fn in_salon(i: &Instance) -> bool {
@@ -1484,9 +1477,6 @@ struct Pipelines {
     fading: Vec<Option<Labelled>>,
     glass: Vec<Labelled>,
     sprites: Labelled,
-    /// The bubbles, which `sprites` never draws (`BUBBLES` in `scene.wesl`):
-    /// the last of the sprites (`is_bubble`).
-    bubbles: Labelled,
     /// The contact shadows, multiplied into the floor under what stands on
     /// it.
     shadows: Labelled,
@@ -1497,6 +1487,118 @@ struct Pipelines {
     plumes: Labelled,
     impostors: Vec<Labelled>,
     probes: Option<Probes>,
+}
+
+/// The sprites worked out once a frame (`cs_sprites` in `scene.wesl`): each
+/// sprite's path, light and fade were the whole of `vs_sprite`, worked out
+/// at each of its six corners, and twice on the Pi (its binning runs the
+/// vertex shader too). The vertex shader now places the corners alone.
+struct SpriteCompute {
+    pipeline: wgpu::ComputePipeline,
+    group: [wgpu::BindGroup; 2],
+    /// The sprites as drawn, `vs_sprite`'s instances.
+    drawn: wgpu::Buffer,
+}
+
+impl SpriteCompute {
+    const WORKGROUP: u32 = 64;
+
+    fn new(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        globals: &wgpu::Buffer,
+        sprites: &wgpu::Buffer,
+    ) -> Self {
+        let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let layouts = [
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Dive3d sprite globals"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            }),
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Dive3d sprites"),
+                entries: &[storage(0, true), storage(1, false)],
+            }),
+        ];
+        let drawn = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Dive3d sprites drawn"),
+            size: (MAX_SPRITES * std::mem::size_of::<Sprite>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let group = [
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Dive3d sprite globals"),
+                layout: &layouts[0],
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals.as_entire_binding(),
+                }],
+            }),
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Dive3d sprites"),
+                layout: &layouts[1],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: sprites.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: drawn.as_entire_binding(),
+                    },
+                ],
+            }),
+        ];
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Dive3d sprites"),
+            bind_group_layouts: &[Some(&layouts[0]), Some(&layouts[1])],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Dive3d sprites"),
+            layout: Some(&layout),
+            module: shader,
+            entry_point: Some("cs_sprites"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        Self {
+            pipeline,
+            group,
+            drawn,
+        }
+    }
+
+    /// Work out the first `count` sprites of the sprite buffer.
+    fn dispatch(&self, encoder: &mut wgpu::CommandEncoder, count: u32) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Dive3d sprites"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.group[0], &[]);
+        pass.set_bind_group(1, &self.group[1], &[]);
+        pass.dispatch_workgroups(count.div_ceil(Self::WORKGROUP), 1, 1);
+    }
 }
 
 /// A pipeline with its label, under which the Pi estimate counts its draws
@@ -1521,7 +1623,6 @@ struct Probes {
     /// Per slot of `fading`.
     fading: Vec<Option<Labelled>>,
     sprites: Labelled,
-    bubbles: Labelled,
     /// Per entry of [`FORMS`].
     impostors: Vec<Labelled>,
 }
@@ -1991,19 +2092,6 @@ fn compile(
         &[],
         None,
     );
-    let bubbles = pipeline(
-        "Dive3d bubbles",
-        "vs_sprite",
-        "fs_sprite",
-        &sprite_buffers,
-        Some(additive),
-        false,
-        nearer,
-        false,
-        true,
-        &[("BUBBLES", 1.0)],
-        None,
-    );
     // Multiplied into what is drawn: the floor darkens under the shadow,
     // and the alpha the sea is handed over with is left alone.
     let multiply = wgpu::BlendState {
@@ -2163,12 +2251,6 @@ fn compile(
             })
             .collect(),
         sprites: probe("vs_sprite", "fs_probe_sprite", &sprite_buffers, &[]),
-        bubbles: probe(
-            "vs_sprite",
-            "fs_probe_sprite",
-            &sprite_buffers,
-            &[("BUBBLES", 1.0)],
-        ),
         impostors: FORMS
             .iter()
             .map(|&form| {
@@ -2193,7 +2275,6 @@ fn compile(
         fading,
         glass,
         sprites,
-        bubbles,
         shadows,
         pools,
         shafts,
@@ -2265,7 +2346,10 @@ impl Nautilus {
         let sprite_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Dive3d sprites"),
             size: (MAX_SPRITES * std::mem::size_of::<Sprite>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            // Read by `cs_sprites` too.
+            usage: wgpu::BufferUsages::VERTEX
+                | wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let tunnel = device.create_buffer(&wgpu::BufferDescriptor {
@@ -2535,6 +2619,7 @@ impl Nautilus {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
+        let sprite_compute = SpriteCompute::new(device, &shader, &globals, &sprite_buffer);
         let underwater = std::env::var_os("SPOTIFY_ROUND_UNDERWATER").is_some();
         let lowpoly = std::env::var_os("SPOTIFY_ROUND_LOWPOLY").is_some();
         let switches = look_switches(underwater, lowpoly);
@@ -2550,7 +2635,6 @@ impl Nautilus {
             fading,
             glass,
             sprites,
-            bubbles,
             shadows,
             pools,
             shafts,
@@ -2588,7 +2672,6 @@ impl Nautilus {
             fading,
             glass,
             sprites,
-            bubbles,
             shadows,
             pools,
             shafts,
@@ -2615,6 +2698,7 @@ impl Nautilus {
             order: Vec::new(),
             staged: Vec::new(),
             draws: Vec::new(),
+            sprite_compute,
             sprite_buffer,
             colour: colour_target,
             sea_texture,
@@ -2665,7 +2749,6 @@ impl Nautilus {
         self.fading = p.fading;
         self.glass = p.glass;
         self.sprites = p.sprites;
-        self.bubbles = p.bubbles;
         self.shadows = p.shadows;
         self.pools = p.pools;
         self.shafts = p.shafts;
@@ -3105,9 +3188,6 @@ impl Nautilus {
             );
             self.tunnel_uploaded = Some(self.frame.tunnel_version);
         }
-        // The bubbles last, for their own pipeline (stable, and the sprites
-        // add, so the rest keep their order and their sums).
-        self.frame.sprites.sort_by_key(is_bubble);
         // A benchmark may filter whole sprite kinds out; production takes the
         // frame's list as it is. The filtered list is a local so the rest of
         // the draw keeps borrowing `self` immutably.
@@ -3275,6 +3355,9 @@ impl Nautilus {
             });
         let this = &*self;
         let result = gpu.profiled("Nautilus", &mut encoder, |encoder| -> Result<()> {
+            if !sprites.is_empty() && !this.skips(part::SEA) && !this.skips(part::SPRITES) {
+                this.sprite_compute.dispatch(encoder, sprites.len() as u32);
+            }
             if !this.skips(part::SEA) {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Dive3d sea pass"),
@@ -3596,32 +3679,15 @@ impl Nautilus {
                 }
 
                 if !sprites.is_empty() && !this.skips(part::SPRITES) {
-                    pass.set_vertex_buffer(0, this.sprite_buffer.slice(..));
+                    // As `cs_sprites` worked them out, before the pass.
+                    pass.set_vertex_buffer(0, this.sprite_compute.drawn.slice(..));
                     let n = sprites.len() as u32;
-                    let first_bubble =
-                        n - sprites.iter().rev().take_while(|s| is_bubble(s)).count() as u32;
-                    for (pipeline, probe, range) in [
-                        (
-                            &this.sprites,
-                            this.probes.as_ref().map(|p| &p.sprites),
-                            0..first_bubble,
-                        ),
-                        (
-                            &this.bubbles,
-                            this.probes.as_ref().map(|p| &p.bubbles),
-                            first_bubble..n,
-                        ),
-                    ] {
-                        if range.is_empty() {
-                            continue;
-                        }
-                        if let Some(probe) = probe {
-                            pass.set_pipeline(probe);
-                            crate::gpu::probe_draw(&mut pass, 0..6, range.clone());
-                        }
-                        pass.set_pipeline(pipeline);
-                        crate::gpu::counted_draw(&mut pass, &pipeline.label, 0, 0..6, range);
+                    if let Some(probes) = &this.probes {
+                        pass.set_pipeline(&probes.sprites);
+                        crate::gpu::probe_draw(&mut pass, 0..6, 0..n);
                     }
+                    pass.set_pipeline(&this.sprites);
+                    crate::gpu::counted_draw(&mut pass, &this.sprites.label, 0, 0..6, 0..n);
                 }
                 if !shafts.is_empty() && !this.skips(part::SHAFTS) && !this.skips(part::SUN_SHAFTS)
                 {
