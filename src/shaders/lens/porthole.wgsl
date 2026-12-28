@@ -59,6 +59,14 @@ struct Params {
     // For each of the panel's 8 x 8 squares, row by row, which drops (a
     // bit each, two words) reach into it (`porthole::tiles`).
     tiles: array<vec4<u32>, 32>,
+    // Green water over the glass: its line's height (field units), how
+    // long it has been over (seconds), seconds (wrapping); the lightning:
+    // the bolt's brightness, the flash's, and the bolt's bearing span.
+    green: vec4<f32>,
+    flash: vec4<f32>,
+    // The bolt: points along it, bearing and sine of elevation, two each,
+    // from the cloud base down to the sea.
+    bolt: array<vec4<f32>, 8>,
 };
 
 @group(0) @binding(0) var<uniform> u: Params;
@@ -80,6 +88,10 @@ const TILE: f32 = 256.0;
 fn rain_shown() -> bool {
     // The squall and the gale.
     return CONDITION == 2 || CONDITION == 3;
+}
+
+fn gale() -> bool {
+    return CONDITION == 3;
 }
 
 fn stars_shown() -> bool {
@@ -149,8 +161,7 @@ fn stars(d: vec3<f32>) -> f32 {
 }
 
 // The cloud strip at direction `d`: cover, thickness and gradient.
-fn clouds_at(d: vec3<f32>) -> vec4<f32> {
-    let az = atan2(d.x, d.z);
+fn clouds_at(d: vec3<f32>, az: f32) -> vec4<f32> {
     let uv = vec2<f32>(
         (az - u.strip.x) * u.strip.y + 0.5,
         (1.0 - d.y * u.strip.z) * STRIP_ROWS / BAKE_SIZE.y,
@@ -171,7 +182,8 @@ fn sky(d: vec3<f32>, lights: bool) -> vec3<f32> {
             col += vec3<f32>(0.9, 0.95, 1.0) * stars(d) * u.zenith.w;
         }
     }
-    let c = clouds_at(d);
+    let az = atan2(d.x, d.z);
+    let c = clouds_at(d, az);
     if (c.x > 0.002) {
         // Lit where the cloud thins towards the light.
         let to_light = normalize(vec2<f32>(u.light.x - d.x, d.y - u.light.y) + 1e-5);
@@ -186,7 +198,33 @@ fn sky(d: vec3<f32>, lights: bool) -> vec3<f32> {
         cloud = mix(u.horizon.rgb, cloud, smoothstep(0.0, 0.12, d.y));
         col = mix(col, cloud, c.x);
     }
+    if (gale() && u.flash.x + u.flash.y > 0.0) {
+        col += lightning(az, d.y, c.x);
+    }
     return col;
+}
+
+// The lightning at bearing `az` and elevation (its sine) `e`: the bolt,
+// and the flash lighting the cloud (`cover`) round it.
+fn lightning(az: f32, e: f32, cover: f32) -> vec3<f32> {
+    let towards = exp(-abs(az - 0.5 * (u.flash.z + u.flash.w)) * 3.0);
+    var light = u.flash.y * towards * (0.2 + 0.8 * cover);
+    if (az > u.flash.z - 0.03 && az < u.flash.w + 0.03) {
+        var near = 1e3;
+        let at = vec2<f32>(az, e);
+        for (var i = 0u; i < 15u; i++) {
+            let pair = u.bolt[i / 2u];
+            let next = u.bolt[(i + 1u) / 2u];
+            let a = select(pair.xy, pair.zw, (i & 1u) == 1u);
+            let b = select(next.xy, next.zw, (i & 1u) == 0u);
+            let ab = b - a;
+            let h = clamp(dot(at - a, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
+            near = min(near, length(at - a - ab * h));
+        }
+        let pixel = u.frame.w * u.view.z;
+        light += u.flash.x * (smoothstep(1.6 * pixel, 0.4 * pixel, near) * 4.0 + exp(-near / 0.006) * 0.5);
+    }
+    return vec3<f32>(0.75, 0.8, 1.0) * light;
 }
 
 // The wave tile at `at` (tile units): its slope, foam's grain, height.
@@ -231,7 +269,13 @@ fn sea(d: vec3<f32>) -> vec3<f32> {
     col += u.glint.rgb * spec;
     // Whitecaps where the swell and the chop pile up past breaking.
     let crest = big.w * far_big + small.w * far_small * 0.6;
-    let foam = smoothstep(u.foam.w, u.foam.w + 0.2, crest) * (0.4 + 0.6 * small.z);
+    var foam = smoothstep(u.foam.w, u.foam.w + 0.2, crest) * (0.4 + 0.6 * small.z);
+    if (gale()) {
+        // Foam blown into long streaks down the wind, over the backs of
+        // the waves.
+        let streak = wave_tile(at * vec2<f32>(0.08, 0.6) / u.waves.w + u.wave_shift.zw * 0.3);
+        foam = max(foam, smoothstep(0.62, 0.8, streak.w) * smoothstep(0.3, 0.7, big.w) * 0.7);
+    }
     col = mix(col, u.foam.rgb, foam * far_big);
     let haze = 1.0 - exp(-reach * u.horizon.w);
     return mix(col, u.horizon.rgb, haze);
@@ -380,6 +424,36 @@ fn drop_at(p: vec2<f32>, position: vec2<f32>) -> Drop {
     return out;
 }
 
+// Green water over the glass: below its frothing line the view is under
+// the sea, dim and green, lighter towards the surface with the light
+// rippling through it, bubbles rising.
+fn green_water(col: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
+    let t = u.green.z;
+    let line = u.green.x + 0.04 * sin(p.x * 7.0 + t * 5.0) + 0.02 * sin(p.x * 19.0 - t * 8.0);
+    let depth = line - p.y;
+    if (depth < -0.06) {
+        return col;
+    }
+    let light = u.foam.rgb;
+    // Lighter just under the surface, falling off into the deep.
+    let shallow = exp(-max(depth, 0.0) * 2.2);
+    let ripple = noise(vec2<f32>(p.x * 6.0 + t * 0.7, depth * 4.0 - t * 1.3));
+    let sea = vec3<f32>(0.06, 0.2, 0.15) * light.g * 1.6 * (0.25 + 0.75 * shallow) * (0.8 + 0.4 * ripple);
+    var below = mix(col * 0.3, sea, 0.8);
+    // Bubbles: a few cells of a coarse grid hold one, rising and swaying.
+    let rise = p + vec2<f32>(0.02 * sin(p.y * 13.0 + t * 3.0), -u.green.y * 0.35);
+    let grid = rise * 11.0;
+    let h = hash22(floor(grid));
+    let q = fract(grid) - 0.2 - 0.6 * h;
+    let size = 0.05 + 0.12 * h.y;
+    let ring = smoothstep(size, size * 0.6, length(q)) - 0.6 * smoothstep(size * 0.7, size * 0.3, length(q));
+    below += light * 0.35 * step(0.55, h.x) * ring * shallow;
+    // The froth along the line.
+    let froth = exp(-depth * depth / 0.0009) * (0.6 + 0.4 * noise(p * 40.0 + t));
+    below = mix(below, light, clamp(froth, 0.0, 1.0));
+    return mix(col, below, smoothstep(-0.06, -0.01, depth));
+}
+
 // Rain falling outside: thin slanted streaks, fast.
 fn rain_streaks(p: vec2<f32>) -> f32 {
     let q = rotate(p, u.rain.z) * vec2<f32>(160.0, 5.0) + vec2<f32>(0.0, u.rain.y * 9.0);
@@ -414,6 +488,11 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
         // The streaks, and the wet glass dulling what is behind it.
         col += u.cloud_lit.rgb * 0.08 * rain_streaks(p);
         col = mix(col, u.horizon.rgb, 0.12 * u.rain.x);
+    }
+    if (gale() && u.green.x > -1.2) {
+        col = green_water(col, p);
+    }
+    if (rain_shown()) {
         col = col * drop.shade + u.cloud_lit.rgb * 0.6 * drop.shine;
     }
     return encode(porthole_edge(col, p));

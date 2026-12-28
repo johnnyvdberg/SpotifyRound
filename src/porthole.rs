@@ -82,6 +82,92 @@ pub(crate) struct Params {
     /// For each of the panel's [`TILES`]² squares, row by row, which drops
     /// (a bit each, two words) reach into it: a pixel looks at those alone.
     tiles: [[u32; 4]; TILES * TILES / 2],
+    green: [f32; 4],
+    flash: [f32; 4],
+    bolt: [[f32; 4]; 8],
+}
+
+/// What the gale does `into` seconds into a stop whose dice are `dice`:
+/// green water over the glass now and then, and lightning.
+struct Gale {
+    /// Green water's line, field units (below the glass when there is
+    /// none), and how long it has been over.
+    green: (f32, f32),
+    /// The bolt's brightness and the flash's, the bolt's points (bearing,
+    /// sine of elevation) and its bearing span.
+    bolt: f32,
+    flash: f32,
+    points: [[f32; 2]; 16],
+    span: [f32; 2],
+}
+
+impl Gale {
+    fn none() -> Self {
+        Gale {
+            green: (-2.0, 0.0),
+            bolt: 0.0,
+            flash: 0.0,
+            points: [[0.0; 2]; 16],
+            span: [0.0; 2],
+        }
+    }
+
+    fn at(into: f32, dice: &Dice) -> Self {
+        // Green water every half-minute or so: the line climbs up the glass
+        // in under a second, holds, and drains away.
+        let mut green = (-2.0, 0.0);
+        let mut waves = dice.clone();
+        let mut t = waves.range(8.0, 20.0);
+        while t < HOLD as f32 {
+            let peak = waves.range(-0.2, 1.4);
+            let age = into - t;
+            if (0.0..3.2).contains(&age) {
+                let level = -1.3 + (peak + 1.3) * smooth(0.0, 0.7, age);
+                green = (level - (level + 1.3) * smooth(1.2, 3.2, age), age);
+            }
+            t += waves.range(22.0, 42.0);
+        }
+        // Lightning every few seconds: a strike flickers two or three
+        // times in a third of a second.
+        let mut strikes = dice.clone();
+        strikes.next();
+        let mut out = Gale {
+            green,
+            ..Gale::none()
+        };
+        let mut t = strikes.range(2.0, 8.0);
+        while t < HOLD as f32 {
+            let mut strike = Dice::new(t.to_bits() as u64 ^ 0x11_9e37);
+            let age = into - t;
+            if (0.0..0.6).contains(&age) {
+                let pulses = [0.0, strike.range(0.06, 0.12), strike.range(0.18, 0.3)];
+                let shown = pulses.iter().map(|&p| {
+                    if age >= p {
+                        (-(age - p) / 0.05).exp()
+                    } else {
+                        0.0
+                    }
+                });
+                let level = shown.fold(0.0f32, f32::max);
+                // From the cloud base down to the sea, wandering.
+                let mut bearing = strike.range(-0.55, 0.55);
+                let top = strike.range(0.09, 0.2);
+                let (mut lo, mut hi) = (bearing, bearing);
+                for (k, point) in out.points.iter_mut().enumerate() {
+                    let e = top * (1.0 - k as f32 / 15.0) + 0.002;
+                    *point = [bearing, e];
+                    lo = lo.min(bearing);
+                    hi = hi.max(bearing);
+                    bearing += strike.range(-0.014, 0.014);
+                }
+                out.bolt = level;
+                out.flash = level * strike.range(0.12, 0.35);
+                out.span = [lo, hi];
+            }
+            t += strikes.range(4.0, 14.0);
+        }
+        out
+    }
 }
 
 /// Drops on the glass, at most.
@@ -875,7 +961,25 @@ impl Porthole {
             ]
         };
         let [bx, bz] = travel(long, 0.0);
+        let gale = if condition == Condition::Gale {
+            Gale::at(
+                into,
+                &Dice::new(seed ^ (stop as u64).wrapping_mul(0x5851_f42d)),
+            )
+        } else {
+            Gale::none()
+        };
+        // Green water washes the drops off the glass under it.
+        let level = gale.green.0;
+        if level > -1.2 {
+            self.glass.drops.retain(|d| d.at[1] > level + 0.04);
+        }
         let drops = self.glass.uniforms();
+        let mut bolt = [[0.0f32; 4]; 8];
+        for (k, pair) in bolt.iter_mut().enumerate() {
+            let [a, b] = [gale.points[2 * k], gale.points[2 * k + 1]];
+            *pair = [a[0], a[1], b[0], b[1]];
+        }
         let [cx, cz] = travel(short, 0.9);
         let (glint, glint_light) = if sun_elevation > -0.03 {
             (light.sun, 0.05)
@@ -941,6 +1045,9 @@ impl Porthole {
             rain: [rain, (clock % 1000.0) as f32, slant * 0.4, 0.0],
             drops,
             tiles: tiles(&drops[..self.glass.drops.len()]),
+            green: [gale.green.0, gale.green.1, (clock % 1000.0) as f32, 0.0],
+            flash: [gale.bolt, gale.flash, gale.span[0], gale.span[1]],
+            bolt,
         }
     }
 
@@ -1120,6 +1227,29 @@ mod tests {
             let pixels = Porthole::render_condition(weather.name, seed);
             let name = weather.name.to_lowercase().replace(' ', "-");
             save(format!("{i}-{name}"), pixels);
+        }
+        // The gale's green water and lightning, by day and by night.
+        for (k, stop) in (0..(DAY / HOLD) as i64 * 8)
+            .filter(|&k| Porthole::condition_of(seed, k) == Condition::Gale)
+            .take(3)
+            .enumerate()
+        {
+            let dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0x5851_f42d));
+            let moments = (0..2000).map(|i| i as f32 * 0.05);
+            let green = moments.clone().find(|&t| {
+                let g = Gale::at(t, &dice).green;
+                g.0 > 0.2 && g.1 < 1.5
+            });
+            let bolt = moments.clone().find(|&t| Gale::at(t, &dice).bolt > 0.9);
+            for (what, at) in [("green", green), ("bolt", bolt)] {
+                if let Some(at) = at {
+                    let seconds = scene.seconds_for(stop as f64 * HOLD + at as f64, seed);
+                    save(
+                        format!("gale-{what}-{k}"),
+                        scene.frame_at(&gpu, seconds, seed),
+                    );
+                }
+            }
         }
         // Through a day, every hundredth of it.
         for k in 0..20 {
