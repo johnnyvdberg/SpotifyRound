@@ -420,6 +420,9 @@ pub(crate) struct Globals {
     /// The salon (`world::salon::globals`): its middle, and whether it is
     /// drawn; its along, up and across directions, with its half extents.
     salon: [[f32; 4]; 4],
+    /// The seabed's light map ([`FloorLight`]): its middle's x and z, and
+    /// half its side, 0 while there is none.
+    floor_map: [f32; 4],
 }
 
 /// A sea's name, as the places, shots and the readout call it.
@@ -1527,20 +1530,26 @@ const FLOOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// the floor round the boat, which `vs_terrain` reads (`floor_light` in
 /// `scene.wesl`) in place of a loop over the four nearest lights at every
 /// vertex: the seabed's tiles drawn from above into `floor` (height and
-/// normal, the highest surface kept), then each light as a square over its
-/// reach, adding its light to every texel of the floor under it. The cost is
-/// the lights' footprints, not the vertices, and every light counts.
+/// normal), then each light as a square over its reach, adding its light to
+/// every texel of the floor under it. The cost is the lights' footprints, not
+/// the vertices, and every light counts. The floor is drawn again only when
+/// the map moves a texel or its tiles change; the lights, every frame.
 struct FloorLight {
     floor_view: wgpu::TextureView,
-    depth_view: wgpu::TextureView,
     light_view: wgpu::TextureView,
     floor_pipeline: wgpu::RenderPipeline,
     splat_pipeline: wgpu::RenderPipeline,
-    /// The globals alone, for the floor pass; and with the floor, for the
-    /// lights (neither may bind what it draws into).
-    floor_group: wgpu::BindGroup,
+    /// The globals and the floor, for the lights: the scene's own group
+    /// binds the light map they draw into.
     splat_group: wgpu::BindGroup,
     lights: wgpu::Buffer,
+    /// This frame's lights, as `vs_light_splat` takes them.
+    on_map: Vec<[f32; 8]>,
+    /// The middle and the tiles `floor` holds, and whether a tile has been
+    /// rebuilt since it was drawn.
+    floor_at: [f32; 2],
+    floor_tiles: Vec<u32>,
+    stale: bool,
 }
 
 impl FloorLight {
@@ -1554,58 +1563,44 @@ impl FloorLight {
         ]
     }
 
-    fn new(device: &wgpu::Device, shader: &wgpu::ShaderModule, globals: &wgpu::Buffer) -> Self {
-        let texture = |label, format, usage| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: FLOOR_MAP_SIZE,
-                        height: FLOOR_MAP_SIZE,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
-        };
-        let floor_view = texture(
+    /// `layout` is the scene's bind group layout, which the floor's pass
+    /// draws with.
+    fn new(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::BindGroupLayout,
+        globals: &wgpu::Buffer,
+    ) -> Self {
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let floor_view = target_view(
+            device,
             "Dive3d floor map",
+            FLOOR_MAP_SIZE,
             FLOOR_FORMAT,
-            wgpu::TextureUsages::TEXTURE_BINDING,
+            1,
+            usage,
         );
-        let depth_view = texture(
-            "Dive3d floor map depth",
-            DEPTH,
-            wgpu::TextureUsages::empty(),
-        );
-        let light_view = texture(
+        let light_view = target_view(
+            device,
             "Dive3d light map",
+            FLOOR_MAP_SIZE,
             FLOOR_FORMAT,
-            wgpu::TextureUsages::TEXTURE_BINDING,
+            1,
+            usage,
         );
-        let uniform = wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let floor_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Dive3d floor map"),
-            entries: &[uniform],
-        });
         let splat_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Dive3d light map"),
             entries: &[
-                uniform,
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
                 wgpu::BindGroupLayoutEntry {
                     binding: 18,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1617,14 +1612,6 @@ impl FloorLight {
                     count: None,
                 },
             ],
-        });
-        let floor_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Dive3d floor map"),
-            layout: &floor_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: globals.as_entire_binding(),
-            }],
         });
         let splat_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Dive3d light map"),
@@ -1645,8 +1632,7 @@ impl FloorLight {
                         vs: &str,
                         fs: &str,
                         buffer: wgpu::VertexBufferLayout,
-                        blend: Option<wgpu::BlendState>,
-                        depth: Option<wgpu::DepthStencilState>| {
+                        blend: Option<wgpu::BlendState>| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: &[Some(layout)],
@@ -1667,12 +1653,17 @@ impl FloorLight {
                     targets: &[Some(wgpu::ColorTargetState {
                         format: FLOOR_FORMAT,
                         blend,
-                        write_mask: wgpu::ColorWrites::ALL,
+                        // The light map's alpha is never read.
+                        write_mask: if blend.is_some() {
+                            wgpu::ColorWrites::COLOR
+                        } else {
+                            wgpu::ColorWrites::ALL
+                        },
                     })],
                     compilation_options: Default::default(),
                 }),
                 primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: depth,
+                depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
@@ -1680,7 +1671,7 @@ impl FloorLight {
         };
         let floor_pipeline = pipeline(
             "Dive3d floor map",
-            &floor_layout,
+            layout,
             "vs_floor_map",
             "fs_floor_map",
             wgpu::VertexBufferLayout {
@@ -1689,13 +1680,6 @@ impl FloorLight {
                 attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
             },
             None,
-            Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
         );
         let add = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
@@ -1716,7 +1700,6 @@ impl FloorLight {
                 color: add,
                 alpha: add,
             }),
-            None,
         );
         let lights = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Dive3d light map lights"),
@@ -1726,48 +1709,65 @@ impl FloorLight {
         });
         Self {
             floor_view,
-            depth_view,
             light_view,
             floor_pipeline,
             splat_pipeline,
-            floor_group,
             splat_group,
             lights,
+            on_map: Vec::new(),
+            floor_at: [f32::NAN; 2],
+            floor_tiles: Vec::new(),
+            stale: true,
         }
     }
 
-    /// The lights whose reach falls on the map, as `vs_light_splat` takes
-    /// them; written for this frame. Returns how many.
-    fn upload(&self, queue: &wgpu::Queue, cam: [f32; 3], lights: &[world::Light]) -> u32 {
-        let [x, z] = Self::middle(cam);
-        let on_map: Vec<[f32; 8]> = lights
-            .iter()
-            .filter(|l| {
-                let reach = FLOOR_MAP_HALF + 4.0 * l.range;
-                (l.pos[0] - x).abs() < reach && (l.pos[2] - z).abs() < reach
-            })
-            .take(MAX_FLOOR_LIGHTS)
-            .map(|l| {
-                let [x, y, z] = l.pos;
-                let [r, g, b] = l.colour;
-                [x, y, z, l.range, r, g, b, l.phase]
-            })
-            .collect();
-        queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&on_map));
-        on_map.len() as u32
+    /// The lights whose reach falls on the map round `middle`, as
+    /// `vs_light_splat` takes them; written for this frame. Returns how many.
+    fn upload(&mut self, queue: &wgpu::Queue, [x, z]: [f32; 2], lights: &[world::Light]) -> u32 {
+        self.on_map.clear();
+        self.on_map.extend(
+            lights
+                .iter()
+                .filter(|l| {
+                    let reach = FLOOR_MAP_HALF + 4.0 * l.range;
+                    (l.pos[0] - x).abs() < reach && (l.pos[2] - z).abs() < reach
+                })
+                .take(MAX_FLOOR_LIGHTS)
+                .map(|l| {
+                    let [x, y, z] = l.pos;
+                    let [r, g, b] = l.colour;
+                    [x, y, z, l.range, r, g, b, l.phase]
+                }),
+        );
+        queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&self.on_map));
+        self.on_map.len() as u32
     }
 
-    /// The floor under the map, then the lights on it: `tiles` are the
-    /// seabed's tiles drawn this frame, in `ground` (indexed by `indices`).
-    #[allow(clippy::too_many_arguments)]
+    /// The seabed's tiles were rebuilt: the floor drawn may be out of date.
+    fn rebuilt(&mut self) {
+        self.stale = true;
+    }
+
+    /// The floor this frame's map stands on: its middle and the seabed's
+    /// tiles under it. Whether it must be drawn again for them, which the
+    /// caller then does (`encode`).
+    fn floor(&mut self, middle: [f32; 2], tiles: Vec<u32>) -> bool {
+        let redraw = self.stale || middle != self.floor_at || tiles != self.floor_tiles;
+        self.stale = false;
+        self.floor_at = middle;
+        self.floor_tiles = tiles;
+        redraw
+    }
+
+    /// The floor under the map, if `redraw` (in the scene's `group`, from
+    /// `ground`, indexed by `indices`), then this frame's lights on it.
     fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,
+        redraw: bool,
+        group: &wgpu::BindGroup,
         ground: &wgpu::Buffer,
         indices: &wgpu::Buffer,
-        index_count: u32,
-        tiles: &[u32],
-        lights: u32,
     ) {
         let attachment = |view| {
             Some(wgpu::RenderPassColorAttachment {
@@ -1780,32 +1780,25 @@ impl FloorLight {
                 },
             })
         };
-        {
+        if redraw {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Dive3d floor map"),
                 color_attachments: &[attachment(&self.floor_view)],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
+                depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.floor_pipeline);
-            pass.set_bind_group(0, &self.floor_group, &[]);
-            pass.set_vertex_buffer(0, ground.slice(..));
-            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            for &slot in tiles {
-                let base = slot as i32 * terrain::VERTICES as i32;
-                crate::gpu::counted(&mut pass, "Dive3d floor map", 0, |pass| {
-                    pass.draw_indexed(0..index_count, base, 0..1)
-                });
-            }
+            pass.set_bind_group(0, group, &[]);
+            draw_tiles(
+                &mut pass,
+                ground,
+                indices,
+                terrain::GRID_INDICES,
+                &self.floor_tiles,
+                "Dive3d floor map",
+            );
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Dive3d light map"),
@@ -1818,8 +1811,56 @@ impl FloorLight {
         pass.set_pipeline(&self.splat_pipeline);
         pass.set_bind_group(0, &self.splat_group, &[]);
         pass.set_vertex_buffer(0, self.lights.slice(..));
+        let lights = self.on_map.len() as u32;
         crate::gpu::counted_draw(&mut pass, "Dive3d light map", 0, 0..6, 0..lights);
     }
+}
+
+/// Draws the seabed's `tiles` from `ground`, the first `count` of each one's
+/// indices (all of [`terrain::indices`], or only the grid's), under `label`.
+fn draw_tiles(
+    pass: &mut wgpu::RenderPass,
+    ground: &wgpu::Buffer,
+    indices: &wgpu::Buffer,
+    count: u32,
+    tiles: &[u32],
+    label: &str,
+) {
+    pass.set_vertex_buffer(0, ground.slice(..));
+    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+    for &slot in tiles {
+        let base = slot as i32 * terrain::VERTICES as i32;
+        crate::gpu::counted(pass, label, 0, |pass| {
+            pass.draw_indexed(0..count, base, 0..1)
+        });
+    }
+}
+
+/// A square 2D texture `size` texels a side, one level, and its view.
+fn target_view(
+    device: &wgpu::Device,
+    label: &str,
+    size: u32,
+    format: wgpu::TextureFormat,
+    samples: u32,
+    usage: wgpu::TextureUsages,
+) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 /// Work done once a frame for each item of a buffer, by a compute entry of
@@ -2894,7 +2935,7 @@ impl Nautilus {
             label: Some("Dive3d shader"),
             source: wgpu::ShaderSource::Wgsl(SCENE_SHADER.into()),
         });
-        let floor_light = FloorLight::new(device, &shader, &globals);
+        let floor_light = FloorLight::new(device, &shader, &layout, &globals);
         let bindings = Bindings {
             layout: layout.clone(),
             globals: globals.clone(),
@@ -2913,22 +2954,7 @@ impl Nautilus {
 
         let render = render_size();
         let target = |label, format, samples, usage| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: render,
-                        height: render,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: samples,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage,
-                    view_formats: &[],
-                })
-                .create_view(&wgpu::TextureViewDescriptor::default())
+            target_view(device, label, render, format, samples, usage)
         };
         let sea_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Dive3d sea"),
@@ -3242,11 +3268,13 @@ impl Nautilus {
         phase.next(tracing::trace_span!("dive3d terrain"));
         self.terrain.set_coarse(self.skips(part::COARSE_SEABED));
         let ground = &self.ground;
+        let mut rebuilt = false;
         let tiles = if outside {
             self.terrain.update(&world, |slot, points| {
                 let at = slot as usize * terrain::VERTICES * std::mem::size_of::<terrain::Point>();
                 gpu.queue
                     .write_buffer(ground, at as u64, bytemuck::cast_slice(points));
+                rebuilt = true;
             })
         } else {
             Vec::new()
@@ -3274,19 +3302,30 @@ impl Nautilus {
             1.0 / ICE_BAKE_SIZE,
             0.0,
         ];
-        if self.skips(part::LIGHTS) {
-            uniforms.counts[0] = 0.0;
-        }
-        // The seabed's light map, drawn only while a light reaches it: with
-        // none, `vs_terrain` reads nothing and the map's passes are left out.
+        // The seabed's light map, drawn only while a light reaches the
+        // seabed drawn: with none, `vs_terrain` reads nothing and the map's
+        // passes are left out.
+        let middle = [uniforms.floor_map[0], uniforms.floor_map[1]];
         let floor_lights = if self.skips(part::LIGHTS) {
+            uniforms.counts[0] = 0.0;
             0
         } else {
             self.floor_light
-                .upload(&gpu.queue, world.pose.pos, &self.frame.lights)
+                .upload(&gpu.queue, middle, &self.frame.lights)
         };
-        if floor_lights == 0 {
-            uniforms.counts[3] = 0.0;
+        let light_map = floor_lights > 0
+            && !tiles.is_empty()
+            && !self.skips(part::SEA)
+            && !self.skips(part::TERRAIN);
+        if rebuilt {
+            self.floor_light.rebuilt();
+        }
+        let redraw_floor = light_map && {
+            let under = self.terrain.within(&tiles, middle, FLOOR_MAP_HALF);
+            self.floor_light.floor(middle, under)
+        };
+        if !light_map {
+            uniforms.floor_map[2] = 0.0;
         }
         let mut switches = look_switches(self.underwater, self.lowpoly);
         if self.skips(part::NO_NOISE) {
@@ -3743,18 +3782,13 @@ impl Nautilus {
             if !this.staged.is_empty() && !this.skips(part::SEA) {
                 this.posed.dispatch(encoder, this.staged.len() as u32);
             }
-            if floor_lights > 0
-                && !tiles.is_empty()
-                && !this.skips(part::SEA)
-                && !this.skips(part::TERRAIN)
-            {
+            if light_map {
                 this.floor_light.encode(
                     encoder,
+                    redraw_floor,
+                    &this.group,
                     &this.ground,
                     &this.ground_indices,
-                    this.ground_count,
-                    &tiles,
-                    floor_lights,
                 );
             }
             if !this.skips(part::SEA) {
@@ -3825,14 +3859,14 @@ impl Nautilus {
                 pass.set_vertex_buffer(1, this.posed.drawn.slice(..));
                 let draw_terrain = |pass: &mut wgpu::RenderPass| {
                     pass.set_pipeline(&this.terrain_pipeline);
-                    pass.set_vertex_buffer(0, this.ground.slice(..));
-                    pass.set_index_buffer(this.ground_indices.slice(..), wgpu::IndexFormat::Uint32);
-                    for &slot in &tiles {
-                        let base = slot as i32 * terrain::VERTICES as i32;
-                        crate::gpu::counted(pass, &this.terrain_pipeline.label, 0, |pass| {
-                            pass.draw_indexed(0..this.ground_count, base, 0..1)
-                        });
-                    }
+                    draw_tiles(
+                        pass,
+                        &this.ground,
+                        &this.ground_indices,
+                        this.ground_count,
+                        &tiles,
+                        &this.terrain_pipeline.label,
+                    );
                 };
                 if !this.skips(part::TERRAIN) && this.skips(part::TERRAIN_FIRST) {
                     draw_terrain(&mut pass);
@@ -4292,18 +4326,7 @@ impl Visual for Nautilus {
             depth_or_array_layers: 1,
         };
         let target = |label, format, samples, usage| {
-            gpu.device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size,
-                    mip_level_count: 1,
-                    sample_count: samples,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage,
-                    view_formats: &[],
-                })
-                .create_view(&wgpu::TextureViewDescriptor::default())
+            target_view(&gpu.device, label, render, format, samples, usage)
         };
         self.sea_texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Dive3d sea"),
@@ -4619,7 +4642,7 @@ fn globals(w: &World, frame: &Frame) -> Globals {
         cam[1] + out[1] * 1.5,
         cam[2] + out[2] * 1.5,
     ];
-    let mut lights: Vec<_> = frame.lights.iter().filter(|l| !l.floor_only).collect();
+    let mut lights: Vec<_> = frame.model_lights().collect();
     lights.sort_by(|a, b| {
         let score = |l: &&world::Light| {
             let d = [
@@ -4657,10 +4680,7 @@ fn globals(w: &World, frame: &Frame) -> Globals {
             cave,
             arctic,
         ],
-        counts: {
-            let [x, z] = FloorLight::middle(cam);
-            [lights.len().min(8) as f32, x, z, FLOOR_MAP_HALF]
-        },
+        counts: [lights.len().min(8) as f32, 0.0, 0.0, 0.0],
         tint: v4(tint),
         ice: [0.0; 4],
         lights: [[0.0; 4]; 8],
@@ -4668,6 +4688,10 @@ fn globals(w: &World, frame: &Frame) -> Globals {
         order,
         sky: [here.a as f32, here.b as f32, here.w as f32, sky],
         salon: world::salon::globals(&pose),
+        floor_map: {
+            let [x, z] = FloorLight::middle(cam);
+            [x, z, FLOOR_MAP_HALF, 0.0]
+        },
     };
     for (i, l) in lights.iter().take(8).enumerate() {
         g.lights[i] = [l.pos[0], l.pos[1], l.pos[2], l.range];
@@ -6265,7 +6289,7 @@ mod tests {
         // per-vertex point-light loop currently does for every model vertex.
         let instances: usize = frame.solid.iter().map(Vec::len).sum::<usize>()
             + frame.glass.iter().map(Vec::len).sum::<usize>();
-        let lights: Vec<_> = frame.lights.iter().filter(|l| !l.floor_only).collect();
+        let lights: Vec<_> = frame.model_lights().collect();
         let begun = std::time::Instant::now();
         for _ in 0..100 {
             let mut sum = 0.0f32;

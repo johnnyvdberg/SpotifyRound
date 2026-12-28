@@ -2361,29 +2361,13 @@ impl Frame {
     }
 
     fn light(&mut self, pos: [f32; 3], range: f32, colour: [f32; 3]) {
-        // Faded with the edge of the reach of what is being placed.
-        let colour = colour.map(|c| c * edge());
-        self.lights.push(Light {
-            pos,
-            range,
-            colour,
-            phase: 0.0,
-            floor_only: false,
-        });
+        self.push_light(pos, range, colour, 0.0, false);
     }
 
     /// A light whose brightness flickers: the shader does the flicker from the
     /// camera clock and this phase, so a cached placement keeps breathing.
     fn light_flicker(&mut self, pos: [f32; 3], range: f32, colour: [f32; 3], phase: f32) {
-        // Faded with the edge of the reach of what is being placed.
-        let colour = colour.map(|c| c * edge());
-        self.lights.push(Light {
-            pos,
-            range,
-            colour,
-            phase,
-            floor_only: false,
-        });
+        self.push_light(pos, range, colour, phase, false);
     }
 
     /// A small light on the seabed only ([`Light::floor_only`]), flickering
@@ -2391,9 +2375,22 @@ impl Frame {
     /// strip throws on the floor round it. A range much under the light
     /// map's texel and a half (0.35) is smeared out by it.
     fn floor_glow(&mut self, pos: [f32; 3], range: f32, colour: [f32; 3], phase: f32) {
+        self.push_light(pos, range, colour, phase, true);
+    }
+
+    fn push_light(
+        &mut self,
+        pos: [f32; 3],
+        range: f32,
+        colour: [f32; 3],
+        phase: f32,
+        floor_only: bool,
+    ) {
         // Faded with the edge of the reach of what is being placed.
         let colour = colour.map(|c| c * edge());
-        if colour.iter().all(|&c| c < 0.002) {
+        // One faded out lights nothing, and a floor glow would take a place
+        // in the light map's list (`MAX_FLOOR_LIGHTS`) for it.
+        if floor_only && colour.iter().all(|&c| c < 0.002) {
             return;
         }
         self.lights.push(Light {
@@ -2401,8 +2398,13 @@ impl Frame {
             range,
             colour,
             phase,
-            floor_only: true,
+            floor_only,
         });
+    }
+
+    /// The lights the models take their eight from: all but the floor-only.
+    pub fn model_lights(&self) -> impl Iterator<Item = &Light> {
+        self.lights.iter().filter(|l| !l.floor_only)
     }
 }
 
@@ -14254,9 +14256,14 @@ fn abyss_glow(w: &World, f: &mut Frame) {
         } else {
             [0.10, 0.75, 0.62]
         };
-        // A colony is a few lights in a patch on the rock. No light of its
-        // own on the rock (`Frame::floor_glow`): the abyss's rock is so dark
-        // that one bright enough to show would not look like the abyss.
+        // A colony is a few lights in a patch on the rock, and the glow they
+        // throw on it together.
+        f.floor_glow(
+            [x, y + 0.06, z],
+            0.42,
+            colour.map(|v| v * show * 1.4),
+            (ix * 7 + iz) as f32,
+        );
         for k in 0..3 {
             let h = |n: u32| hash(ix, iz, 1604 + k * 4 + n);
             let p = [x + (h(0) - 0.5) * 0.18, 0.0, z + (h(1) - 0.5) * 0.18];

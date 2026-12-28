@@ -145,7 +145,9 @@ Keeping shaders small. What has grown them, and what fixed it:
   (`floor_light`). The cost follows the lights' footprints, not the vertices, and every light
   counts. Mind the map's resolution: at the finest seabed spacing (512 texels a side) the jellies'
   wide lights made the splat cost about eighty times the loop it replaced; at 128 it is about
-  five times the loop in the brightest seas, and with no light near the map is not drawn.
+  three times the loop in the brightest seas (79 instructions a texel, the light's constants
+  worked out once in `vs_light_splat`), and with no light near the map is not drawn. The floor
+  under it is drawn again only when the map moves a texel or its tiles change.
   Small glows on the floor (`Frame::floor_glow`, `Light::floor_only`) go to the map alone:
   a light of range 0.5 covers about 250 texels, so dozens cost less than one jelly, and they
   never crowd the big lights out of the eight the models take.

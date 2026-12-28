@@ -17,6 +17,10 @@ const QUADS: usize = 16;
 const SIDE: usize = QUADS + 1;
 /// Vertices in one tile: its grid, then a skirt along each of its edges.
 pub const VERTICES: usize = SIDE * SIDE + 4 * SIDE;
+/// The indices of a tile's grid, which [`indices`] gives first: the tile
+/// without its skirts, as seen from straight above, where no two tiles
+/// overlap.
+pub const GRID_INDICES: u32 = (QUADS * QUADS * 6) as u32;
 /// The spacing of each level's vertices, finest first. Each level's tiles are
 /// `RATIO` of the next finer level's across.
 ///
@@ -486,6 +490,22 @@ impl Terrain {
 }
 
 impl Terrain {
+    /// Of `drawn`'s slots, those whose tile reaches into the square `half`
+    /// either way of `middle` (x, z).
+    pub fn within(&self, drawn: &[u32], middle: [f32; 2], half: f32) -> Vec<u32> {
+        let mut inside = vec![false; SLOTS];
+        for t in self.tiles.values() {
+            let reach = half + t.radius;
+            inside[t.slot as usize] =
+                (t.centre[0] - middle[0]).abs() < reach && (t.centre[2] - middle[1]).abs() < reach;
+        }
+        drawn
+            .iter()
+            .copied()
+            .filter(|&s| inside[s as usize])
+            .collect()
+    }
+
     /// Forget every tile: the seabed has changed.
     pub fn clear(&mut self) {
         self.tiles.clear();
