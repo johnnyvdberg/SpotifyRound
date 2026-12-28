@@ -87,6 +87,9 @@ struct Globals {
 // The point lights on the seabed this frame (`floor_light`), and the seabed
 // they light, drawn from above: its height, and its normal (`fs_floor_map`).
 @group(0) @binding(17) var light_map: texture_2d<f32>;
+// The low lights alone, and the floor's height under them in alpha
+// (`model_floor_light`).
+@group(0) @binding(19) var model_light_map: texture_2d<f32>;
 @group(0) @binding(18) var floor_map: texture_2d<f32>;
 // Textures store 0..1.6 as 0..1, so they can brighten as well as darken.
 const TEXTURE_RANGE: f32 = 1.6;
@@ -542,6 +545,22 @@ fn floor_light(p: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(light_map, caustic_sampler, uv, 0.0).rgb * inside;
 }
 
+// The low lights (`world::Light::low`) on a model at `p`: the light the
+// floor under it takes from them, fading as `p` rises above the floor, the
+// way a lamp on the seabed lights the foot of a rock beside it and less of
+// its top. The models' own loop (`point_lights`) has the rest of each light.
+fn model_floor_light(p: vec3<f32>) -> vec3<f32> {
+    if (g.floor_map.z <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    // Linear fades, not smooth ones: this runs in every model's vertex
+    // shader. Nothing past the map's edge, where its sampler would wrap.
+    let uv = floor_uv(p.xz);
+    let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+    let low = textureSampleLevel(model_light_map, caustic_sampler, uv, 0.0);
+    return low.rgb * (clamp(10.0 - 20.0 * edge, 0.0, 1.0) * clamp(1.2 - 0.6 * abs(p.y - low.a), 0.0, 1.0));
+}
+
 // A point of the seabed (x, z) on the light map, in clip space: its rows
 // run with z.
 fn floor_clip(xz: vec2<f32>) -> vec4<f32> {
@@ -587,6 +606,15 @@ struct Splat {
     // x: sixteen ranges squared, where its falloff reaches zero; y: two
     // ranges, where it starts fading; z: 1 / two ranges.
     @location(3) @interpolate(flat) reach: vec3<f32>,
+    // How much of it is the models' (`world::Light::low`).
+    @location(4) @interpolate(flat) low: f32,
+};
+
+// Every light on the seabed, and the low ones again for the models, with
+// the floor's height.
+struct SplatOut {
+    @location(0) all: vec4<f32>,
+    @location(1) low: vec4<f32>,
 };
 
 @vertex
@@ -594,6 +622,7 @@ fn vs_light_splat(
     @builtin(vertex_index) index: u32,
     @location(0) light: vec4<f32>,
     @location(1) colour: vec4<f32>,
+    @location(2) low: f32,
 ) -> Splat {
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
@@ -607,24 +636,31 @@ fn vs_light_splat(
     out.light = vec4<f32>(light.xyz, 1.0 / (r * r));
     out.colour = colour.rgb * flicker(colour.w);
     out.reach = vec3<f32>(16.0 * r * r, 2.0 * r, 0.5 / r);
+    out.low = low;
     return out;
 }
 
 // `point_lights`' term for one light, at the seabed under a texel: the loop
 // keeps its own copy, which culls before anything else.
 @fragment
-fn fs_light_splat(in: Splat) -> @location(0) vec4<f32> {
+fn fs_light_splat(in: Splat) -> SplatOut {
     let under = textureLoad(floor_map, vec2<i32>(in.position.xy), 0);
     let lv = in.light.xyz - vec3<f32>(in.xz.x, under.r, in.xz.y);
     let d2 = dot(lv, lv);
+    var out: SplatOut;
+    out.all = vec4<f32>(0.0);
+    out.low = vec4<f32>(0.0, 0.0, 0.0, under.r);
     if (under.a < 0.5 || d2 >= in.reach.x) {
-        return vec4<f32>(0.0);
+        return out;
     }
     let n = vec3<f32>(under.g, sqrt(max(1.0 - under.g * under.g - under.b * under.b, 0.0)), under.b);
     let inv = inverseSqrt(max(d2, 1e-6));
     let t = clamp((d2 * inv - in.reach.y) * in.reach.z, 0.0, 1.0);
     let fall = 1.0 / (1.0 + d2 * in.light.w) * (1.0 - t * t * (3.0 - 2.0 * t));
-    return vec4<f32>(in.colour * fall * (max(dot(n, lv * inv), 0.0) * 0.8 + 0.2), 0.0);
+    let light = in.colour * fall * (max(dot(n, lv * inv), 0.0) * 0.8 + 0.2);
+    out.all = vec4<f32>(light, 0.0);
+    out.low = vec4<f32>(light * in.low, under.r);
+    return out;
 }
 
 // The point lights alone on a surface at `p` facing `n`: lava pools, lamps
@@ -1298,7 +1334,7 @@ fn vs_model(v: Model, i: Instance) -> Lit {
                 + vec3<f32>(0.05, 0.10, 0.12) * (0.35 + 0.65 * (light_n.y * 0.5 + 0.5)) * (sun * 2.0 + 0.25)
             );
         } else {
-            light = light_at(world, light_n);
+            light = light_at(world, light_n) + model_floor_light(world);
         }
         out.albedo *= light;
         out.floor *= light;

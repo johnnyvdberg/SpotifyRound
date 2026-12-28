@@ -147,7 +147,11 @@ Keeping shaders small. What has grown them, and what fixed it:
   wide lights made the splat cost about eighty times the loop it replaced; at 128 it is about
   three times the loop in the brightest seas (79 instructions a texel, the light's constants
   worked out once in `vs_light_splat`), and with no light near the map is not drawn. The floor
-  under it is drawn again only when the map moves a texel or its tiles change.
+  under it is drawn again only when the map moves a texel or its tiles change. The same pass writes a second
+  map of the low lights alone (those within about a metre of the floor, and every floor glow),
+  with the floor's height in alpha, which the models read once a vertex
+  (`model_floor_light`): about 50 more instructions in every model vertex shader, no thread
+  or spill lost, and those lights no longer take places in the models' four-light loop.
   Small glows on the floor (`Frame::floor_glow`, `Light::floor_only`) go to the map alone:
   a light of range 0.5 covers about 250 texels, so dozens cost less than one jelly, and they
   never crowd the big lights out of the eight the models take.

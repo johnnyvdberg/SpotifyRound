@@ -614,6 +614,7 @@ struct Bindings {
     caustic_sampler: wgpu::Sampler,
     ice_bake: wgpu::TextureView,
     light_map: wgpu::TextureView,
+    model_light_map: wgpu::TextureView,
 }
 
 impl Bindings {
@@ -635,6 +636,7 @@ impl Bindings {
                 entry(15, view(&self.fine)),
                 entry(16, view(&self.normals)),
                 entry(17, view(&self.light_map)),
+                entry(19, view(&self.model_light_map)),
             ],
         })
     }
@@ -1522,6 +1524,10 @@ const FLOOR_MAP_HALF: f32 = 16.0;
 /// sixteen times as much to light: a jelly's reach covers thousands of its
 /// texels, against a few hundred vertices of the seabed under it.
 const FLOOR_MAP_SIZE: u32 = 128;
+/// A light as `vs_light_splat` takes it: where it is and its range, its
+/// colour and flicker phase, and how low it is ([`world::Light::low`]).
+type OnMap = [f32; 9];
+
 /// The most point lights the map takes in a frame.
 const MAX_FLOOR_LIGHTS: usize = 1024;
 const FLOOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -1537,6 +1543,9 @@ const FLOOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 struct FloorLight {
     floor_view: wgpu::TextureView,
     light_view: wgpu::TextureView,
+    /// The low lights alone ([`world::Light::low`]), for the models, and
+    /// the floor's height under them in alpha (`model_floor_light`).
+    model_view: wgpu::TextureView,
     floor_pipeline: wgpu::RenderPipeline,
     splat_pipeline: wgpu::RenderPipeline,
     /// The globals and the floor, for the lights: the scene's own group
@@ -1544,7 +1553,7 @@ struct FloorLight {
     splat_group: wgpu::BindGroup,
     lights: wgpu::Buffer,
     /// This frame's lights, as `vs_light_splat` takes them.
-    on_map: Vec<[f32; 8]>,
+    on_map: Vec<OnMap>,
     /// The middle and the tiles `floor` holds, and whether a tile has been
     /// rebuilt since it was drawn.
     floor_at: [f32; 2],
@@ -1583,6 +1592,14 @@ impl FloorLight {
         let light_view = target_view(
             device,
             "Dive3d light map",
+            FLOOR_MAP_SIZE,
+            FLOOR_FORMAT,
+            1,
+            usage,
+        );
+        let model_view = target_view(
+            device,
+            "Dive3d model light map",
             FLOOR_MAP_SIZE,
             FLOOR_FORMAT,
             1,
@@ -1632,7 +1649,7 @@ impl FloorLight {
                         vs: &str,
                         fs: &str,
                         buffer: wgpu::VertexBufferLayout,
-                        blend: Option<wgpu::BlendState>| {
+                        targets: &[Option<wgpu::ColorTargetState>]| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: &[Some(layout)],
@@ -1650,16 +1667,7 @@ impl FloorLight {
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
                     entry_point: Some(fs),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: FLOOR_FORMAT,
-                        blend,
-                        // The light map's alpha is never read.
-                        write_mask: if blend.is_some() {
-                            wgpu::ColorWrites::COLOR
-                        } else {
-                            wgpu::ColorWrites::ALL
-                        },
-                    })],
+                    targets,
                     compilation_options: Default::default(),
                 }),
                 primitive: wgpu::PrimitiveState::default(),
@@ -1679,7 +1687,7 @@ impl FloorLight {
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
             },
-            None,
+            &[Some(FLOOR_FORMAT.into())],
         );
         let add = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
@@ -1692,24 +1700,42 @@ impl FloorLight {
             "vs_light_splat",
             "fs_light_splat",
             wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<[f32; 8]>() as u64,
+                array_stride: std::mem::size_of::<OnMap>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
+                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32],
             },
-            Some(wgpu::BlendState {
-                color: add,
-                alpha: add,
-            }),
+            &[
+                // Every light, for the seabed; its alpha is never read.
+                Some(wgpu::ColorTargetState {
+                    format: FLOOR_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: add,
+                        alpha: add,
+                    }),
+                    write_mask: wgpu::ColorWrites::COLOR,
+                }),
+                // The low lights, for the models, and in alpha the floor's
+                // height, which each light over a texel writes alike.
+                Some(wgpu::ColorTargetState {
+                    format: FLOOR_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: add,
+                        alpha: wgpu::BlendComponent::REPLACE,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+            ],
         );
         let lights = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Dive3d light map lights"),
-            size: (MAX_FLOOR_LIGHTS * std::mem::size_of::<[f32; 8]>()) as u64,
+            size: (MAX_FLOOR_LIGHTS * std::mem::size_of::<OnMap>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Self {
             floor_view,
             light_view,
+            model_view,
             floor_pipeline,
             splat_pipeline,
             splat_group,
@@ -1736,7 +1762,7 @@ impl FloorLight {
                 .map(|l| {
                     let [x, y, z] = l.pos;
                     let [r, g, b] = l.colour;
-                    [x, y, z, l.range, r, g, b, l.phase]
+                    [x, y, z, l.range, r, g, b, l.phase, l.low]
                 }),
         );
         queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&self.on_map));
@@ -1802,7 +1828,7 @@ impl FloorLight {
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Dive3d light map"),
-            color_attachments: &[attachment(&self.light_view)],
+            color_attachments: &[attachment(&self.light_view), attachment(&self.model_view)],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -2858,6 +2884,16 @@ impl Nautilus {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 19,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         // The surfaces, painted once.
@@ -2948,6 +2984,7 @@ impl Nautilus {
             caustic_sampler,
             ice_bake: ice_bake_view,
             light_map: floor_light.light_view.clone(),
+            model_light_map: floor_light.model_view.clone(),
         };
         let stream = stream::Stream::new(gpu);
         let group = bindings.group(device, &stream.view);
@@ -4644,7 +4681,7 @@ fn globals(w: &World, frame: &Frame) -> Globals {
     ];
     let mut lights: Vec<_> = frame.model_lights().collect();
     lights.sort_by(|a, b| {
-        let score = |l: &&world::Light| {
+        let score = |l: &world::Light| {
             let d = [
                 l.pos[0] - ahead[0],
                 l.pos[1] - ahead[1],

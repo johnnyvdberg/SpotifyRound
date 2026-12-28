@@ -289,12 +289,25 @@ pub struct Light {
     pub colour: [f32; 3],
     /// The shader's flicker phase; zero means steady.
     pub phase: f32,
-    /// Lights the seabed alone, through its light map (`FloorLight`), and is
-    /// never one of the eight lights the models take: the many small glows
-    /// on the floor (colonies, lamps, lava), which would crowd the big
-    /// lights out of the models' eight, and cost the seabed only the few
-    /// texels each covers.
-    pub floor_only: bool,
+    /// How much of its light reaches the models through the light map
+    /// (`FloorLight`) rather than as one of the eight lights they take
+    /// (`model_lights`): 1 for a light on the floor, nothing for one well
+    /// above it ([`settle_lights`]). A low light lights what stands on the
+    /// floor round it about as it lights the floor, and the many small glows
+    /// there would crowd the big lights out of the models' eight. The seabed
+    /// takes every light through its map whatever this is.
+    pub low: f32,
+}
+
+/// Work out how low each of `lights` is over the seabed (`Light::low`),
+/// once they are where they will be drawn. A floor glow is low already.
+fn settle_lights(world: &World, lights: &mut [Light]) {
+    for l in lights {
+        if l.low < 1.0 {
+            let above = l.pos[1] - world.ground(l.pos[0], l.pos[2]);
+            l.low = 1.0 - smooth(0.6, 1.4, above);
+        }
+    }
 }
 
 /// Animations, as the vertex shader knows them.
@@ -2370,7 +2383,7 @@ impl Frame {
         self.push_light(pos, range, colour, phase, false);
     }
 
-    /// A small light on the seabed only ([`Light::floor_only`]), flickering
+    /// A small light on the floor ([`Light::low`]), flickering
     /// with `phase` unless it is zero: the glow a lamp, a colony or a lava
     /// strip throws on the floor round it. A range much under the light
     /// map's texel and a half (0.35) is smeared out by it.
@@ -2384,13 +2397,13 @@ impl Frame {
         range: f32,
         colour: [f32; 3],
         phase: f32,
-        floor_only: bool,
+        on_floor: bool,
     ) {
         // Faded with the edge of the reach of what is being placed.
         let colour = colour.map(|c| c * edge());
         // One faded out lights nothing, and a floor glow would take a place
         // in the light map's list (`MAX_FLOOR_LIGHTS`) for it.
-        if floor_only && colour.iter().all(|&c| c < 0.002) {
+        if on_floor && colour.iter().all(|&c| c < 0.002) {
             return;
         }
         self.lights.push(Light {
@@ -2398,13 +2411,17 @@ impl Frame {
             range,
             colour,
             phase,
-            floor_only,
+            low: if on_floor { 1.0 } else { 0.0 },
         });
     }
 
-    /// The lights the models take their eight from: all but the floor-only.
-    pub fn model_lights(&self) -> impl Iterator<Item = &Light> {
-        self.lights.iter().filter(|l| !l.floor_only)
+    /// The lights the models take their eight from: each but those on the
+    /// floor, dimmed by the share of it the light map gives them.
+    pub fn model_lights(&self) -> impl Iterator<Item = Light> + '_ {
+        self.lights.iter().filter(|l| l.low < 0.999).map(|l| Light {
+            colour: l.colour.map(|c| c * (1.0 - l.low)),
+            ..*l
+        })
     }
 }
 
@@ -3448,6 +3465,7 @@ fn place_static(world: &World, exact: bool, mut frame: Frame) -> (Placed, Frame)
         frame.style(skin);
         step(&wide, &mut frame);
     }
+    settle_lights(&wide, &mut frame.lights);
     for (m, list) in frame
         .solid
         .iter_mut()
@@ -3481,9 +3499,10 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
     let basalt = fixed(Surface::Basalt, 3.0);
     let copper = carried(Surface::Copper, 1.0);
     let skin = carried(Surface::Skin, 3.0);
-    let steps: [(Placer, Option<[f32; 4]>); 20] = [
+    let steps: [(Placer, Option<[f32; 4]>); 21] = [
         // The salon rides with the hull, so it is placed afresh each frame.
         (placer!(salon), None),
+        (placer!(hull_lights), None),
         (placer!(planes), None),
         (placer!(volcano), None),
         (placer!(city_beams), None),
@@ -3518,10 +3537,12 @@ pub fn build(world: &World, frame: &mut Frame, cache: &mut StaticCache) {
     frame.shadows.extend_from_slice(&cache.frame.shadows);
     frame.pools.extend_from_slice(&cache.frame.pools);
     frame.lights.extend_from_slice(&cache.frame.lights);
+    let cached_lights = cache.frame.lights.len();
     for (step, skin) in steps {
         frame.style(skin);
         step(world, frame);
     }
+    settle_lights(world, &mut frame.lights[cached_lights..]);
     // The vertex shader beds a model into the sand by comparing each vertex
     // with the ground under it. Once per instance is enough: a rock, a tree or
     // a diver stands on the height at its foot, and this keeps the texture
@@ -12788,6 +12809,45 @@ fn compose(parent: &[[f32; 4]; 3], child: &[[f32; 4]; 3]) -> [[f32; 4]; 3] {
 /// waves above gather and scatter the light, and sway with them.
 /// How far down the sun's shafts reach before they have faded out.
 const SHAFT_DEPTH: f32 = 3.5;
+
+/// How bright the lamps along the Nautilus's flanks burn in each sea
+/// ([`hull_lights`]): out in the dark seas, where the daylight does not
+/// reach the floor, and off where it does (and in the museum, which is lit).
+const HULL_LIGHTS: [f32; BIOMES] = [
+    // shallows, forest, wrecks, atlantis, cave, abyss, arctic,
+    0.0, 0.0, 0.6, 0.5, 0.5, 1.0, 0.3, //
+    // trench, coral, sargasso, vents, brine, bloom, city
+    0.9, 0.0, 0.0, 1.0, 0.8, 0.9, 0.6, //
+    // meadow, glass sponges, blue hole, museum
+    0.0, 0.7, 0.6, 0.0,
+];
+
+/// The lamps along the hull either side of the window, lighting the floor
+/// and what swims past beside the boat in the dark seas. They ride with the
+/// boat, so they are placed each frame; a little outboard of the glass and
+/// below it, so they light the water outside and not the frame.
+fn hull_lights(w: &World, f: &mut Frame) {
+    let here = w.biome(w.pose.pos[0], w.pose.pos[2]);
+    let on: f32 = (0..BIOMES)
+        .map(|b| HULL_LIGHTS[b] * here.weight(b) as f32)
+        .sum();
+    if on < 0.01 {
+        return;
+    }
+    let [right, up, out] = w.pose.basis;
+    let c = w.pose.pos;
+    let k = 1.1 * on;
+    for side in [-1.0f32, 1.0] {
+        let at = |a: usize| c[a] + right[a] * 1.3 * side - up[a] * 0.45 + out[a] * 0.3;
+        f.lights.push(Light {
+            pos: [at(0), at(1), at(2)],
+            range: 2.4,
+            colour: [k, 0.9 * k, 0.72 * k],
+            phase: 0.0,
+            low: 0.0,
+        });
+    }
+}
 
 fn shafts(w: &World, f: &mut Frame) {
     temple_light(w, f);
