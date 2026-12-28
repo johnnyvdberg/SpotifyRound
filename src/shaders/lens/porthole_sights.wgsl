@@ -364,10 +364,12 @@ fn fs_sight_bolt(in: SightVarying) -> @location(0) vec4<f32> {
     let p = level(field_position(in.position.xy, u.frame));
     let base = s.a.xy;
     let top = s.a.zw;
-    let middle = (base + top) * 0.5;
     let spread = length(top - base);
-    let r = length(p - middle) / (spread * 0.8);
-    let glow = exp(-r * r) * s.b.y;
+    // The clouds over the horizon lit from inside: wide and low, cut off
+    // by the sea.
+    let r = (p - top) / vec2<f32>(spread * 2.0, spread * 0.7);
+    let cloud = wave_tile(p / spread * vec2<f32>(0.25, 0.6) + s.b.x).w;
+    let glow = exp(-dot(r, r)) * s.b.y * (0.3 + cloud) * smoothstep(base.y, base.y + spread * 0.1, p.y);
     var near = 1e3;
     var last = top;
     for (var k = 1; k <= 7; k++) {

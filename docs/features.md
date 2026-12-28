@@ -65,9 +65,15 @@ The **Microscope** shows fourteen slides, of pond life and of stained tissue, in
 field, Rheinberg lighting and phase contrast: paramecia, Euglena, diatoms, volvox, amoebae,
 Vorticella, Spirogyra, a tardigrade and more, under a focus that drifts through the drop and an
 objective that turns to a stronger one partway through (see [docs/microscope.md](microscope.md)).
+The **Porthole** is the sea and the sky through a ship's porthole over thirty-minute days: calm
+dawns, trade winds, squalls and gales, fog, moonlit nights, the high latitudes and landfall at
+sunset, with rain running down the glass and sights passing now and then, from gulls and flying
+fish to a whale breaching or a bottle drifting by, each entered in the ship's log (see
+[docs/porthole.md](porthole.md)).
 
 Swipe down on the player to summon the visualiser, swipe left or right on the dive to travel on to
-the next sea or back (on the telescope to the next target, on the microscope to the next slide),
+the next sea or back (on the telescope to the next target, on the microscope to the next slide, at the porthole to the
+next change of weather),
 and tap anywhere to fade back.
 
 Right after start-up the scenes are still being built (on the Pi, a few seconds each). The one
@@ -85,6 +91,7 @@ shows, always the same frames, timing each step, and writes a report beside the 
   <img src="solar-flyby.jpg" width="320" alt="The Solar tour">
   <img src="observatory.jpg" width="320" alt="The Observatory">
   <img src="microscope.jpg" width="320" alt="The Microscope">
+  <img src="porthole.jpg" width="320" alt="The Porthole">
 </p>
 
 ## Behaviour in detail

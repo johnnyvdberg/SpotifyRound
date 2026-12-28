@@ -723,11 +723,11 @@ fn lightning(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(K
         let (Some(base), Some(top)) = (eye.toward(b, 0.0), eye.toward(b + 0.01, 0.06)) else {
             continue;
         };
-        let middle = [(base[0] + top[0]) * 0.5, (base[1] + top[1]) * 0.5];
         let spread = ((top[0] - base[0]).powi(2) + (top[1] - base[1]).powi(2)).sqrt();
+        // Round the glow over the top of the bolt, out to where it fades.
         if let Some(shape) = eye.shape(
-            middle,
-            [spread * 2.5, spread * 2.0],
+            top,
+            [spread * 4.2, spread * 1.6],
             [base[0], base[1], top[0], top[1]],
             [seed, flash * 0.5, strike, eye.pixel * 0.8],
             [0.0; 4],
