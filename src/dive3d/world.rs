@@ -3329,7 +3329,7 @@ fn place_static(world: &World, exact: bool, mut frame: Frame) -> (Placed, Frame)
     // the shader's: the shell hinge, the tube worms' sway, the crinoid wave,
     // the penguin flap, the narwhal body, the jellyfish's swimming and the
     // four sprite kinds.
-    let steps: [(Placer, Option<[f32; 4]>); 21] = [
+    let steps: [(Placer, Option<[f32; 4]>); 22] = [
         (placer!(rocks), None),
         (placer!(gardens), None),
         (placer!(reef), None),
@@ -3350,6 +3350,7 @@ fn place_static(world: &World, exact: bool, mut frame: Frame) -> (Placed, Frame)
         (placer!(blue_hole), None),
         (placer!(museum), None),
         (placer!(near_detail), None),
+        (placer!(rock_life), None),
         (placer!(abyss_glow), None),
     ];
     // Placed for a cone `turn` wider, and the cell the window may move,
@@ -9828,6 +9829,8 @@ pub mod element {
     /// The blue hole's ledges' sponges and fans, and the boulders on its
     /// floor.
     pub const HOLE_LIFE: u32 = 25;
+    /// What grows on the rock that rises beside the way (`world::rock_life`).
+    pub const ROCK_LIFE: u32 = 26;
 }
 
 /// Every element of [`element`], named for the feature table.
@@ -9890,6 +9893,10 @@ pub const ELEMENTS: &[(u32, &str)] = &[
     (
         element::HOLE_LIFE,
         "the blue hole: sponges and fans on its ledges, boulders on its floor",
+    ),
+    (
+        element::ROCK_LIFE,
+        "every sea's life on the rock rising beside the way",
     ),
 ];
 
@@ -10043,7 +10050,11 @@ fn obstacles(w: &World, f: &Frame, x0: f32, x1: f32, lane: f32) -> Vec<[f32; 4]>
             let e = i.anim[1] as u32;
             if matches!(
                 e,
-                element::MOSAICS | element::NEAR_DETAIL | element::CANALS | element::HALOCLINE
+                element::MOSAICS
+                    | element::NEAR_DETAIL
+                    | element::ROCK_LIFE
+                    | element::CANALS
+                    | element::HALOCLINE
             ) || hx.max(hz) < 0.025
                 || hx.min(hz) > 0.8
             {
@@ -13654,6 +13665,209 @@ fn hole_life(w: &World, f: &mut Frame, at: &dyn Fn([f32; 3]) -> [f32; 3]) {
         .moving(anim::SWIM, g(4) * TAU, 0.18, 9.0);
         f.sprite(p, 0.03, [0.10, 0.30, 0.70].map(|c| c * show), GLOW);
         f.fade = 1.0;
+    }
+}
+
+/// One kind of life on the rock beside the way ([`rock_life`]): its model,
+/// colour, size range, glow, and how it sways (0 for not at all).
+struct Life {
+    model: Model,
+    colour: [f32; 3],
+    size: (f32, f32),
+    glow: f32,
+    sway: f32,
+}
+
+const fn life(model: Model, colour: [f32; 3], size: (f32, f32), glow: f32, sway: f32) -> Life {
+    Life {
+        model,
+        colour,
+        size,
+        glow,
+        sway,
+    }
+}
+
+/// Per sea, the share of the rock's cells that carry something, and what:
+/// each sea's own growth where its floor rises out of the plain, so the walls,
+/// ledges and pinnacles the voyage passes are lived on rather than bare.
+#[rustfmt::skip]
+const ROCK_LIFE: [(f32, &[Life]); BIOMES] = [
+    // Shallows: sea stars, pale anemones and bushes on the sunlit rock.
+    (0.45, &[
+        life(Model::Star, [0.85, 0.30, 0.16], (0.035, 0.06), 0.0, 0.0),
+        life(Model::Anemone, [0.90, 0.62, 0.62], (0.05, 0.09), 0.1, 0.05),
+        life(Model::CoralBush, [0.80, 0.55, 0.35], (0.06, 0.10), 0.1, 0.015),
+    ]),
+    // Kelp forest: purple urchins grazing, white plumose anemones.
+    (0.5, &[
+        life(Model::Urchin, [0.32, 0.14, 0.38], (0.025, 0.04), 0.0, 0.0),
+        life(Model::Anemone, [0.92, 0.88, 0.80], (0.05, 0.09), 0.1, 0.05),
+        life(Model::Star, [0.82, 0.40, 0.18], (0.035, 0.05), 0.0, 0.0),
+    ]),
+    // Wrecks: plumose anemones and orange whips on the cold rock.
+    (0.5, &[
+        life(Model::Anemone, [0.94, 0.91, 0.86], (0.06, 0.11), 0.15, 0.05),
+        life(Model::SeaWhip, [0.80, 0.38, 0.20], (0.14, 0.24), 0.2, 0.08),
+        life(Model::Fan, [0.70, 0.30, 0.25], (0.10, 0.18), 0.1, 0.0),
+    ]),
+    // Atlantis: fans and broken amphorae on its hills.
+    (0.3, &[
+        life(Model::Fan, [0.62, 0.26, 0.50], (0.10, 0.16), 0.1, 0.0),
+        life(Model::Amphora, [0.55, 0.30, 0.18], (0.06, 0.08), 0.0, 0.0),
+    ]),
+    // The cave: crystals glowing where its floor climbs to the walls.
+    (0.4, &[
+        life(Model::CrystalCluster, [0.70, 0.45, 0.95], (0.05, 0.09), 0.6, 0.0),
+        life(Model::CrystalCluster, [0.45, 0.80, 0.95], (0.04, 0.07), 0.6, 0.0),
+    ]),
+    // Abyss: tall red whips and glass sponges, faintly lit.
+    (0.45, &[
+        life(Model::SeaWhip, [0.85, 0.32, 0.26], (0.22, 0.38), 0.45, 0.06),
+        life(Model::GlassSponge, [0.90, 0.90, 0.84], (0.14, 0.24), 0.3, 0.0),
+        life(Model::Fan, [0.85, 0.55, 0.30], (0.14, 0.22), 0.35, 0.0),
+    ]),
+    // Arctic: white anemones, red stars and sponges on the scoured rock.
+    (0.4, &[
+        life(Model::Anemone, [0.96, 0.92, 0.88], (0.06, 0.10), 0.1, 0.04),
+        life(Model::Star, [0.80, 0.22, 0.26], (0.04, 0.06), 0.0, 0.0),
+        life(Model::Sponge, [0.86, 0.80, 0.60], (0.06, 0.10), 0.0, 0.0),
+    ]),
+    // Trench: whips and fans down its rim's ledges.
+    (0.4, &[
+        life(Model::SeaWhip, [0.90, 0.60, 0.30], (0.16, 0.28), 0.3, 0.07),
+        life(Model::Fan, [0.75, 0.62, 0.40], (0.12, 0.20), 0.2, 0.0),
+    ]),
+    // Coral reef: tables and brains crowning the pinnacles.
+    (0.55, &[
+        life(Model::CoralTable, [0.55, 0.70, 0.45], (0.10, 0.18), 0.26, 0.0),
+        life(Model::CoralBrain, [0.80, 0.72, 0.42], (0.08, 0.14), 0.26, 0.0),
+        life(Model::Fan, [0.80, 0.30, 0.55], (0.12, 0.20), 0.2, 0.0),
+    ]),
+    // Sargasso: drift weed caught on the rock, anemones and fans.
+    (0.6, &[
+        life(Model::Sargassum, [0.46, 0.40, 0.14], (0.10, 0.16), 0.0, 0.03),
+        life(Model::Anemone, [0.85, 0.70, 0.40], (0.05, 0.08), 0.1, 0.05),
+        life(Model::Fan, [0.85, 0.60, 0.25], (0.10, 0.16), 0.1, 0.0),
+    ]),
+    // Vents: tube-worm thickets, and now and then a pale mat.
+    (0.45, &[
+        life(Model::SeaWhip, [0.92, 0.25, 0.18], (0.10, 0.18), 0.4, 0.05),
+        life(Model::SeaWhip, [0.95, 0.85, 0.80], (0.08, 0.14), 0.2, 0.05),
+        life(Model::Sponge, [0.52, 0.48, 0.34], (0.04, 0.07), 0.0, 0.0),
+    ]),
+    // Brine: mussels round the rock.
+    (0.35, &[life(Model::Shell, [0.30, 0.28, 0.30], (0.03, 0.05), 0.0, 0.0)]),
+    // Bloom: anemones and whips lit pink and violet.
+    (0.45, &[
+        life(Model::Anemone, [0.85, 0.45, 0.80], (0.06, 0.10), 0.5, 0.06),
+        life(Model::SeaWhip, [0.55, 0.40, 0.90], (0.14, 0.24), 0.5, 0.07),
+    ]),
+    // The city: the sea taking its slopes back, weed and anemones.
+    (0.35, &[
+        life(Model::Seagrass, [0.30, 0.45, 0.20], (0.08, 0.14), 0.0, 0.05),
+        life(Model::Anemone, [0.90, 0.75, 0.55], (0.05, 0.08), 0.15, 0.05),
+    ]),
+    // Meadow: stars and urchins on the banks.
+    (0.3, &[
+        life(Model::Star, [0.90, 0.50, 0.20], (0.035, 0.055), 0.0, 0.0),
+        life(Model::Urchin, [0.20, 0.18, 0.22], (0.025, 0.04), 0.0, 0.0),
+    ]),
+    // Glass sponges: more of them, and whips, up the walls.
+    (0.5, &[
+        life(Model::GlassSponge, [0.92, 0.92, 0.86], (0.14, 0.26), 0.22, 0.0),
+        life(Model::SeaWhip, [0.80, 0.70, 0.50], (0.16, 0.26), 0.2, 0.06),
+    ]),
+    // The blue hole: violet fans and sponges round its rim.
+    (0.35, &[
+        life(Model::Fan, [0.55, 0.30, 0.75], (0.12, 0.20), 0.15, 0.0),
+        life(Model::Sponge, [0.80, 0.55, 0.30], (0.06, 0.10), 0.0, 0.0),
+    ]),
+    // The museum's grounds: stars and urchins round the building.
+    (0.3, &[
+        life(Model::Star, [0.90, 0.45, 0.20], (0.035, 0.055), 0.0, 0.0),
+        life(Model::Urchin, [0.25, 0.12, 0.30], (0.025, 0.04), 0.0, 0.0),
+    ]),
+];
+
+/// Each sea's life on the rock that rises beside the way ([`ROCK_LIFE`]):
+/// wherever the floor stands well above the floor at the lane, on the
+/// land's walls, ledges and pinnacles, the trench's rim, the hills; and,
+/// a third as much, on the level floor near the lane, so the seas with no
+/// rock to speak of have theirs too.
+fn rock_life(w: &World, f: &mut Frame) {
+    for &(ix, iz, x, z) in &cells(w, 0.22, 0.6, 9.0, 1600) {
+        let b = w.biome(x, z);
+        let sea = if hash(ix, iz, 1601) < b.w as f32 {
+            b.b
+        } else {
+            b.a
+        };
+        let (density, kinds) = ROCK_LIFE[sea];
+        if kinds.is_empty() || hash(ix, iz, 1602) >= density {
+            continue;
+        }
+        // Clear of the lane the boat keeps to and the one the divers walk
+        // ([`divers`], 1.5 out), which steps round what stands on it.
+        let across = (z - corridor(x)).abs();
+        if across < 2.3 {
+            continue;
+        }
+        let y = w.ground(x, z);
+        let lane = w.ground(x, corridor(x));
+        // Most where the rock rises; on the level floor a third as much,
+        // and only near the lane, where it reads. Reckoned from the lane
+        // rather than the window, so the cached scenery is the same
+        // wherever the boat is.
+        let risen = smooth(0.15, 0.4, y - lane);
+        let share = if across < 5.0 {
+            0.35 + 0.65 * risen
+        } else {
+            risen
+        };
+        if share <= 0.0 || hash(ix, iz, 1603) >= share {
+            continue;
+        }
+        // Nothing on a sheer face: it would hang off it.
+        let e = 0.08;
+        let slope = (w.ground(x + e, z) - w.ground(x - e, z))
+            .hypot(w.ground(x, z + e) - w.ground(x, z - e))
+            / (2.0 * e);
+        if slope > 3.0 {
+            continue;
+        }
+        let kind = &kinds[(hash(ix, iz, 1604) * kinds.len() as f32) as usize % kinds.len()];
+        // Larger farther out, where the rock rises, so it reads.
+        let s = (kind.size.0 + (kind.size.1 - kind.size.0) * hash(ix, iz, 1605))
+            * (1.0 + 0.6 * smooth(2.0, 6.0, across))
+            * 2.6;
+        // Seated at the lowest ground under it: on a slope its uphill side
+        // sinks into the rock, as growth does.
+        let y = rooted(w, x, z, s * 0.4);
+        if !w.visible([x, y + s * 0.5, z], s) {
+            continue;
+        }
+        f.fade = 1.0;
+        let yaw = hash(ix, iz, 1606) * TAU;
+        let tone = 0.85 + 0.3 * hash(ix, iz, 1607);
+        let colour = kind.colour.map(|c| (c * tone).min(1.0));
+        let lift = if kind.model == Model::Star {
+            0.005
+        } else {
+            -0.01
+        };
+        let rows = match kind.model {
+            Model::Amphora => place([x, y + s * 0.3, z], yaw, PI * 0.5, 0.0, [s; 3]),
+            Model::Shell => place([x, y + 0.005, z], yaw, 0.0, 0.0, [s, s, s * 0.8]),
+            _ => place([x, y + lift, z], yaw, 0.0, 0.0, [s; 3]),
+        };
+        let instance = f.put(kind.model, rows, colour);
+        if kind.sway > 0.0 {
+            instance.moving(anim::SWAY, yaw, kind.sway, 0.6);
+        } else {
+            instance.element(element::ROCK_LIFE);
+        }
+        instance.glowing(kind.glow).grounded();
     }
 }
 

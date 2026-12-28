@@ -158,6 +158,16 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
 - **Wrecks** lie settled to the bilge along the slope, with scour pits dark with shell and gravel at
   bow and stern and planks, guns and ballast strewn down-current; **ruins** have their fallen drums
   rolled to rest with chips of their fall, and rubble before each temple front.
+- The **rock that rises beside the way is lived on** (`world::rock_life`, `world::ROCK_LIFE`, the
+  `ROCK_LIFE` element): wherever the floor stands above the floor at the lane, on the land's walls,
+  ledges and pinnacles, the trench's rim and the hills, and a third as much on the level floor near
+  the lane, each sea grows its own: stars and pale anemones in the shallows, urchins in the kelp,
+  plumose anemones and orange whips on the wreck rock, fans and amphorae on Atlantis' hills,
+  glowing crystals up the cave's walls, red whips and glass sponges in the abyss, tables and brains
+  crowning the reef's pinnacles, weed and fans in the Sargasso, tube-worm thickets at the vents,
+  mussels round the brine, lit violet whips in the bloom, weed reclaiming the city's slopes, fans
+  round the blue hole. It keeps 2.3 clear of the lane, off the divers' walk, and the divers do not
+  steer round it; the swaying kinds sway.
 
 ### Water, light and sky
 
