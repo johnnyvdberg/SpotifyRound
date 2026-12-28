@@ -1336,8 +1336,17 @@ impl Porthole {
         };
         // Foam is whiter than the sky it lies under.
         let foam = mix3(scale3(light.horizon, 1.7), light.cloud_lit, 0.3);
-        let lamps = if sun_shown { 0.0 } else { 1.0 - light.day };
-        let shapes = self.sights(seed, stop, into, f, &scenery, view, haze, lamps);
+        let eye = Eye {
+            view,
+            haze,
+            pixel: 1.0 / FIELD,
+        };
+        let look = Look {
+            clock,
+            lamps: if sun_shown { 0.0 } else { 1.0 - light.day },
+            sun,
+        };
+        let shapes = self.sights(seed, stop, into, f, &scenery, &eye, &look);
         Params {
             frame: [SIZE as f32 * 0.5, SIZE as f32 * 0.5, FIELD, 1.0 / FIELD],
             view,
@@ -1416,7 +1425,7 @@ impl Porthole {
                 0.0,
                 aurora,
                 // Ships' lamps, lit once the sun is out of sight.
-                lamps,
+                look.lamps,
                 (clock % 9000.0) as f32,
             ],
             mist: [mist_colour[0], mist_colour[1], mist_colour[2], mist_level],
@@ -1425,9 +1434,8 @@ impl Porthole {
     }
 
     /// The shapes of the stop's sights and of the `scenery` on its horizon,
-    /// `into` the stop at `f` through the day, seen through `view` over
-    /// sea hazed by `haze` a metre, ships' lamps showing `lamps`; and the
-    /// log of the sights as they start.
+    /// `into` the stop at `f` through the day, as `eye` sees them; and the
+    /// log of the sights as they are first seen.
     #[allow(clippy::too_many_arguments)]
     fn sights(
         &mut self,
@@ -1436,9 +1444,8 @@ impl Porthole {
         into: f32,
         f: f32,
         scenery: &[[f32; 4]],
-        view: [f32; 4],
-        haze: f32,
-        lamps: f32,
+        eye: &Eye,
+        look: &Look,
     ) -> [Shape; sights::SHAPES] {
         if self.planned_for != Some((seed, stop)) {
             self.planned_for = Some((seed, stop));
@@ -1452,25 +1459,17 @@ impl Porthole {
                 None => sights::plan(seed, stop, self.condition, part_of_day(f)),
             };
         }
-        let eye = Eye {
-            view,
-            haze,
-            pixel: 1.0 / FIELD,
-        };
-        let look = Look {
-            clock: self.clock,
-            lamps,
-        };
         let mut shapes: Vec<(Kind, Shape)> = scenery
             .iter()
             .enumerate()
-            .filter_map(|(i, &thing)| sights::landmark(thing, i, &eye).map(|s| (Kind::Scenery, s)))
+            .filter_map(|(i, &thing)| sights::landmark(thing, i, eye).map(|s| (Kind::Scenery, s)))
             .collect();
         for (i, planned) in self.planned.iter().enumerate() {
             let age = into - planned.start;
-            planned.shapes(age, &eye, &look, &mut shapes);
-            // Into the log as it starts (not when a jump lands past it).
-            if (0.0..5.0).contains(&age) && !self.logged.contains(&(stop, i)) {
+            let before = shapes.len();
+            planned.shapes(age, eye, look, &mut shapes);
+            // Into the log when first seen.
+            if shapes.len() > before && !self.logged.contains(&(stop, i)) {
                 self.logged.push((stop, i));
                 if self.logged.len() > 16 {
                     self.logged.remove(0);
@@ -1748,82 +1747,29 @@ mod tests {
             let seconds = scene.seconds_for(7.0 * HOLD + at, seed);
             save(format!("mist-{k}"), scene.frame_at(&gpu, seconds, seed));
         }
-        // Each sight, forced in a stop that suits it, at a moment it shows.
-        // From `from` seconds into the stop, the first frame it is drawn in.
-        let day = MORNING | MIDDAY | AFTERNOON;
-        for (name, sight, condition, part, kind, from) in [
-            (
-                "gulls",
-                Sight::Gulls,
-                Condition::TradeWinds,
-                day,
-                Kind::Bird,
-                30.0,
-            ),
-            (
-                "flying-fish",
-                Sight::FlyingFish,
-                Condition::TradeWinds,
-                day,
-                Kind::Fish,
-                9.0,
-            ),
-            (
-                "ship",
-                Sight::Ship,
-                Condition::TradeWinds,
-                day,
-                Kind::Ship,
-                50.0,
-            ),
-            (
-                "ship-night",
-                Sight::Ship,
-                Condition::MoonlitNight,
-                NIGHT,
-                Kind::Ship,
-                50.0,
-            ),
-            (
-                "lightning",
-                Sight::Lightning,
-                Condition::MoonlitNight,
-                NIGHT,
-                Kind::Bolt,
-                8.0,
-            ),
-            (
-                "shooting-stars",
-                Sight::ShootingStars,
-                Condition::MoonlitNight,
-                NIGHT,
-                Kind::Streak,
-                8.0,
-            ),
-            (
-                "glowing-wake",
-                Sight::GlowingWake,
-                Condition::MoonlitNight,
-                NIGHT,
-                Kind::Streak,
-                8.0,
-            ),
-        ] {
-            let Some(stop) = (0..(DAY / HOLD) as i64 * 16).find(|&k| {
+        // Each sight, forced in a stop that suits it, at a moment it shows:
+        // the first frame from a little into the stop that draws it.
+        for preview in &sights::PREVIEWS {
+            let stops = (0..(DAY / HOLD) as i64 * 16).filter(|&k| {
                 let f = ((k as f64 + 0.5) * HOLD / DAY).rem_euclid(1.0) as f32;
-                Porthole::condition_of(seed, k) == condition && part_of_day(f) & part != 0
-            }) else {
-                continue;
-            };
-            scene.forced = Some(sight);
-            scene.planned_for = None;
-            let start = scene.seconds_for(stop as f64 * HOLD + from, seed);
-            let at = (0..600).map(|i| start + i as f64 * 0.1).find(|&seconds| {
-                scene.params(seconds, seed);
-                scene.drawn.iter().any(|(k, _)| *k == kind as usize)
+                Porthole::condition_of(seed, k) == preview.condition
+                    && part_of_day(f) & preview.when != 0
             });
-            if let Some(seconds) = at {
-                save(format!("sight-{name}"), scene.frame_at(&gpu, seconds, seed));
+            scene.forced = Some(preview.sight);
+            let shown = stops.take(8).find_map(|stop| {
+                scene.planned_for = None;
+                let start = scene.seconds_for(stop as f64 * HOLD + preview.from, seed);
+                (0..600).map(|i| start + i as f64 * 0.1).find(|&seconds| {
+                    scene.params(seconds, seed);
+                    scene.drawn.iter().any(|(k, _)| *k == preview.kind as usize)
+                })
+            });
+            let shown = shown.map(|seconds| seconds + preview.after);
+            if let Some(seconds) = shown {
+                save(
+                    format!("sight-{}", preview.name),
+                    scene.frame_at(&gpu, seconds, seed),
+                );
             }
         }
         scene.forced = None;

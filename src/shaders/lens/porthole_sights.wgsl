@@ -124,11 +124,12 @@ fn fs_sight_scenery(in: SightVarying) -> @location(0) vec4<f32> {
         let shape = landmark(s.a, s.b.x, az, d.y);
         return vec4<f32>(mix(shape.rgb, u.horizon.rgb * shape.a, 0.35), shape.a);
     }
-    let reach = u.optics.y / max(-d.y, 1e-4);
-    let t = wave_tile(d.xz * reach / u.waves.w + u.wave_shift.zw);
-    let tilt = t.xy * u.waves.y * 2.0;
+    // Broken into bands by the swell: read in angle, wide across and
+    // fine down, as far-off water is too fine to read in metres.
+    let t = wave_tile(vec2<f32>(az * 6.0, d.y * 120.0) + u.wave_shift.zw);
+    let tilt = t.xy * u.waves.y * vec2<f32>(0.4, 0.8);
     let shape = landmark(s.a, s.b.x, az + tilt.x, -d.y + tilt.y);
-    let alpha = shape.a * 0.5;
+    let alpha = shape.a * (0.2 + 0.25 * t.w);
     return vec4<f32>(mix(shape.rgb * 0.5, u.water.rgb * alpha, 0.5), alpha);
 }
 
@@ -184,7 +185,8 @@ fn fs_sight_fish(in: SightVarying) -> @location(0) vec4<f32> {
 
 // Water thrown up (`b`: seconds since, its size in metres, how strong,
 // and the kind: 0 rings spreading on the sea, 1 spray thrown up and
-// falling; `c`: how flat the sea looks from here, and a seed).
+// falling, 2 a whale's blow; `c`: how flat the sea looks from here, and a
+// seed).
 @fragment
 fn fs_sight_splash(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
@@ -200,6 +202,19 @@ fn fs_sight_splash(in: SightVarying) -> @location(0) vec4<f32> {
         let ring = exp(-band * band) * exp(-age * 0.8) * s.b.z;
         return paint(foam, clamp(ring * 0.7, 0.0, 1.0), s.a.w);
     }
+    if (s.b.w > 1.5) {
+        // A blow: a column of mist shooting up, spreading and drifting
+        // downwind as it fades.
+        let rise = size * min(age * 3.0, 1.0);
+        let y = q.y;
+        let width = size * 0.08 + y * 0.25;
+        let x = q.x - y * y * 0.04;
+        let across = x / width;
+        let column = exp(-across * across) * smoothstep(rise, rise - size * 0.2, y) * step(0.0, y);
+        let puff = wave_tile(vec2<f32>(q.x * 0.3, q.y * 0.3 - age * 0.4) + s.c.y).w;
+        let mist = mix(u.horizon.rgb, u.cloud_lit.rgb, 0.7);
+        return paint(mist, clamp(column * (0.7 + puff) * exp(-age * 0.3), 0.0, 0.9) * s.b.z, s.a.w);
+    }
     // Spray: drops thrown up and falling, over a white churn.
     var alpha = 0.0;
     for (var j = 0; j < 14; j++) {
@@ -210,7 +225,8 @@ fn fs_sight_splash(in: SightVarying) -> @location(0) vec4<f32> {
         alpha += exp(-r * r) * step(-0.1, at.y);
     }
     let churn = length(vec2<f32>(q.x / (size * 0.8), q.y / (size * 0.25)));
-    alpha += smoothstep(1.0, 0.6, churn) * exp(-age * 1.5);
+    let broken = wave_tile(q / size * 0.6 + s.c.y).w;
+    alpha += smoothstep(1.0, 0.1, churn) * broken * 0.6 * exp(-age * 2.5);
     return paint(foam, clamp(alpha * s.b.z, 0.0, 1.0), s.a.w);
 }
 
@@ -366,4 +382,132 @@ fn fs_sight_bolt(in: SightVarying) -> @location(0) vec4<f32> {
     let n = near / s.b.w;
     let bolt = exp(-n * n) * s.b.z;
     return vec4<f32>(vec3<f32>(0.75, 0.8, 1.0) * (bolt * 2.0 + glow * 0.5), 0.0);
+}
+
+// How far `p` is outside the triangle `a`, `b`, `c` (negative inside),
+// near enough for an edge's soft cover.
+fn triangle(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> f32 {
+    let turn = sign((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+    var out = -1e3;
+    let corners = array<vec2<f32>, 3>(a, b, c);
+    for (var k = 0; k < 3; k++) {
+        let from_ = corners[k];
+        let to = corners[(k + 1) % 3];
+        let edge = normalize(to - from_);
+        out = max(out, turn * (edge.y * (p.x - from_.x) - edge.x * (p.y - from_.y)));
+    }
+    return out;
+}
+
+// A back breaking the surface (`b`: its length in metres, how far along
+// its arc it has come, from its head just out at 0 to its tail just in at
+// 1, how high the arc rises for its length, how far its flukes are lifted;
+// `c`: which way it goes, +1 to the right, how dark it is, its fin's height
+// for its length, how deep it swims for its length): a dolphin leaping or a whale rolling, its flukes raised
+// as it dives. Only what is out of the water is drawn.
+@fragment
+fn fs_sight_back(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    var q = local(in, s.a);
+    let w = u.frame.w / s.a.z;
+    q.x *= s.c.x;
+    let length_ = s.b.x;
+    let chord = length_ * 1.6;
+    let height = s.b.z * length_;
+    let head = -chord * 0.5 + s.b.y * (chord + length_);
+    let along = (head - q.x) / length_;
+    let arc = height * (1.0 - pow(q.x / (chord * 0.5), 2.0)) - s.c.w * length_;
+    var dist = 1e3;
+    if (along > 0.0 && along < 1.0) {
+        let thick = length_ * 0.085 * sqrt(sin(3.14159 * (along * 0.94 + 0.03)));
+        dist = abs(q.y - arc) - thick;
+    }
+    // The fin on its back, swept aft.
+    let fin_at = head - length_ * 0.5;
+    let fin_base = height * (1.0 - pow(fin_at / (chord * 0.5), 2.0)) + length_ * (0.07 - s.c.w);
+    dist = min(dist, triangle(
+        q,
+        vec2<f32>(fin_at + length_ * 0.08, fin_base - length_ * 0.02),
+        vec2<f32>(fin_at - length_ * 0.08, fin_base - length_ * 0.02),
+        vec2<f32>(fin_at - length_ * 0.1, fin_base + s.c.z * length_),
+    ));
+    // The flukes, lifted on the tail stock as it dives.
+    if (s.b.w > 0.0) {
+        let tail = head - length_;
+        let lift = s.b.w * length_ * 0.4;
+        let stock = max(abs(q.x - tail) - length_ * 0.03, max(-q.y, q.y - lift));
+        let blade = triangle(
+            q,
+            vec2<f32>(tail, lift - length_ * 0.04),
+            vec2<f32>(tail - length_ * 0.24, lift + length_ * 0.12),
+            vec2<f32>(tail + length_ * 0.24, lift + length_ * 0.12),
+        );
+        dist = min(dist, min(stock, blade));
+    }
+    let alpha = cover(dist, w) * smoothstep(-w, w, q.y);
+    let wet = smoothstep(length_ * 0.02, length_ * 0.06, q.y - arc);
+    let body = mix(u.cloud_shade.rgb * 0.6, u.cloud_shade.rgb * 0.12, s.c.y);
+    let colour = body + u.cloud_lit.rgb * 0.25 * wet;
+    return paint(colour, alpha, s.a.w);
+}
+
+// Ice floating close by with figures on it (`b`: half its length in
+// metres; 0 seals or 1 penguins; how far one has slid off it, 0 to 1,
+// below 0 none; a seed).
+@fragment
+fn fs_sight_floe(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let q = local(in, s.a);
+    let w = u.frame.w / s.a.z;
+    let half = s.b.x;
+    let top = 0.5 + 0.12 * hash21(vec2<f32>(floor(q.x * 1.5), s.b.w));
+    let floe = max(abs(q.x) - half * (1.0 - 0.06 * hash21(vec2<f32>(floor(q.y * 3.0), s.b.w))), max(-q.y - 0.1, q.y - top));
+    var alpha = cover(floe, w);
+    let face = smoothstep(top - 0.25, top - 0.05, q.y);
+    var colour = mix(vec3<f32>(0.35, 0.55, 0.65) * u.cloud_lit.rgb, u.cloud_lit.rgb * 1.1, face);
+    for (var j = 0; j < 5; j++) {
+        let h = hash22(vec2<f32>(f32(j), s.b.w));
+        var x = (h.x - 0.5) * 1.5 * half;
+        var y = 0.55;
+        if (j == 0 && s.b.z >= 0.0) {
+            // The one going in: along to the edge and down.
+            x = mix(x, half + 0.8, min(s.b.z * 1.4, 1.0));
+            y -= max(s.b.z - 0.7, 0.0) * 3.0;
+        }
+        var figure: f32;
+        var dark = u.cloud_shade.rgb * 0.2;
+        if (s.b.y < 0.5) {
+            figure = (length(vec2<f32>((q.x - x) / 0.85, (q.y - y - 0.2) / 0.22)) - 1.0) * 0.22;
+            dark = mix(u.cloud_shade.rgb * 0.35, u.cloud_lit.rgb * 0.3, 0.3);
+        } else {
+            let body = (length(vec2<f32>((q.x - x) / 0.16, (q.y - y - 0.33) / 0.33)) - 1.0) * 0.16;
+            let head = length(q - vec2<f32>(x, y + 0.72)) - 0.09;
+            figure = min(body, head);
+            // A white front, towards one side or the other.
+            let front = select(-1.0, 1.0, h.y > 0.5);
+            dark = select(dark, u.cloud_lit.rgb * 0.95, (q.x - x) * front > 0.02 && q.y < y + 0.6);
+        }
+        let shown = cover(figure, w) * smoothstep(-w, w, q.y);
+        colour = mix(colour, dark, shown);
+        alpha = max(alpha, shown);
+    }
+    return paint(colour, alpha, s.a.w);
+}
+
+// A halo 22° round the sun with sun dogs either side of it, at its
+// height (`a`: the sun, how strong): red on the inside, paling outwards;
+// the dogs bright, with white tails away from the sun. It adds light,
+// covering nothing.
+@fragment
+fn fs_sight_halo(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let d = ray(field_position(in.position.xy, u.frame));
+    let angle = acos(clamp(dot(d, s.a.xyz), -1.0, 1.0));
+    let out = angle - 0.384;
+    let hue = mix(vec3<f32>(1.0, 0.45, 0.25), vec3<f32>(0.85, 0.92, 1.0), clamp(out / 0.03 + 0.3, 0.0, 1.0));
+    let ring = exp(-out * out / 0.0002) * 0.1 + smoothstep(0.0, 0.08, out) * exp(-out / 0.1) * 0.04;
+    let height = (d.y - s.a.y) / 0.012;
+    let dog = exp(-height * height) * (exp(-max(out, 0.0) / 0.04) * smoothstep(-0.012, 0.0, out)) * 0.6;
+    let low = smoothstep(-0.01, 0.03, d.y);
+    return vec4<f32>(hue * (ring + dog) * u.cloud_lit.rgb * s.a.w * low, 0.0);
 }

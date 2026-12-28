@@ -118,7 +118,7 @@ moving shapes, so a sight costs pixels only where it is.
 | A whale breaching | trade winds, dusk | rare | the whole body out of the water, the turn and the white crash, spray drifting |
 | Albatross | trade winds, gale | uncommon | long glides without a wingbeat, banking along wave faces |
 | Gannets diving | day, near land | uncommon | birds folding into darts, white plumes where they hit the water |
-| Rainbow | after a squall | uncommon | an arc forming as the rain clears and the sun comes out, fading over a minute |
+| Sun dogs | high latitudes, after a squall | uncommon | a halo 22° round a low sun, a bright dog either side at its height (in place of a rainbow: the window always faces the sun, and a rainbow stands opposite it) |
 | Waterspout | squall | rare | a funnel lowering from the cloud base, a spray ring at its foot, dissolving |
 | Lightning | gale, distant storms at night | common in its weather | a forked bolt to the sea; a flash lights the cloud |
 | Green flash | sunset | rare | a second of green at the sun's last sliver |
@@ -216,7 +216,7 @@ the lighthouse tower) goes into the sky bake; only the moving parts are drawn li
 8. **The sight system:** scheduler, slots and masks, the log, forced-sight previews; the
    common sights (gulls, flying fish, passing ships, lightning, shooting stars, the glowing
    wake).
-9. **Uncommon sights:** dolphins, whale spout and back, albatross, gannets, rainbow, seals and
+9. **Uncommon sights:** dolphins, whale spout and back, albatross, gannets, sun dogs, seals and
    penguins on a floe.
 10. **Rare sights:** breach, waterspout, green flash, aurora surge, iceberg calving, message
     in a bottle.
