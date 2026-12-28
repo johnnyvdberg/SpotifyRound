@@ -1,0 +1,25 @@
+name: Pi shaders
+
+# Every pipeline compiled by the Raspberry Pi 5's own shader compiler (Mesa's
+# v3dv in Docker, deploy/v3d-shaderdb) and checked against the committed
+# baseline: no shader may lose a thread, spill, grow by more than a quarter
+# or pass its stage's budget (check.py). A change that has to grow a shader
+# updates the baseline with `deploy/v3d-shaderdb/check.sh . --update`.
+
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "build.rs", "Cargo.lock", "deploy/v3d-shaderdb/**"]
+  pull_request:
+    paths: ["src/**", "build.rs", "Cargo.lock", "deploy/v3d-shaderdb/**"]
+
+jobs:
+  shaderdb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile every pipeline for the V3D and check the baseline
+        env:
+          SHADERDB_TIMEOUT: "900"
+        run: deploy/v3d-shaderdb/check.sh .

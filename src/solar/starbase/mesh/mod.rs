@@ -88,6 +88,12 @@ pub mod piece {
     pub const COUNT: u32 = 34;
 }
 
+/// Whether `piece` orbits the world, shaded apart from the rest
+/// (`models::BASE_ORBIT`).
+pub fn orbiting(piece: u32) -> bool {
+    (piece::ORBIT_STATION..=piece::ORBIT_ARRAY).contains(&piece)
+}
+
 /// Whether `piece` is the megastructure or its entrance, shaded apart from
 /// the rest (`models::BASE_SURFACE`).
 pub fn outside(piece: u32) -> bool {

@@ -170,34 +170,27 @@ fn surface_texel(x: vec2<f32>) -> vec4<f32> {
 // The layer a pipeline paints: one each, so each compiles small.
 override CITY_LAYER: i32 = 0;
 
-// A layer's mip level (the instance): each of a coarser level's texels is
-// the mean of the four points in it.
+// The full-size level; the coarser are each the mean of the one above
+// (`bake::bake_sized`).
 @fragment
 fn fs_bake_city(in: CraterBake) -> @location(0) vec4<f32> {
-    let level = in.layer;
-    let scale = f32(1u << level);
-    let corner = floor(in.position.xy) * scale;
-    let n = select(1, 2, level > 0u);
-    var sum = vec4<f32>(0.0);
-    for (var i = 0; i < n; i++) {
-        for (var j = 0; j < n; j++) {
-            let x = corner + (vec2<f32>(f32(i), f32(j)) + 0.5) / f32(n) * scale;
-            if (CITY_LAYER == BLOCKS_LAYER) {
-                sum += vec4<f32>(blocks_texel(x), 1.0);
-            } else if (CITY_LAYER == CLOUDS_LAYER) {
-                sum += clouds_texel(x);
-            } else if (CITY_LAYER == SURFACE_LAYER) {
-                sum += surface_texel(x);
-            } else if (CITY_LAYER == METAL_LAYER) {
-                // Written over afterwards.
-                sum += vec4<f32>(0.0);
-            } else if (CITY_LAYER == RELIEF_LAYER) {
-                sum += ground_relief_texel(x);
-            } else {
-                sum += ground_texel(x);
-            }
-        }
+    // The texel's middle.
+    let x = in.position.xy;
+    var c: vec4<f32>;
+    if (CITY_LAYER == BLOCKS_LAYER) {
+        c = vec4<f32>(blocks_texel(x), 1.0);
+    } else if (CITY_LAYER == CLOUDS_LAYER) {
+        c = clouds_texel(x);
+    } else if (CITY_LAYER == SURFACE_LAYER) {
+        c = surface_texel(x);
+    } else if (CITY_LAYER == METAL_LAYER) {
+        // Written over afterwards.
+        c = vec4<f32>(0.0);
+    } else if (CITY_LAYER == RELIEF_LAYER) {
+        c = ground_relief_texel(x);
+    } else {
+        c = ground_texel(x);
     }
     // Colour stored halved: the suns are brighter than white.
-    return vec4<f32>(sum.rgb * 0.5, sum.a) / f32(n * n);
+    return vec4<f32>(c.rgb * 0.5, c.a);
 }

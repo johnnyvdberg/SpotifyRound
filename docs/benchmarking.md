@@ -119,10 +119,27 @@ entirely.
 **`deploy/v3d-shaderdb/check.sh`** compiles every pipeline of the globe, the dive and the Solar tour
 with the Pi 5's own compiler (the Pi OS release of Mesa in Docker, with its V3D noop `drm-shim`), and
 fails if any shader runs at fewer threads than in `deploy/v3d-shaderdb/baseline.txt` or starts
-spilling. That is the cliff a change can fall off with no visible difference in the code.
-It also lists, apart and largest first, every shader that grew by more than a quarter: growth
-under the cliffs is still paid for every pixel or vertex. `check.sh . --update` accepts a new
-baseline; read that list before you do. Behind a proxy (`HTTPS_PROXY` set) the image's build and
+spilling (the cliff a change can fall off with no visible difference in the code), grew by more
+than a quarter (growth under the cliffs is still paid for every pixel or vertex, and is how they
+are reached), or is over its stage's budget (`BUDGET` in `check.py`: 1250 fragment, 1300 vertex,
+750 binning instructions; one-off bakes are exempt). CI runs it on every change to `src/`
+(`.github/workflows/shaders.yml`). `check.sh . --update` accepts a new baseline, growth and all;
+make that a decision.
+
+Keeping shaders small. What has grown them, and what fixed it:
+
+- A branch for one kind of object in a pipeline every object uses. The compiler cannot drop it,
+  so every vertex pays for it: the salon's lighting nearly doubled every lit model's vertex
+  shader; the bubbles' path did the same to every sprite's. Give that kind its own pipeline
+  (an `override` it branches on, the instances sorted or flagged so the CPU draws them apart):
+  `SALON` and `BUBBLES` in `scene.wesl`, `MODEL == 9` for the starbase's orbiters.
+- A per-vertex test written as an `if`. The salon's cull of the sprites cost 125-240 vertex
+  instructions as a branch and almost nothing as arithmetic (`step`, pushing `z` behind the eye).
+- A function worked out several times over in one invocation. The city bake summed four calls of
+  its texel function a mip level, which the compiler unrolled into 3756 instructions and 188 spills;
+  now level 0 is worked out once a texel and the mips are box-filtered from it (`stream::MipChain`).
+- To try a fix without the full run, wrap the entry point in a lab shader and compile variants
+  in seconds: `docs/perf/solar-lab/`. Behind a proxy (`HTTPS_PROXY` set) the image's build and
 the test run go through it, on the host's network, and the CA in `SHADERDB_CA` (by default
 `SSL_CERT_FILE`) is trusted inside, for proxies that intercept TLS. The Docker daemon must be
 running (`dockerd &` as root in a container). `shaderdb.sh <checkout>` prints each shader's

@@ -180,12 +180,12 @@ pub fn instances(b: &BaseScene, out: &mut Vec<(Key, Instance)>) {
         }
     }
     if !b.inside {
-        // What orbits the world, marked for the shader (`look.w`) with its
-        // livery's tone.
+        // What orbits the world, with its livery's tone (`look.y`): drawn
+        // by a pipeline of its own (`models::BASE_ORBIT`).
         for o in super::orbit::orbiters(b) {
             out.push((
                 base(o.piece),
-                instance(o.at, o.size, o.turn, [0.0, o.tone, 0.0, -7.0]),
+                instance(o.at, o.size, o.turn, [0.0, o.tone, 0.0, 0.0]),
             ));
         }
         return;

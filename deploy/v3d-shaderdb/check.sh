@@ -5,7 +5,7 @@
 #   check.sh [checkout]            check (the checkout defaults to this repo)
 #   check.sh [checkout] --update   accept the new table as the baseline
 #
-# About a minute, no Pi needed. The Pi's own `V3D_DEBUG=shaderdb` printed the
+# About fifteen minutes, no Pi needed. The Pi's own `V3D_DEBUG=shaderdb` printed the
 # same numbers for every shader when this was checked (2026-10-31).
 set -euo pipefail
 

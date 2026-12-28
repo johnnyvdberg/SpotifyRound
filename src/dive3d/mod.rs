@@ -504,6 +504,9 @@ pub(crate) struct Nautilus {
     /// Glass: one pipeline per entry of [`GLASS`].
     glass: Vec<Labelled>,
     sprites: Labelled,
+    /// The bubbles, which `sprites` never draws (`BUBBLES` in `scene.wesl`):
+    /// the last of the sprites (`is_bubble`).
+    bubbles: Labelled,
     /// The contact shadows, multiplied into the floor under what stands on
     /// it.
     shadows: Labelled,
@@ -669,6 +672,29 @@ fn material_slot(i: &Instance) -> usize {
 /// the fish, the most numerous swimmers, were half the any-kind's cost.
 const ANIMS: [i32; 4] = [0, world::anim::SWAY as i32, world::anim::SWIM as i32, -1];
 
+/// The salon's own pipelines (`world::IN_SALON`), after every other model
+/// slot: one per entry of [`MATERIALS`], free and still, compiled with
+/// `SALON` in `scene.wesl` for those of [`SALON_MATERIALS`] only. Its light
+/// in the pipelines every sea's models use cost each of them 300 vertex
+/// instructions and the grounded ones their registers, for a room drawn
+/// only while the eye crosses it.
+const SALON_SLOT: usize = MATERIALS.len() * 2 * ANIMS.len();
+const SALON_MATERIALS: [i32; 3] = [
+    0,
+    world::material::RELIEF as i32,
+    world::material::COPPER as i32,
+];
+
+/// Whether a sprite is a bubble, which the bubbles' pipeline draws.
+fn is_bubble(s: &Sprite) -> bool {
+    s.tint[3] == world::BUBBLE
+}
+
+/// Whether an instance is part of the salon.
+fn in_salon(i: &Instance) -> bool {
+    i.extra[1] == world::IN_SALON
+}
+
 /// The index into [`ANIMS`] of the pipeline for an instance.
 fn anim_slot(i: &Instance) -> usize {
     let kind = i.anim[0].round() as i32;
@@ -702,6 +728,10 @@ const GLASS: [(i32, i32); 6] = [
 
 /// The index into [`GLASS`] of the pipeline for a translucent instance.
 fn glass_slot(i: &Instance) -> usize {
+    // The salon's glass, all plain and still, has the last.
+    if in_salon(i) {
+        return GLASS.len();
+    }
     let (material, anim) = (i.extra[0].round() as i32, i.anim[0].round() as i32);
     GLASS
         .iter()
@@ -728,12 +758,19 @@ fn model_label(kind: &str, material: i32, grounded: f64, anim: i32) -> String {
 
 /// The index into [`MATERIALS`] of a pipeline's material.
 fn slot_material(slot: usize) -> usize {
+    if slot >= SALON_SLOT {
+        return slot - SALON_SLOT;
+    }
     slot / (2 * ANIMS.len())
 }
 
 /// The pipeline for an instance: its material's, of the pair for things that
 /// stand on the seabed or swim free, and of those, its animation's.
 fn pipeline_slot(i: &Instance) -> usize {
+    if in_salon(i) {
+        debug_assert!(i.anim[0] == 0.0, "nothing in the salon moves");
+        return SALON_SLOT + material_slot(i);
+    }
     // The city has one pipeline set for all of it: nothing there moves or is
     // grounded in the shader's sense (`every_instance_has_a_pipeline`).
     if i.extra[0].round() as i32 == world::material::CITY as i32 {
@@ -767,8 +804,12 @@ fn staged_slot(i: &Instance, depth: f32) -> usize {
         .fold(0.0f32, f32::max)
         .sqrt();
     if depth - size > RELIEF_REACH {
-        // The plain material's pipelines come first.
-        slot - material_slot(i) * 2 * ANIMS.len()
+        // The plain material's pipelines come first, the salon's too.
+        if slot >= SALON_SLOT {
+            SALON_SLOT
+        } else {
+            slot - material_slot(i) * 2 * ANIMS.len()
+        }
     } else {
         slot
     }
@@ -1443,6 +1484,9 @@ struct Pipelines {
     fading: Vec<Option<Labelled>>,
     glass: Vec<Labelled>,
     sprites: Labelled,
+    /// The bubbles, which `sprites` never draws (`BUBBLES` in `scene.wesl`):
+    /// the last of the sprites (`is_bubble`).
+    bubbles: Labelled,
     /// The contact shadows, multiplied into the floor under what stands on
     /// it.
     shadows: Labelled,
@@ -1477,6 +1521,7 @@ struct Probes {
     /// Per slot of `fading`.
     fading: Vec<Option<Labelled>>,
     sprites: Labelled,
+    bubbles: Labelled,
     /// Per entry of [`FORMS`].
     impostors: Vec<Labelled>,
 }
@@ -1742,6 +1787,31 @@ fn compile(
                     }
                 }
             }
+            for &material in &MATERIALS {
+                pipelines.push(SALON_MATERIALS.contains(&material).then(|| {
+                    pipeline(
+                        &format!("{} salon", model_label(label, material, 0.0, 0)),
+                        "vs_model",
+                        "fs_model",
+                        &model_buffers,
+                        blend,
+                        write_depth,
+                        nearer,
+                        coverage,
+                        fading == 0.0,
+                        &[
+                            ("FADING", fading),
+                            (
+                                "FADE_OPAQUE",
+                                f64::from(u8::from(blend.is_none() && write_depth)),
+                            ),
+                            ("MATERIAL", f64::from(material)),
+                            ("SALON", 1.0),
+                        ],
+                        cull,
+                    )
+                }));
+            }
             pipelines
         };
     let blend = wgpu::BlendState {
@@ -1880,11 +1950,17 @@ fn compile(
         }
         pipelines
     };
+    // And the salon's, last (`glass_slot`).
     let glass = GLASS
         .iter()
-        .map(|&(material, anim)| {
+        .map(|&(material, anim)| (material, anim, false))
+        .chain([(0, 0, true)])
+        .map(|(material, anim, salon)| {
             pipeline(
-                &format!("Dive3d glass material{material} anim{anim}"),
+                &format!(
+                    "Dive3d glass material{material} anim{anim}{}",
+                    if salon { " salon" } else { "" }
+                ),
                 "vs_model",
                 "fs_glass",
                 &model_buffers,
@@ -1893,7 +1969,11 @@ fn compile(
                 nearer,
                 false,
                 true,
-                &[("MATERIAL", f64::from(material)), ("ANIM", f64::from(anim))],
+                &[
+                    ("MATERIAL", f64::from(material)),
+                    ("ANIM", f64::from(anim)),
+                    ("SALON", f64::from(u8::from(salon))),
+                ],
                 None,
             )
         })
@@ -1909,6 +1989,19 @@ fn compile(
         false,
         true,
         &[],
+        None,
+    );
+    let bubbles = pipeline(
+        "Dive3d bubbles",
+        "vs_sprite",
+        "fs_sprite",
+        &sprite_buffers,
+        Some(additive),
+        false,
+        nearer,
+        false,
+        true,
+        &[("BUBBLES", 1.0)],
         None,
     );
     // Multiplied into what is drawn: the floor darkens under the shadow,
@@ -2070,6 +2163,12 @@ fn compile(
             })
             .collect(),
         sprites: probe("vs_sprite", "fs_probe_sprite", &sprite_buffers, &[]),
+        bubbles: probe(
+            "vs_sprite",
+            "fs_probe_sprite",
+            &sprite_buffers,
+            &[("BUBBLES", 1.0)],
+        ),
         impostors: FORMS
             .iter()
             .map(|&form| {
@@ -2094,6 +2193,7 @@ fn compile(
         fading,
         glass,
         sprites,
+        bubbles,
         shadows,
         pools,
         shafts,
@@ -2450,6 +2550,7 @@ impl Nautilus {
             fading,
             glass,
             sprites,
+            bubbles,
             shadows,
             pools,
             shafts,
@@ -2487,6 +2588,7 @@ impl Nautilus {
             fading,
             glass,
             sprites,
+            bubbles,
             shadows,
             pools,
             shafts,
@@ -2563,6 +2665,7 @@ impl Nautilus {
         self.fading = p.fading;
         self.glass = p.glass;
         self.sprites = p.sprites;
+        self.bubbles = p.bubbles;
         self.shadows = p.shadows;
         self.pools = p.pools;
         self.shafts = p.shafts;
@@ -3002,6 +3105,9 @@ impl Nautilus {
             );
             self.tunnel_uploaded = Some(self.frame.tunnel_version);
         }
+        // The bubbles last, for their own pipeline (stable, and the sprites
+        // add, so the rest keep their order and their sums).
+        self.frame.sprites.sort_by_key(is_bubble);
         // A benchmark may filter whole sprite kinds out; production takes the
         // frame's list as it is. The filtered list is a local so the rest of
         // the draw keeps borrowing `self` immutably.
@@ -3491,13 +3597,31 @@ impl Nautilus {
 
                 if !sprites.is_empty() && !this.skips(part::SPRITES) {
                     pass.set_vertex_buffer(0, this.sprite_buffer.slice(..));
-                    let all = 0..sprites.len() as u32;
-                    if let Some(probes) = &this.probes {
-                        pass.set_pipeline(&probes.sprites);
-                        crate::gpu::probe_draw(&mut pass, 0..6, all.clone());
+                    let n = sprites.len() as u32;
+                    let first_bubble =
+                        n - sprites.iter().rev().take_while(|s| is_bubble(s)).count() as u32;
+                    for (pipeline, probe, range) in [
+                        (
+                            &this.sprites,
+                            this.probes.as_ref().map(|p| &p.sprites),
+                            0..first_bubble,
+                        ),
+                        (
+                            &this.bubbles,
+                            this.probes.as_ref().map(|p| &p.bubbles),
+                            first_bubble..n,
+                        ),
+                    ] {
+                        if range.is_empty() {
+                            continue;
+                        }
+                        if let Some(probe) = probe {
+                            pass.set_pipeline(probe);
+                            crate::gpu::probe_draw(&mut pass, 0..6, range.clone());
+                        }
+                        pass.set_pipeline(pipeline);
+                        crate::gpu::counted_draw(&mut pass, &pipeline.label, 0, 0..6, range);
                     }
-                    pass.set_pipeline(&this.sprites);
-                    crate::gpu::counted_draw(&mut pass, &this.sprites.label, 0, 0..6, all);
                 }
                 if !shafts.is_empty() && !this.skips(part::SHAFTS) && !this.skips(part::SUN_SHAFTS)
                 {
@@ -4331,6 +4455,44 @@ mod tests {
             println!("solid (fading?, material slot, grounded, anim slot): {used:?}");
             println!("glass (model, material, anim): {glass:?}");
         }
+    }
+
+    /// Everything the salon places is marked as the salon's and has a
+    /// salon pipeline: still, of one of [`SALON_MATERIALS`], or plain glass.
+    #[test]
+    fn the_salon_has_its_own_pipelines() {
+        let seabed = Seabed::new(0, seed_of(0));
+        let mut voyage = Voyage::default();
+        let mut helm = Helm::default();
+        let at = voyage.advance(60.0, seed_of(0));
+        let mut pose = helm.steer(&seabed, at, 60.0);
+        pose.indoors = true;
+        let world = World {
+            seabed: &seabed,
+            pose,
+            t: 60.0,
+            slack: 0.0,
+        };
+        let mut frame = Frame::new();
+        let mut placed = 0;
+        world::salon::salon(&world, &mut frame);
+        for i in frame.solid.iter().flatten() {
+            placed += 1;
+            assert!(in_salon(i), "a salon model not marked as the salon's");
+            let material = i.extra[0].round() as i32;
+            assert!(
+                SALON_MATERIALS.contains(&material) && i.anim[0] == 0.0,
+                "material {material}, anim {}: no salon pipeline",
+                i.anim[0]
+            );
+            assert!(pipeline_slot(i) >= SALON_SLOT);
+        }
+        for i in frame.glass.iter().flatten() {
+            assert!(in_salon(i), "salon glass not marked as the salon's");
+            assert_eq!((i.extra[0], i.anim[0]), (0.0, 0.0), "salon glass");
+            assert_eq!(glass_slot(i), GLASS.len());
+        }
+        assert!(placed > 100, "the salon placed {placed} models");
     }
 
     /// A skip mask from the environment: decimal, or hexadecimal after `0x`.

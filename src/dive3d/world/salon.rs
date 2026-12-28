@@ -141,12 +141,26 @@ pub fn salon(w: &World, f: &mut Frame) {
     if !w.pose.indoors {
         return;
     }
+    let solid: Vec<usize> = f.solid.iter().map(Vec::len).collect();
+    let glass: Vec<usize> = f.glass.iter().map(Vec::len).collect();
     let r = &Room::of(&w.pose);
     shell(r, f);
     windows(r, f, w.pose.shutters);
     starboard_wall(r, f);
     port_wall(r, f);
     middle_of_the_room(r, f);
+    // Everything just placed is the salon's, lit by its own light in
+    // pipelines of its own (`SALON` in `scene.wesl`).
+    let lists = f
+        .solid
+        .iter_mut()
+        .zip(solid)
+        .chain(f.glass.iter_mut().zip(glass));
+    for (list, from) in lists {
+        for i in &mut list[from..] {
+            i.extra[1] = IN_SALON;
+        }
+    }
 }
 
 /// A flat panel at `centre` facing along `normal`, `half` wide along `x`

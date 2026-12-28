@@ -832,7 +832,7 @@ impl Streamer {
             labels,
             terrain_sampler,
             noise,
-            mips: MipChain::new(device, gpu.pipeline_cache()),
+            mips: MipChain::new(device, gpu.pipeline_cache(), &[DAY, RELIEF, EXTRA, HEIGHT]),
         }
     }
 
@@ -1315,15 +1315,20 @@ fn draw(
     crate::gpu::counted_draw(&mut pass, label, (width * count) as u64, 0..3, 0..1);
 }
 
-/// Builds mip chains on the GPU, one layer at a time.
-struct MipChain {
+/// Builds mip chains on the GPU, one layer at a time: each level the box
+/// mean of the one above, by one bilinear tap.
+pub(super) struct MipChain {
     layout: wgpu::BindGroupLayout,
     pipelines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     sampler: wgpu::Sampler,
 }
 
 impl MipChain {
-    fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+        formats: &[wgpu::TextureFormat],
+    ) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Solar mip chain"),
             entries: &[
@@ -1340,9 +1345,9 @@ impl MipChain {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipelines = [DAY, RELIEF, EXTRA, HEIGHT]
-            .into_iter()
-            .map(|format| {
+        let pipelines = formats
+            .iter()
+            .map(|&format| {
                 let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("Solar mip chain"),
                     layout: Some(&pipeline_layout),
@@ -1384,7 +1389,7 @@ impl MipChain {
         }
     }
 
-    fn build(
+    pub(super) fn build(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,

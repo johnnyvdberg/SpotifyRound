@@ -263,9 +263,12 @@ pub(super) fn bake(
 }
 
 /// A map baked once: `layers` layers `width` by `height`, of `format`,
-/// with `mips` levels, each drawn by `fs`. Its instance is the layer; or,
-/// given `layered` (the name of an override the shader takes its layer
-/// from), a pipeline is made a layer and the instance is the mip level.
+/// with `mips` levels. `fs` draws the full-size level, its instance the
+/// layer; or, given `layered` (the name of an override the shader takes its
+/// layer from), a pipeline is made a layer. Each coarser level is the box
+/// mean of the one above (`stream::MipChain`): the map's function is worked
+/// out once a texel, not again (and four times over) at every level, which
+/// unrolled four times was what made the city's ground spill.
 #[allow(clippy::too_many_arguments)]
 fn bake_sized(
     gpu: &Graphics,
@@ -335,12 +338,12 @@ fn bake_sized(
         None => vec![pipeline(0)],
     };
     let mut encoder = device.create_command_encoder(&Default::default());
-    for (layer, mip) in (0..layers).flat_map(|l| (0..mips).map(move |m| (l, m))) {
+    for layer in 0..layers {
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2),
             base_array_layer: layer,
             array_layer_count: Some(1),
-            base_mip_level: mip,
+            base_mip_level: 0,
             mip_level_count: Some(1),
             ..Default::default()
         });
@@ -365,8 +368,14 @@ fn bake_sized(
         if let Some((_, group)) = table {
             pass.set_bind_group(3, group, &[]);
         }
-        let instance = if layered.is_some() { mip } else { layer };
+        let instance = if layered.is_some() { 0 } else { layer };
         pass.draw(0..3, instance..instance + 1);
+    }
+    if mips > 1 {
+        let chain = super::stream::MipChain::new(device, gpu.pipeline_cache(), &[format]);
+        for layer in 0..layers {
+            chain.build(device, &mut encoder, &texture, layer, format);
+        }
     }
     gpu.submit(encoder.finish());
     texture

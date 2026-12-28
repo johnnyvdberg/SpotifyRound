@@ -116,6 +116,12 @@ override FADE_OPAQUE: bool = false;
 // those need the ground under their foot, so the swimmers' pipelines leave it
 // out.
 override GROUNDED: bool = false;
+// The salon's own models (`world::IN_SALON`): lit by the room, with no
+// water between them and the eye. Only their pipelines compile it.
+override SALON: bool = false;
+// The sprite pipeline for the bubbles (`world::BUBBLE`), drawn after every
+// other sprite; the other one draws no bubbles.
+override BUBBLES: bool = false;
 
 // The material every model this pipeline draws is made of, or -1 to take it
 // from each instance. A pipeline per material compiles only that material's
@@ -1090,7 +1096,7 @@ fn vs_model(v: Model, i: Instance) -> Lit {
         // In the salon, the salon's own light, and no water between the eye
         // and what it sees.
         var light = vec3<f32>(0.0);
-        if (salon_inside(world, 0.03)) {
+        if (SALON) {
             light = salon_light(world, light_n);
             out.fog = vec4<f32>(out.fog.rgb, 0.0);
         } else if (switched(4u)) {
@@ -1884,7 +1890,9 @@ fn vs_sprite(
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
     );
     let corner = corners[index];
-    let kind = u32(tint.w + 0.5);
+    // The bubbles have a pipeline of their own (`BUBBLES`): their path is
+    // most of this shader, and the snow, krill and glows need none of it.
+    let kind = select(u32(tint.w + 0.5), 1u, BUBBLES);
     var p = place.xyz;
     var radius = place.w;
     var widen = stretch.x;
@@ -1892,7 +1900,7 @@ fn vs_sprite(
     var bubble_fade = 1.0;
     var ember = vec3<f32>(1.0);
     var colour = tint.rgb;
-    if (kind == 1u) {
+    if (BUBBLES) {
         // A bubble of a stream (`world::Frame::bubbles`): `place` is its
         // source now and the stream's typical radius, `tint` the brightness
         // and the source's way (x, z), `stretch` the breath's period, the
@@ -2002,9 +2010,9 @@ fn vs_sprite(
     // millimetres across is a glint, not a disc. A sprite stands for the
     // cluster of bubbles round it, so it dims less than its own share of
     // the pixel would, down to a quarter, as a stream's sparkle does.
-    if (kind == 1u && stretch.x < 0.0) {
+    if (BUBBLES && stretch.x < 0.0) {
         shown = 4u;
-    } else if (kind == 1u) {
+    } else if (BUBBLES) {
         let pixel = 2.0 * g.view.x * max(clip.w, g.view.y) / PIXELS;
         let drawn = max(radius, 0.75 * pixel);
         bubble_fade *= max(radius / drawn, 0.25);
@@ -2017,7 +2025,7 @@ fn vs_sprite(
     // hangs still in the water (snow, bubbles) streaks across it as the
     // boat goes by, drawn out along its way over the screen.
     var spread = vec2<f32>(corner.x * radius * widen, corner.y * radius * squash);
-    if ((kind == 0u && stretch.z <= 0.0) || kind == 1u) {
+    if ((kind == 0u && stretch.z <= 0.0) || BUBBLES) {
         let past = -vec3<f32>(g.view.z, 0.0, g.view.w) * SHUTTER;
         let smear = vec2<f32>(dot(g.right.xyz, past), dot(g.up.xyz, past));
         let long = length(smear);
@@ -2031,20 +2039,24 @@ fn vs_sprite(
     clip.x += spread.x / g.view.x;
     clip.y += spread.y / g.view.x;
     out.position = clip;
-    // Nothing of the water's hangs in the salon.
-    if (salon_inside(p, 0.02)) {
-        out.position = vec4<f32>(0.0, 0.0, -1.0, 1.0);
-    }
+    // Nothing of the water's hangs in the salon: what is in it is put
+    // behind the eye, all six corners together. Worked out without a branch
+    // (as `salon_inside` but at once on the three axes): the branch cost
+    // the sprites a fifth of their instructions and the bubbles two-fifths.
+    let d_salon = p - g.salon[0].xyz;
+    let q_salon = abs(vec3<f32>(dot(d_salon, g.salon[1].xyz), dot(d_salon, g.salon[2].xyz), dot(d_salon, g.salon[3].xyz)))
+        - vec3<f32>(g.salon[1].w, g.salon[2].w, g.salon[3].w);
+    out.position.z -= g.salon[0].w * step(max(q_salon.x, max(q_salon.y, q_salon.z)), 0.02) * 1e9;
     out.corner = corner;
     let d = length(p - g.camera.xyz);
     // Snow, bubbles and the like show where the searchlight catches them.
     var lit = 1.0;
-    if (kind == 0u || kind == 1u) {
+    if (kind == 0u || BUBBLES) {
         let to = p - lamp_origin();
         let cone = smooth01(0.80, 0.95, dot(normalize(to), g.lamp.xyz));
         lit = 0.25 + 2.5 * cone * g.lamp.w / (1.0 + dot(to, to) * 0.08) + g.sun.w * 0.6;
         // Foam scatters the light it is in, but is never a lamp itself.
-        if (shown == 4u && kind == 1u) {
+        if (shown == 4u && BUBBLES) {
             lit = min(lit, 1.0);
         }
     }

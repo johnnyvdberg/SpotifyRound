@@ -353,7 +353,7 @@ pub mod material {
 
 // Sprite kinds.
 const MOTE: f32 = 0.0;
-const BUBBLE: f32 = 1.0;
+pub const BUBBLE: f32 = 1.0;
 const GLOW: f32 = 2.0;
 const EMBER: f32 = 3.0;
 
@@ -2378,6 +2378,12 @@ impl Frame {
         });
     }
 }
+
+/// An instance's grounded flag (`extra[1]`, more than 0.5 for one that
+/// stands on the seabed) when it is part of the salon: never grounded, and
+/// drawn by the salon's own pipelines (`pipeline_slot`), which light it as
+/// the room is lit.
+pub const IN_SALON: f32 = -1.0;
 
 trait Tweak {
     fn grounded(&mut self) -> &mut Self;

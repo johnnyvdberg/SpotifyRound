@@ -303,8 +303,9 @@ fn fs_base(in: ModelOut) -> @location(0) vec4<f32> {
     let part = i32(in.part + 0.5);
     let at = ev_ship() - in.toward;
     let q = in.local * in.size;
-    if (in.look.w < -6.0) {
-        // In orbit round the world (`starbase::orbit`): out in space, no haze.
+    if (MODEL == 9) {
+        // In orbit round the world (`starbase::orbit`, `models::BASE_ORBIT`):
+        // out in space, no haze.
         let back = vec4<f32>(-in.turn.xyz, in.turn.w);
         let v = normalize(in.toward);
         return vec4<f32>(orbit_surface(in.local, quat_rotate(back, n), n, part, in.look.y, v), 1.0);

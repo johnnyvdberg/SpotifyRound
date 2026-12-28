@@ -914,7 +914,7 @@ impl Solar {
             let base = family >= models::BASE;
             let fs = match family {
                 models::BASE_PLATING => "fs_plating",
-                models::BASE | models::BASE_SURFACE => "fs_base",
+                models::BASE | models::BASE_SURFACE | models::BASE_ORBIT => "fs_base",
                 _ => "fs_model",
             };
             let label = format!("Solar model {name}");
