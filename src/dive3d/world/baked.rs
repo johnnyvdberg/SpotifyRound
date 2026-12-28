@@ -105,10 +105,24 @@ pub fn baking<T>(work: impl FnOnce() -> T) -> T {
     done
 }
 
+/// The exact height the bake samples.
+pub trait Exact: Sync {
+    /// The height at (x, z).
+    fn at(&self, x: f32, z: f32) -> f32;
+
+    /// The heights at `zs` down the column at `x`, into `out`: the same as
+    /// each alone, but able to share what depends on `x` only.
+    fn column(&self, x: f32, zs: &[f32], out: &mut [f32]) {
+        for (z, o) in zs.iter().zip(out) {
+            *o = self.at(x, *z);
+        }
+    }
+}
+
 impl Baked {
     /// The height at (x, z), blended between the four samples round it, the
     /// chunk there baked from `exact` if it is not yet.
-    pub fn height(&self, x: f32, z: f32, exact: impl Fn(f32, f32) -> f32) -> f32 {
+    pub fn height(&self, x: f32, z: f32, exact: &impl Exact) -> f32 {
         let (u, v) = (x / TEXEL, z / TEXEL);
         let (fu, fv) = (u.floor(), v.floor());
         let (tu, tv) = (u - fu, v - fv);
@@ -126,7 +140,7 @@ impl Baked {
         }
         // The same four samples the chunk would hold, worked out here: the
         // height is the same baked or not, whoever asks, whenever.
-        let at = |i: i32, j: i32| exact(i as f32 * TEXEL, j as f32 * TEXEL);
+        let at = |i: i32, j: i32| exact.at(i as f32 * TEXEL, j as f32 * TEXEL);
         let corners = [
             at(iu, iv),
             at(iu + 1, iv),
@@ -140,10 +154,10 @@ impl Baked {
     /// or worked out from `exact` where it is not, without baking it. The
     /// terrain's vertices, whose every level's spacing is a whole number of
     /// texels, are these points.
-    pub fn sample(&self, i: i32, j: i32, exact: impl Fn(f32, f32) -> f32) -> f32 {
+    pub fn sample(&self, i: i32, j: i32, exact: &impl Exact) -> f32 {
         let (key, at) = locate(i, j);
         self.with_kept(key, |chunk| chunk[at])
-            .unwrap_or_else(|| exact(i as f32 * TEXEL, j as f32 * TEXEL))
+            .unwrap_or_else(|| exact.at(i as f32 * TEXEL, j as f32 * TEXEL))
     }
 
     /// `read` of the chunk at `key`, if it is baked: from this thread's
@@ -175,7 +189,7 @@ impl Baked {
     /// across the cores when there are many, as for the first build of a
     /// visit, which would otherwise bake two hundred one after another;
     /// here when there are a few, as for each build after.
-    pub fn prefetch(&self, x: f32, z: f32, reach: f32, exact: impl Fn(f32, f32) -> f32 + Sync) {
+    pub fn prefetch(&self, x: f32, z: f32, reach: f32, exact: &impl Exact) {
         let side = TEXEL * CELLS as f32;
         let span =
             |c: f32| ((c - reach) / side).floor() as i32..=((c + reach) / side).floor() as i32;
@@ -190,7 +204,7 @@ impl Baked {
             return;
         }
         let _span = tracing::trace_span!("seabed prefetch").entered();
-        let baked = super::super::par::map(&missing, 8, |&k| (k, fill(k, &exact)));
+        let baked = super::super::par::map(&missing, 8, |&k| (k, fill(k, exact)));
         let centre = ((x / side).floor() as i32, (z / side).floor() as i32);
         let mut chunks = self.chunks.write().expect("a bake panicked");
         for (key, chunk) in baked {
@@ -201,8 +215,8 @@ impl Baked {
     /// Bake the chunk at `key` and keep it. Two threads asking at once each
     /// bake it; the first kept is the one both use from then on, and they
     /// are the same.
-    fn bake(&self, key: Key, exact: impl Fn(f32, f32) -> f32) -> Chunk {
-        let chunk = fill(key, &exact);
+    fn bake(&self, key: Key, exact: &impl Exact) -> Chunk {
+        let chunk = fill(key, exact);
         let mut chunks = self.chunks.write().expect("a bake panicked");
         keep(&mut chunks, key, key, chunk)
     }
@@ -218,18 +232,22 @@ fn locate(i: i32, j: i32) -> (Key, usize) {
     )
 }
 
-/// The chunk at `key`, worked out from `exact`.
-fn fill(key: Key, exact: &impl Fn(f32, f32) -> f32) -> Chunk {
+/// The chunk at `key`, worked out from `exact` a column at a time.
+fn fill(key: Key, exact: &impl Exact) -> Chunk {
     let _span = tracing::trace_span!("seabed bake").entered();
     let (x0, z0) = (key.0 * CELLS as i32, key.1 * CELLS as i32);
-    (0..SIDE * SIDE)
-        .map(|n| {
-            let (i, j) = ((n % SIDE) as i32, (n / SIDE) as i32);
-            // As the frame's own samples are worked out, where it does not
-            // bake: from the same whole texel numbers.
-            exact((x0 + i) as f32 * TEXEL, (z0 + j) as f32 * TEXEL)
-        })
-        .collect()
+    // As the frame's own samples are worked out, where it does not bake:
+    // from the same whole texel numbers.
+    let zs: [f32; SIDE] = std::array::from_fn(|j| (z0 + j as i32) as f32 * TEXEL);
+    let mut chunk = vec![0.0; SIDE * SIDE];
+    let mut column = [0.0; SIDE];
+    for i in 0..SIDE {
+        exact.column((x0 + i as i32) as f32 * TEXEL, &zs, &mut column);
+        for (j, h) in column.iter().enumerate() {
+            chunk[j * SIDE + i] = *h;
+        }
+    }
+    chunk.into()
 }
 
 /// Keep `chunk` at `key`, letting those farther than [`REACH`] from

@@ -707,7 +707,7 @@ fn biome_shape(
     shape
 }
 
-/// How much of the [`landscape`] each sea has: the open seas' floors wind
+/// How much of the [`Land`] each sea has: the open seas' floors wind
 /// between walls and over saddles; the cave, the trench and the blue hole
 /// have their own shape, and the city's streets, the museum's halls and the
 /// meadow's shelf lie level.
@@ -724,7 +724,20 @@ pub const LAND: [f32; BIOMES] = [
 const LAND_TOP: f32 = -1.0;
 const LAND_UNDER_ICE: f32 = 2.0 * ICE;
 
-/// How far a spur off one side's wall of the [`landscape`] reaches in at
+impl baked::Exact for Seabed {
+    fn at(&self, x: f32, z: f32) -> f32 {
+        self.ground_exact(x, z)
+    }
+
+    fn column(&self, x: f32, zs: &[f32], out: &mut [f32]) {
+        let land = std::cell::OnceCell::new();
+        for (z, o) in zs.iter().zip(out) {
+            *o = self.ground_in(x, *z, &land);
+        }
+    }
+}
+
+/// How far a spur off one side's wall of the [`Land`] reaches in at
 /// `x`, 0..1; `side` 0 for the side across > 0, 40 for the other.
 fn spur(x: f32, side: i32) -> f32 {
     smooth(0.45, 0.85, spur_noise(x, side).0)
@@ -763,7 +776,7 @@ fn under(v: f32, room: f32) -> f32 {
 
 /// The land the voyage winds through, as a rise in the seabed at `x` along
 /// the voyage and `across` its corridor, in water that shows `sight` units
-/// (`h`, the heightmap there, breaks up its faces). Its distances go with
+/// (`h`, the heightmap there, breaks up its faces; [`Land::height`]). Its distances go with
 /// the sight, so its forms stand where the water shows them, not in the
 /// haze:
 /// - the valley floor rising and falling along the way, a unit and a half
@@ -777,42 +790,75 @@ fn under(v: f32, room: f32) -> f32 {
 /// - pinnacles of rock standing alone beside it, which the boat passes
 ///   close by;
 /// - now and then a saddle across the way, which the boat climbs over.
-pub fn landscape(x: f32, across: f32, h: f32, sight: f32) -> f32 {
-    let d = across.abs();
-    // Each side's walls of their own.
-    let side = if across > 0.0 { 0 } else { 40 };
-    let swell = 2.2 * (vnoise1(x * 0.045, 7, 90) - 0.5) + 0.8 * (vnoise1(x * 0.13, 3, 91) - 0.5);
-    let near = (sight * (0.25 + 0.28 * vnoise1(x * 0.09, side + 1, 92))).max(2.2);
-    // Now and then the valley opens out on both sides at once, onto a
-    // view over the floor beyond.
-    let opening = smooth(0.6, 0.8, vnoise1(x * 0.075, 50, 98));
-    let tall = 3.5 * smooth(0.25, 0.7, vnoise1(x * 0.07, side + 2, 93)) * (1.0 - opening);
-    // Spurs: ridges off the wall, reaching in toward the track.
-    let spur = spur(x, side);
-    let reach = d + (near - 2.4).max(0.0) * 0.8 * spur;
-    let wall = tall * smooth(near, near + 0.25 * sight, reach);
-    // Bedded in ledges where the rock lies so, and its face broken by the
-    // heightmap's gullies and ridges.
-    let bedded = smooth(0.35, 0.65, vnoise1(x * 0.05, side + 6, 97));
-    let wall = if wall > 0.0 && bedded > 0.0 {
-        wall + (super::heightmap::terrace(wall, 0.8, 0.5) - wall) * bedded
-    } else {
-        wall
-    };
-    let wall = wall * (0.8 + 0.35 * h);
-    // Pinnacles: a rock standing alone, a unit or two high, clear of the
-    // lane.
-    let clear = smooth(2.0, 2.8, d);
-    let pinnacle = if clear > 0.0 {
-        let rock = vnoise(x * 0.6, across * 0.6 + 20.0, 96);
-        2.0 * smooth(0.78, 0.94, rock) * clear
-    } else {
-        0.0
-    };
-    // A saddle across the way, rising from the track to meet the walls.
-    let ridge = smooth(0.62, 0.86, vnoise1(x * 0.11, 9, 95));
-    let saddle = ridge * (0.8 + 0.6 * smooth(0.0, near, d));
-    swell + wall.max(pinnacle) + saddle
+///
+/// Its noise along the way is made once for each `x` ([`Land::at`]) and
+/// shared down a whole column of the bake.
+pub struct Land {
+    swell: f32,
+    opening: f32,
+    ridge: f32,
+    /// Each side's walls: across > 0, then the other.
+    sides: [Wall; 2],
+}
+
+/// One side's wall of the [`Land`] at a place along the way: its noise.
+struct Wall {
+    near: f32,
+    tall: f32,
+    spur: f32,
+    bedded: f32,
+}
+
+impl Land {
+    pub fn at(x: f32) -> Self {
+        let wall = |side: i32| Wall {
+            near: vnoise1(x * 0.09, side + 1, 92),
+            tall: vnoise1(x * 0.07, side + 2, 93),
+            spur: spur(x, side),
+            bedded: smooth(0.35, 0.65, vnoise1(x * 0.05, side + 6, 97)),
+        };
+        Self {
+            swell: 2.2 * (vnoise1(x * 0.045, 7, 90) - 0.5) + 0.8 * (vnoise1(x * 0.13, 3, 91) - 0.5),
+            // Now and then the valley opens out on both sides at once, onto
+            // a view over the floor beyond.
+            opening: smooth(0.6, 0.8, vnoise1(x * 0.075, 50, 98)),
+            ridge: smooth(0.62, 0.86, vnoise1(x * 0.11, 9, 95)),
+            sides: [wall(0), wall(40)],
+        }
+    }
+
+    /// The [`Land`] at `across` from the corridor at the `x` this was
+    /// made for.
+    pub fn height(&self, x: f32, across: f32, h: f32, sight: f32) -> f32 {
+        let d = across.abs();
+        // Each side's walls of their own.
+        let side = &self.sides[usize::from(across <= 0.0)];
+        let near = (sight * (0.25 + 0.28 * side.near)).max(2.2);
+        let tall = 3.5 * smooth(0.25, 0.7, side.tall) * (1.0 - self.opening);
+        // Spurs: ridges off the wall, reaching in toward the track.
+        let reach = d + (near - 2.4).max(0.0) * 0.8 * side.spur;
+        let wall = tall * smooth(near, near + 0.25 * sight, reach);
+        // Bedded in ledges where the rock lies so, and its face broken by
+        // the heightmap's gullies and ridges.
+        let wall = if wall > 0.0 && side.bedded > 0.0 {
+            wall + (super::heightmap::terrace(wall, 0.8, 0.5) - wall) * side.bedded
+        } else {
+            wall
+        };
+        let wall = wall * (0.8 + 0.35 * h);
+        // Pinnacles: a rock standing alone, a unit or two high, clear of the
+        // lane.
+        let clear = smooth(2.0, 2.8, d);
+        let pinnacle = if clear > 0.0 {
+            let rock = vnoise(x * 0.6, across * 0.6 + 20.0, 96);
+            2.0 * smooth(0.78, 0.94, rock) * clear
+        } else {
+            0.0
+        };
+        // A saddle across the way, rising from the track to meet the walls.
+        let saddle = self.ridge * (0.8 + 0.6 * smooth(0.0, near, d));
+        self.swell + wall.max(pinnacle) + saddle
+    }
 }
 
 /// The glass-sponge reef's mounds at (x, z): 0 on the silt between, 1 on a
@@ -1194,10 +1240,10 @@ impl Seabed {
     /// and blended between its samples, which are the drawn seabed's
     /// vertices (`baked`).
     pub fn ground(&self, x: f32, z: f32) -> f32 {
-        self.baked.height(x, z, |x, z| self.ground_exact(x, z))
+        self.baked.height(x, z, self)
     }
 
-    /// How much of the [`landscape`] the seabed has at `x` along the voyage
+    /// How much of the [`Land`] the seabed has at `x` along the voyage
     /// ([`LAND`], blended between the seas as the land itself is).
     pub fn land(&self, x: f32) -> f32 {
         Self::by_biome(&Biome::graded(f64::from(x), &self.order), LAND)
@@ -1206,13 +1252,12 @@ impl Seabed {
     /// The seabed's height at lattice point (i, j), [`baked::TEXEL`] apart:
     /// baked, or exact where nothing is baked yet, which is the same.
     pub fn lattice(&self, i: i32, j: i32) -> f32 {
-        self.baked.sample(i, j, |x, z| self.ground_exact(x, z))
+        self.baked.sample(i, j, self)
     }
 
     /// Bake the seabed within `reach` of (x, z) before it is asked for.
     fn prefetch(&self, x: f32, z: f32, reach: f32) {
-        self.baked
-            .prefetch(x, z, reach, |x, z| self.ground_exact(x, z));
+        self.baked.prefetch(x, z, reach, self);
     }
 
     /// The seabed's height at (x, z), exactly as `ground` in the shader: the
@@ -1220,6 +1265,12 @@ impl Seabed {
     /// gives its floor, a little fine roughness and the mountains that rise in
     /// the far distance.
     pub fn ground_exact(&self, x: f32, z: f32) -> f32 {
+        self.ground_in(x, z, &std::cell::OnceCell::new())
+    }
+
+    /// [`Seabed::ground_exact`], with the [`Land`] at `x` made once in
+    /// `land` for every point down a column, and only if the land is there.
+    fn ground_in(&self, x: f32, z: f32, land: &std::cell::OnceCell<Land>) -> f32 {
         // The corridor and the voyage's way along it once, for both blends.
         let across = z - corridor(x);
         let along = f64::from(voyage_x_off(x, across));
@@ -1301,7 +1352,10 @@ impl Seabed {
         let shaped = Self::by_biome(&g, LAND);
         if shaped > 0.0 {
             let sight = Self::by_biome(&g, SIGHT);
-            let land = shaped * landscape(x, across, sample[0], sight);
+            let land = shaped
+                * land
+                    .get_or_init(|| Land::at(x))
+                    .height(x, across, sample[0], sight);
             let top = LAND_TOP - LAND_UNDER_ICE * g.weight(ARCTIC) as f32;
             rest + under(land, top - rest)
         } else {

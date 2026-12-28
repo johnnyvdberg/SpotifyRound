@@ -25,7 +25,7 @@ the frame spends its time is in [pipeline-optimization.md](perf/pipeline-optimiz
   down every slope (an erosion filter oriented by the slope, each texel worked out alone, so the
   tile stays seamless and is made across the cores). It shelves between the seas, so the boat
   drops into the abyss and climbs out to the ice.
-- **The voyage runs through land** (`world::landscape`): the valley floor rises and falls along the
+- **The voyage runs through land** (`world::Land`): the valley floor rises and falls along the
   way, a unit and a half either way, into basins and up over saddles; walls stand either side, each
   its own, up to three and a half units high and a quarter to a half of the sea's sight out, ledged
   in places, with spurs reaching in and pinnacles standing alone beside the lane; now and then the

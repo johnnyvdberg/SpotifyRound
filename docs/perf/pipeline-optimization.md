@@ -2846,12 +2846,15 @@ asked on every update and is now asked only for large batches. `ground_exact` sk
 the far mountains' noise within nine units of the corridor and the massif's
 outside the cave: bit-identical, 34 ns.
 
-**The land** (`world::landscape`, `world::LAND`) shapes the seabed around
+**The land** (`world::Land`, `world::LAND`) shapes the seabed around
 the voyage: a valley floor that rises and falls, walls with spurs, ledges and
 openings, pinnacles and saddles. Its noise is mostly one-dimensional along
 the way (`vnoise1`, two hashes where `vnoise` takes four, the same values):
 `ground_exact` rises from 164 to 228 ns, a quarter of a millisecond on a
-chunk's bake. **The heightmap** gains beds and gullies (an erosion filter by
+chunk's bake. The bake fills a chunk a column at a time (`baked::Exact::column`),
+making the land's noise along the way once per column (`world::Land`), only
+where a sea has land: 0.21 to 0.19 ms a chunk, the same heights. The rest of
+each point's cost (the sea blend, the heightmap, the pinnacles) depends on z. **The heightmap** gains beds and gullies (an erosion filter by
 the slope, per texel, across the cores): `heightmap::generate` takes about
 120 ms against 87 ms here.
 
