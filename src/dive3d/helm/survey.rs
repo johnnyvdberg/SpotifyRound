@@ -403,14 +403,17 @@ fn the_hull_moves_like_a_heavy_boat() {
             "{name}: turning in {:.2} hull lengths",
             s.radius
         );
-        // Under two metres a second on its planes; blowing its tanks for a
-        // shelf it could not otherwise clear, half as fast again.
-        assert!(s.climb < 2.8, "{name}: climbing at {:.2} m/s", s.climb);
-        assert!(s.heave < 0.6, "{name}: heaving at {:.2} m/s²", s.heave);
+        // Two metres a second on its planes; blowing its tanks for a shelf
+        // it could not otherwise clear, half as fast again.
+        let climb = super::CLIMB * super::BLOWN * METRES;
+        assert!(s.climb < climb, "{name}: climbing at {:.2} m/s", s.climb);
+        // A tenth of g, over a saddle or down into a basin.
+        assert!(s.heave < 1.0, "{name}: heaving at {:.2} m/s²", s.heave);
         assert!(
-            // Nosing up to 15° into a climb; banking under 2.5°, and the
-            // heel over the trench on top.
-            s.pitch < 16.0 && s.roll < 2.5 + super::PEER.to_degrees(),
+            // Nosing up to its planes' 17° into a climb, and the swell's
+            // fraction of a degree; banking under 2.5°, and the heel over
+            // the trench on top.
+            s.pitch < super::PITCH.to_degrees() + 0.5 && s.roll < 2.5 + super::PEER.to_degrees(),
             "{name}: pitched {:.1}° or rolled {:.1}° too far",
             s.pitch,
             s.roll

@@ -191,8 +191,8 @@ const KEEL: f32 = 0.09;
 /// The fastest the boat climbs or dives on its ballast and planes, and how
 /// quickly it gathers that way, in world units a second (of the voyage's own
 /// clock): nearly two metres a second, reached in about ten seconds.
-const CLIMB: f32 = 0.16;
-const LIFT: f32 = 0.016;
+const CLIMB: f32 = 0.2;
+const LIFT: f32 = 0.02;
 /// Blowing its tanks, as when a shelf ahead rises faster than it can climb
 /// on its planes, it comes up half as fast again, and gathers that way
 /// twice as quickly.
@@ -200,7 +200,11 @@ const BLOWN: f32 = 1.5;
 /// How far ahead, in world units, the helmsman reads the ground.
 const AHEAD: f32 = 5.0;
 /// The most the boat noses up or down, and banks into a bend, in radians.
-const PITCH: f32 = 0.26;
+const PITCH: f32 = 0.3;
+/// How long, in seconds of the voyage's clock, the ground the boat cruises
+/// over takes to settle: short, so it rides up over a saddle and down into a
+/// basin, long enough that it sails over a gully.
+const CRUISE: f32 = 1.5;
 const BANK: f32 = 0.035;
 /// How many times its cruising rate the boat's attitude may turn in a
 /// swipe's passage.
@@ -338,12 +342,46 @@ fn cave_start(seabed: &Seabed, x: f32) -> Option<f32> {
 /// dz/dx. Its tightest bend is about ten units' radius, so the hull's way stays
 /// clear of what stands beside the corridor.
 fn track(x: f32, phase: f32, open: f32) -> (f32, f32) {
-    let (a, b) = (x * 0.29 + phase, x * 0.67 + phase * 1.3);
+    let (a, b, c) = (
+        x * 0.29 + phase,
+        x * 0.67 + phase * 1.3,
+        x * 0.9 + phase * 2.1,
+    );
     let (across, slope) = gate(x, open);
+    // Away from the spurs, to keep to the valley's floor.
+    let lean = |x: f32| VALLEY * open * super::world::valley(x);
     (
-        corridor(x) + 0.07 * a.sin() + 0.035 * b.sin() + across,
-        corridor_slope(x) + 0.07 * 0.29 * a.cos() + 0.035 * 0.67 * b.cos() + slope,
+        corridor(x) + 0.07 * a.sin() + 0.035 * b.sin() + WEAVE * open * c.sin() + across + lean(x),
+        corridor_slope(x)
+            + 0.07 * 0.29 * a.cos()
+            + 0.035 * 0.67 * b.cos()
+            + WEAVE * open * 0.9 * c.cos()
+            + slope
+            + (lean(x + 0.05) - lean(x - 0.05)) / 0.1,
     )
+}
+
+/// The track's quicker weave either side, and its lean off the corridor
+/// toward the valley's floor, in world units: both within the lane the
+/// scenery keeps clear, and both gone, as the gate's weave is, down the
+/// cave's tunnel, the galleria and through the museum.
+const WEAVE: f32 = 0.05;
+const VALLEY: f32 = 0.12;
+
+/// How the boat's height over the ground goes along the way, as a share of
+/// its cruise: a slow pattern of its own, skimming low over the floor for a
+/// minute or two, then riding up to look out over the land, a quarter
+/// either way. Where the water shows little (`sight`), riding up would lose
+/// the floor in the dark, so there it only skims.
+fn altitude_pattern(x: f32, phase: f32, sight: f32) -> f32 {
+    let swell =
+        0.7 * (x * TAU / 9.0 + phase * 0.6).sin() + 0.3 * (x * TAU / 4.1 + phase * 1.7).sin();
+    let up = if swell > 0.0 {
+        smooth(6.5, 10.0, sight)
+    } else {
+        1.0
+    };
+    (0.3 * swell * up).exp()
 }
 
 /// How open the water is at `x` for the gate's weave and the helmsman's
@@ -547,7 +585,8 @@ impl Helm {
         // Out of an end window the boat rides higher, so the eye looks down
         // its way over the ground rather than into the next rise of it.
         let lift = 1.0 + windows::LIFT * eye.turn.sin().abs();
-        let alt = (voyage.altitude as f32 * 0.8 * dip * lift).max(RADIUS + KEEL + 0.05);
+        let pattern = altitude_pattern(x, phase, seabed.sight(x));
+        let alt = (voyage.altitude as f32 * 0.8 * dip * lift * pattern).max(RADIUS + KEEL + 0.05);
         let pitch = self.pitch.value;
         let (sy, cy) = (self.course.value + self.crab.value + self.swing.value).sin_cos();
         // The hull's floor: the ground under every station from stern to
@@ -624,7 +663,7 @@ impl Helm {
             let spare = (TURN - self.course.rate.abs()).clamp(0.1 * SWING_RATE, SWING_RATE);
             self.swing
                 .follow(swung.clamp(-most, most), 0.12, attitude_dt, spare);
-            self.cruise += (about - self.cruise) * (1.0 - (-voyage_dt / 4.0).exp());
+            self.cruise += (about - self.cruise) * (1.0 - (-voyage_dt / CRUISE).exp());
         }
         let mut target = (self.cruise + alt).max(rise).min(roof).max(floor);
         if let Some(y) = held {
@@ -906,26 +945,117 @@ mod tests {
         let span = (LEG as f32 / 5.0) * 0.25;
         for k in 1..8 {
             let x = k as f32 * LEG as f32;
-            let before = track(x - span, phase, 1.0).1.atan();
-            let after = track(x + span, phase, 1.0).1.atan();
+            // The gate's own weave turns through every boundary; the
+            // track's other weaves turn it this way and that besides.
+            let gated = gate(x + span, 1.0).1.atan() - gate(x - span, 1.0).1.atan();
             assert!(
-                (after - before).abs() > 0.012,
+                gated.abs() > 0.012,
                 "the course runs straight through the boundary at leg {k}"
             );
+            let before = track(x - span, phase, 1.0).1.atan();
+            let after = track(x + span, phase, 1.0).1.atan();
             // The turn is spread over half a unit at each side, not a hinge.
             assert!(
                 (after - before).abs() < 0.105,
                 "the turn at leg {k} is too sharp for the hull"
             );
-            // Without the gate the natural wander over a quarter unit is
-            // small; the cave gate itself is tested by the cave survey.
+            // Without the gate and the weaves the wander over a quarter
+            // unit is small; the cave gate itself is tested by the cave
+            // survey.
             let straight = track(x - 0.25, phase, 0.0).1.atan();
             let still = track(x + 0.25, phase, 0.0).1.atan();
+            // Under two degrees over half a unit: the corridor's own bends,
+            // a third of the hull's tightest turn.
             assert!(
-                (still - straight).abs() < (after - before).abs() * 0.8,
+                (still - straight).abs() < 0.03,
                 "the cave must be entered straight"
             );
         }
+    }
+
+    /// The voyage goes through its land, not past it: over each leg of the
+    /// seas the land is shaped in most, the boat climbs and dives through
+    /// metres, turns this way and that, and the land beside its way rises
+    /// above the window much of the time but not all of it.
+    #[test]
+    fn the_voyage_climbs_turns_and_runs_between_walls() {
+        use crate::dive3d::world::{LAND, corridor};
+        let seed = crate::dive3d::seed_of(0);
+        let seabed = Seabed::new(0, seed);
+        let mut voyage = Voyage::default();
+        let mut helm = Helm::default();
+        let leg = crate::voyage::LEG;
+        struct Leg {
+            low: f32,
+            high: f32,
+            left: f32,
+            right: f32,
+            walled: u32,
+            n: u32,
+        }
+        let mut legs: Vec<Leg> = (0..crate::voyage::BIOMES)
+            .map(|_| Leg {
+                low: f32::MAX,
+                high: f32::MIN,
+                left: f32::MAX,
+                right: f32::MIN,
+                walled: 0,
+                n: 0,
+            })
+            .collect();
+        let mut seconds = 0.0;
+        loop {
+            seconds += 0.25;
+            let at = voyage.advance(seconds, 0.0);
+            if at.x >= leg * crate::voyage::BIOMES as f64 {
+                break;
+            }
+            let pose = helm.steer(&seabed, at, seconds);
+            let l = &mut legs[(at.x / leg) as usize];
+            l.low = l.low.min(pose.pos[1]);
+            l.high = l.high.max(pose.pos[1]);
+            let heading = pose.vel[2].atan2(pose.vel[0]);
+            l.left = l.left.min(heading);
+            l.right = l.right.max(heading);
+            let (x, z) = (pose.pos[0], corridor(pose.pos[0]));
+            let beside = [-6.0f32, -4.5, -3.0, 3.0, 4.5, 6.0]
+                .iter()
+                .map(|d| seabed.ground(x, z + d))
+                .fold(f32::MIN, f32::max);
+            l.walled += u32::from(beside > pose.pos[1]);
+            l.n += 1;
+        }
+        let mut shares = Vec::new();
+        for (k, l) in legs.iter().enumerate() {
+            let sea = crate::voyage::Biome::at((k as f64 + 0.5) * leg, seed).a;
+            if LAND[sea] < 0.8 {
+                continue;
+            }
+            let name = crate::dive3d::places::biome_name(sea);
+            let walled = l.walled as f32 / l.n as f32;
+            let turn = (l.right - l.left).to_degrees();
+            assert!(
+                l.high - l.low > 2.0,
+                "{name}: the boat keeps within {:.2} units",
+                l.high - l.low
+            );
+            assert!(turn > 15.0, "{name}: the heading keeps within {turn:.1}°");
+            assert!(
+                walled > 0.1,
+                "{name}: land beside the way over the window {:.0}% of the leg",
+                walled * 100.0
+            );
+            shares.push(walled);
+        }
+        // Walled in for most of the way, but opening onto the view beyond
+        // now and then.
+        let mean = shares.iter().sum::<f32>() / shares.len() as f32;
+        assert!(shares.len() >= 5, "{} rugged seas", shares.len());
+        assert!(
+            (0.45..0.9).contains(&mean),
+            "land over the window {:.0}% of the rugged seas' way",
+            mean * 100.0
+        );
     }
 
     #[test]

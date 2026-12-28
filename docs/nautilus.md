@@ -21,8 +21,18 @@ the frame spends its time is in [pipeline-optimization.md](perf/pipeline-optimiz
 - The voyage is a circuit of **seventeen legs of five minutes each**, one sea to a leg. Every visit
   shuffles the order (`voyage::order_for`) from its seed; seed 0 is the canonical reference circuit.
 - Every visit gets a **new seabed**: a random heightmap of rolling ground, folded ridges and the odd
-  canyon, periodic over 64 units. It shelves between the seas, so the boat drops into the abyss and
-  climbs out to the ice.
+  canyon, periodic over 64 units, with rock bedded in ledges and mesas in places and gullies cut
+  down every slope (an erosion filter oriented by the slope, each texel worked out alone, so the
+  tile stays seamless and is made across the cores). It shelves between the seas, so the boat
+  drops into the abyss and climbs out to the ice.
+- **The voyage runs through land** (`world::landscape`): the valley floor rises and falls along the
+  way, a unit and a half either way, into basins and up over saddles; walls stand either side, each
+  its own, up to three and a half units high and a quarter to a half of the sea's sight out, ledged
+  in places, with spurs reaching in and pinnacles standing alone beside the lane; now and then the
+  valley opens out on both sides onto a view. How much of it each sea has is `world::LAND`: most in
+  the kelp forest, the wrecks, the vents, the bloom, the glass sponges and the abyss, little or none
+  in the meadow, the brine pools, the city, the museum, the ruins and the arctic; the cave, the
+  trench and the blue hole keep their own shapes.
 - The same seed always gives the same world: a rock stands in the same place every time the boat
   passes it, and `places.rs` can name any moment of any visit.
 - A **swipe left** carries the boat on to the next leg, a **swipe right** back to the last, as a
@@ -40,13 +50,19 @@ with the salon window halfway along its port side. `helm.rs` steers it.
 
 - **Pace**: a survey pace of about 1.2 knots, varying only a few percent.
 - **It goes where it points.** Its track is the corridor's meander plus a slow wander of the
-  helmsman's own, and it never turns tighter than about three hull lengths.
+  helmsman's own and a quicker one, leaning away from the spurs to keep to the valley's floor, and
+  it never turns tighter than about three hull lengths.
 - **It is not a side-scroller.** In open water the helmsman swings the boat **up to 50° off its
   track** over a couple of minutes, so the window looks well ahead up the boat's way or back down
   it, dipping a little as it looks ahead and lifting as it looks back. Among the ruins of Atlantis,
   whose columns stand beside the lane, it is held nearly straight.
-- **Attitude**: it climbs and dives on ballast and planes at under a metre a second, noses up or down
-  at most about six degrees and banks under two and a half into a bend. It heels a few degrees to
+- **It rides the land**: the ground it cruises over settles in a second and a half of the voyage, so
+  it rides up over a saddle and down into a basin, and its height over the ground follows a slow
+  pattern of its own, skimming low for a minute or two, then riding up to look out over the land
+  (where the water shows far enough for the floor to stay in view).
+- **Attitude**: it climbs and dives on ballast and planes at up to two metres a second (half as fast
+  again blowing its tanks), noses up or down at most seventeen degrees and banks under two and a
+  half into a bend. It heels a few degrees to
   port along the trench's rim so the window looks over the edge.
 - **Clearance**: every point of the hull, not just the window, keeps about a metre of water under it,
   between it and the tunnel's walls, and under the surface or the ice. It reads the ground and the
@@ -402,6 +418,7 @@ What lies on the bottom is bedded into it, by rules kept as data (`world::bed`, 
 | Before/after pictures of every place | `deploy/shots.sh run before`, change, `deploy/shots.sh run after`, `deploy/shots.sh compare before after` (below) |
 | Full-size shots of every place | `DIVE3D_SHOTS_DIR=<dir> cargo test --release dive3d::tests::screenshots -- --ignored`; `DIVE3D_SHOTS=cave` keeps the places whose names contain `cave`, `DIVE3D_SHOTS_SEED=<visit>` shoots another circuit |
 | The hull's motion and clearances | `dive3d::helm::survey::the_hull_moves_like_a_heavy_boat`; `HELM_LOG_DIR=<dir> cargo test --release survey -- --ignored` logs the voyages |
+| The voyage climbs, turns and runs between walls | `dive3d::helm::tests::the_voyage_climbs_turns_and_runs_between_walls` |
 | No pop-in from the scenery cache | `dive3d::world::tests::the_static_cache_never_lags_the_window` |
 | Biome shapes wrap with the heightmap | `dive3d::world::tests::the_biome_shapes_wrap`, `dive3d::heightmap::tests::the_seabed_has_relief_and_wraps` |
 | No bubble on the glass | kept by the sprite shader (`vs_sprite`); `bubble_constants_match_the_shader`, `bubbles_never_pop` |

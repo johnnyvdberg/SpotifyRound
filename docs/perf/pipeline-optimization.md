@@ -2793,8 +2793,9 @@ The height is now baked (`world/baked.rs`):
   that things placed in the frame could then step when the worker baked
   under them, and that a build placed in step disagreed with the worker's
   next.
-- **Unchanged:** the terrain keeps the exact height at its vertices. Its
-  coarse levels reach thirty units, far past what is baked.
+- **The terrain** reads its vertices from the bake too (§75). Its coarse
+  levels reach thirty units, far past what is baked, and there it works the
+  lattice's samples out itself.
 
 Measured in this container:
 
@@ -2821,3 +2822,44 @@ out again:
 
 Each placer's density is a by-sea table fed by that blend, so a baked density
 map would only pay if the blend itself cost more than a lookup.
+
+## 75. The terrain on the bake, and the land the voyage runs through
+
+**The terrain reads the bake.** Every level's spacing is a whole number of
+the bake's texels, so a tile's vertices are lattice samples:
+`Seabed::lattice` reads them from the bake, or works out the one point where
+nothing is baked. Before each static build the ground within its reach is
+baked ahead (`Seabed::prefetch`), across the cores when much is missing (the
+first build of a visit). A row of terrain tiles wanted at once, as the boat
+crosses a coarser level's tile, is built across the cores too.
+
+| | before | after |
+|---|---|---|
+| first frame of a visit (terrain) | ~50 ms (29-36) | 30-34 ms (13) |
+| worst terrain frame in five minutes | 11-14 ms | 6.2 ms |
+| idle terrain update | 17.8 µs | 13.6 µs |
+| `ground_exact` | 188 ns | 154 ns |
+
+The idle update fell further than the tiles alone explain:
+`available_parallelism`, a system call that reads the cgroup files, was
+asked on every update and is now asked only for large batches. `ground_exact` skips
+the far mountains' noise within nine units of the corridor and the massif's
+outside the cave: bit-identical, 34 ns.
+
+**The land** (`world::landscape`, `world::LAND`) shapes the seabed around
+the voyage: a valley floor that rises and falls, walls with spurs, ledges and
+openings, pinnacles and saddles. Its noise is mostly one-dimensional along
+the way (`vnoise1`, two hashes where `vnoise` takes four, the same values):
+`ground_exact` rises from 164 to 228 ns, a quarter of a millisecond on a
+chunk's bake. **The heightmap** gains beds and gullies (an erosion filter by
+the slope, per texel, across the cores): `heightmap::generate` takes about
+120 ms against 87 ms here.
+
+**The helm** rides the land: the cruise settles in 1.5 s of the voyage's
+clock (4 before), its height follows a slow pattern of its own, and the track
+has a quicker weave and a lean off the spurs. Its limits were set afresh:
+2 m/s on the planes (1.75 before), 17° of pitch (15). Over the circuit of
+seed 0, in the seas the land is shaped in most, the boat's height ranges over
+2.2-4.3 units a leg, and the land beside its way stands above the window 70%
+of the way on average (4-22% before).
+

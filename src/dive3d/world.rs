@@ -338,6 +338,18 @@ pub fn vnoise(x: f32, z: f32, salt: u32) -> f32 {
     top + (bottom - top) * uz
 }
 
+/// [`vnoise`] along `x` at a whole `row`: the same value, from two of its
+/// four corners, since the other two weigh nothing there.
+pub fn vnoise1(x: f32, row: i32, salt: u32) -> f32 {
+    let fx = x.floor();
+    let ix = fx as i32;
+    let tx = x - fx;
+    let ux = tx * tx * (3.0 - 2.0 * tx);
+    let a = hash(ix, row, salt);
+    let b = hash(ix + 1, row, salt);
+    a + (b - a) * ux
+}
+
 /// The ice sheet's three noise fields and its arctic coverage, baked into one
 /// RGBA8 tile over a world region around the camera: the fragment shader
 /// sampled three `vnoise` stacks per pixel before, which was the ice's whole
@@ -688,6 +700,101 @@ fn biome_shape(
         shape -= hole * blue_hole_drop(x, z);
     }
     shape
+}
+
+/// How much of the [`landscape`] each sea has: the open seas' floors wind
+/// between walls and over saddles; the cave, the trench and the blue hole
+/// have their own shape, and the city's streets, the museum's halls and the
+/// meadow's shelf lie level.
+pub const LAND: [f32; BIOMES] = [
+    // shallows, forest, wrecks, atlantis, cave, abyss, arctic,
+    0.45, 0.9, 1.0, 0.15, 0.0, 1.0, 0.15, //
+    // trench, coral, sargasso, vents, brine, bloom, city
+    0.0, 0.55, 0.7, 1.0, 0.1, 0.8, 0.0, //
+    // meadow, glass sponges, blue hole, museum
+    0.1, 0.9, 0.0, 0.0,
+];
+/// The highest the land may raise the floor in each sea: well under the
+/// surface in the shallow seas, and under the ice.
+pub const LAND_TOP: [f32; BIOMES] = [
+    -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.3, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0,
+    -1.0, -1.0,
+];
+
+/// How far a spur off one side's wall of the [`landscape`] reaches in at
+/// `x`, 0..1; `side` 0 for the side across > 0, 40 for the other.
+fn spur(x: f32, side: i32) -> f32 {
+    smooth(0.45, 0.85, vnoise1(x * 0.33, side + 5, 94))
+}
+
+/// Which way the helmsman leans off the corridor at `x` to keep to the
+/// valley's floor: away from a spur reaching in, -1..1 toward across > 0.
+/// The spurs' noise itself, not their sharper shape, so the track bends as
+/// gently as a heavy hull turns.
+pub fn valley(x: f32) -> f32 {
+    vnoise1(x * 0.33, 45, 94) - vnoise1(x * 0.33, 5, 94)
+}
+
+/// A rise of `v` with `room` left above it: unchanged up to half the room,
+/// then easing in toward the room without ever reaching it, with no crease.
+/// A fall, or no rise, is left as it is.
+fn under(v: f32, room: f32) -> f32 {
+    let knee = 0.5 * room.max(0.0);
+    if v <= knee {
+        v
+    } else if knee <= 0.0 {
+        0.0
+    } else {
+        knee + knee * (1.0 - (-(v - knee) / knee).exp())
+    }
+}
+
+/// The land the voyage winds through, as a rise in the seabed at `x` along
+/// the voyage and `across` its corridor, in water that shows `sight` units
+/// (`h`, the heightmap there, breaks up its faces). Its distances go with
+/// the sight, so its forms stand where the water shows them, not in the
+/// haze:
+/// - the valley floor rising and falling along the way, a unit and a half
+///   either way over a few hundred metres: basins the boat goes down into
+///   and rises it climbs;
+/// - walls either side, each its own, rising up to three and a half units
+///   from a fifth to a half of the sight out, low in places where the
+///   valley opens onto a view and the window looks out over what lies
+///   beyond;
+/// - spurs running down off them toward the track;
+/// - pinnacles of rock standing alone beside it, which the boat passes
+///   close by;
+/// - now and then a saddle across the way, which the boat climbs over.
+pub fn landscape(x: f32, across: f32, h: f32, sight: f32) -> f32 {
+    let d = across.abs();
+    // Each side's walls of their own.
+    let side = if across > 0.0 { 0 } else { 40 };
+    let swell = 2.2 * (vnoise1(x * 0.045, 7, 90) - 0.5) + 0.8 * (vnoise1(x * 0.13, 3, 91) - 0.5);
+    let near = (sight * (0.25 + 0.28 * vnoise1(x * 0.09, side + 1, 92))).max(2.2);
+    // Now and then the valley opens out on both sides at once, onto a
+    // view over the floor beyond.
+    let opening = smooth(0.6, 0.8, vnoise1(x * 0.075, 50, 98));
+    let tall = 3.5 * smooth(0.25, 0.7, vnoise1(x * 0.07, side + 2, 93)) * (1.0 - opening);
+    // Spurs: ridges off the wall, reaching in toward the track.
+    let spur = spur(x, side);
+    let reach = d + (near - 2.4).max(0.0) * 0.8 * spur;
+    let wall = tall * smooth(near, near + 0.25 * sight, reach);
+    // Bedded in ledges where the rock lies so, and its face broken by the
+    // heightmap's gullies and ridges.
+    let bedded = smooth(0.35, 0.65, vnoise1(x * 0.05, side + 6, 97));
+    let ledged = {
+        let k = wall / 0.8;
+        (k.floor() + smooth(0.5, 0.95, k.fract())) * 0.8
+    };
+    let wall = (wall + (ledged - wall) * bedded) * (0.8 + 0.35 * h);
+    // Pinnacles: a rock standing alone, a unit or two high, clear of the
+    // lane.
+    let rock = vnoise(x * 0.6, across * 0.6 + 20.0, 96);
+    let pinnacle = 2.0 * smooth(0.78, 0.94, rock) * smooth(2.0, 2.8, d);
+    // A saddle across the way, rising from the track to meet the walls.
+    let ridge = smooth(0.62, 0.86, vnoise1(x * 0.11, 9, 95));
+    let saddle = ridge * (0.8 + 0.6 * smooth(0.0, near, d));
+    swell + wall.max(pinnacle) + saddle
 }
 
 /// The glass-sponge reef's mounds at (x, z): 0 on the silt between, 1 on a
@@ -1052,6 +1159,12 @@ impl Seabed {
         values[b.a] + (values[b.b] - values[b.a]) * b.w as f32
     }
 
+    /// How far the water shows at `x` along the voyage ([`SIGHT`], blended
+    /// across a border as the shader's haze is).
+    pub fn sight(&self, x: f32) -> f32 {
+        Self::by_biome(&Biome::in_order(f64::from(x), &self.order), SIGHT)
+    }
+
     /// The coral reef's plan at (x, z), [`reef_field`] on this seabed's grain:
     /// high on the bommies, low in the sand gutters.
     pub fn reef(&self, x: f32, z: f32) -> f32 {
@@ -1157,7 +1270,19 @@ impl Seabed {
             0.0
         };
         let shape = biome_shape(&b, x, z, across, sample[0], sample[3], &self.forms);
-        base + relief + shape + rough * (n - 0.45) + far + massif + trench
+        let rest = base + relief + shape + rough * (n - 0.45) + far + massif + trench;
+        // The land the voyage winds through, as much as each sea has of it,
+        // and never up to the surface or the ice: where the floor is near
+        // them, it rises less.
+        let shaped = Self::by_biome(&g, LAND);
+        if shaped > 0.0 {
+            let sight = Self::by_biome(&g, SIGHT);
+            let land = shaped * landscape(x, across, sample[0], sight);
+            let top = Self::by_biome(&g, LAND_TOP);
+            rest + under(land, top - rest)
+        } else {
+            rest
+        }
     }
 
     /// The openings off the lava cave's tunnel nearest `x`, if a cave is
@@ -1437,8 +1562,7 @@ impl World<'_> {
     /// How far the window sees in the water it is in ([`SIGHT`], blended
     /// across a border as the shader's haze is).
     pub fn sight(&self) -> f32 {
-        let here = Biome::in_order(f64::from(self.pose.pos[0]), &self.seabed.order);
-        Self::by_biome(&here, SIGHT)
+        self.seabed.sight(self.pose.pos[0])
     }
 
     /// The distance beyond which nothing is placed: the sight, or, for a
@@ -13706,6 +13830,26 @@ fn abyss_glow(w: &World, f: &mut Frame) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The land's soft ceiling bends only rises: no rise stays none, a fall
+    /// is kept, a rise never reaches the room left, and it is smooth.
+    #[test]
+    fn the_land_rises_short_of_the_surface() {
+        for room in [-0.5f32, 0.0, 0.3, 2.0] {
+            assert_eq!(under(0.0, room), 0.0);
+            assert_eq!(under(-0.7, room), -0.7);
+            let mut last = 0.0;
+            for k in 1..400 {
+                let v = k as f32 * 0.02;
+                let u = under(v, room);
+                assert!(
+                    u <= room.max(0.0) && u >= last && u - last <= 0.0201,
+                    "{room} {v} {u}"
+                );
+                last = u;
+            }
+        }
+    }
 
     /// The baked seabed is the exact one at the lattice's samples, the
     /// drawn seabed's vertices, and close to it between them where the
