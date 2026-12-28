@@ -819,7 +819,8 @@ pub fn probe_draw_indexed(
 /// Draw, counting the fragments it shades under `label` (the pipeline's
 /// label) when counting is on. `covered` is how many pixels the draw covers:
 /// the driver here counts only the fragments that survive a discard, but the
-/// Pi runs the whole shader for every pixel covered, discarded or not.
+/// Pi runs the whole shader for every pixel covered, discarded or not. 0
+/// takes the probe drawn just before it, or with none, the fragments kept.
 pub fn counted_draw(
     pass: &mut wgpu::RenderPass<'_>,
     label: &str,
@@ -875,7 +876,8 @@ pub fn skipped(label: &str) -> bool {
     }
 }
 
-fn counted(
+/// Make any draw with `draw`, counted as [`counted_draw`] counts its own.
+pub fn counted(
     pass: &mut wgpu::RenderPass<'_>,
     label: &str,
     covered: u64,
@@ -946,7 +948,12 @@ pub fn take_counts(gpu: &Graphics) -> Vec<(String, u64, u64)> {
                 probed = Some(kept);
                 continue;
             }
-            out.push((label, probed.take().unwrap_or(covered), kept));
+            // A draw with no probe and no count of its own covers what it
+            // kept: exact for a shader that cannot discard.
+            let covered = probed
+                .take()
+                .unwrap_or(if covered == 0 { kept } else { covered });
+            out.push((label, covered, kept));
         }
         out
     })

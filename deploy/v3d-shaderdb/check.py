@@ -8,7 +8,10 @@ four threads to two costs about twice as much for every pixel or vertex it
 shades, and that is the cliff a change can fall off without a visible
 difference in the code. A pipeline in the baseline that is missing from the
 new table fails too: it was not compiled (a test crashed or timed out), so it
-was not checked. Instruction counts are reported, not enforced.
+was not checked. Instruction counts are reported, not enforced, but a
+shader that grew by more than a quarter (`GROWTH`) is listed apart, the
+largest first: growth that stays under the thread and spill cliffs is still
+paid for every pixel or vertex, and in a long list of changes it is missed.
 
 Exit status: 0 ok, 1 a shader lost threads, spilled or is missing, 2 no
 shaders at all (the build or the run failed).
@@ -16,6 +19,10 @@ shaders at all (the build or the run failed).
 import sys
 
 STAGES = ("FS", "VS", "VS-bin")
+# A shader is listed as grown past this ratio, by at least MIN_GROWTH
+# instructions (a few added to a tiny shader are nothing).
+GROWTH = 1.25
+MIN_GROWTH = 20
 
 
 def load(path):
@@ -36,7 +43,7 @@ base, new = load(sys.argv[1]), load(sys.argv[2])
 if not new:
     print("no shaders in the new table: the build or the run failed", file=sys.stderr)
     sys.exit(2)
-failures, changes = [], []
+failures, changes, grown = [], [], []
 for key in sorted(set(base) | set(new)):
     name = f"{key[0]:32} {key[1]:16} {key[2]:6}"
     if key not in new:
@@ -46,6 +53,8 @@ for key in sorted(set(base) | set(new)):
         changes.append(f"{name} new: {new[key][0]} inst, {new[key][1]} threads, {new[key][2]} spills")
         continue
     (bi, bt, bs), (ni, nt, ns) = base[key], new[key]
+    if ni > bi * GROWTH and ni - bi >= MIN_GROWTH:
+        grown.append((ni / bi, f"{name} {bi} -> {ni} inst ({ni / bi:.2f}x)"))
     if nt < bt or ns > bs:
         failures.append(f"{name} {bi} inst {bt} threads {bs} spills -> {ni} inst {nt} threads {ns} spills")
     elif (bi, bt, bs) != (ni, nt, ns):
@@ -58,6 +67,10 @@ for stage in STAGES:
 if changes:
     print(f"\n{len(changes)} changed:")
     print("\n".join(changes))
+if grown:
+    grown.sort(key=lambda g: -g[0])
+    print(f"\nGREW by more than {GROWTH - 1:.0%}: {len(grown)} shaders, the most first:")
+    print("\n".join(line for _, line in grown))
 if failures:
     print(f"\nFAILED: {len(failures)} shaders lost threads, started spilling or were not compiled:")
     print("\n".join(failures))

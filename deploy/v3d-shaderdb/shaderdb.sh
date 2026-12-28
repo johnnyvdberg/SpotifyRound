@@ -19,9 +19,34 @@ raw=${2:-$(mktemp -t v3d-shaderdb.XXXXXX)}
 # inner.sh copies the checkout in with fresh times, so it is always rebuilt.
 volume=v3d-shaderdb-target
 
-docker build -q -t v3d-shaderdb "$here" >/dev/null
+# Behind a proxy (HTTPS_PROXY set): its settings go into the build and the
+# run, the container shares the host's network (such a proxy often listens
+# on the host's localhost), and SHADERDB_CA (default SSL_CERT_FILE), the CA
+# of a proxy that intercepts TLS, is trusted inside.
+ca=$(mktemp -d -t v3d-shaderdb-ca.XXXXXX)
+trap 'rm -rf "$ca"' EXIT
+net=()
+build=(--build-context ca="$ca")
+run=()
+if [[ -n "${HTTPS_PROXY:-${https_proxy:-}}" ]]; then
+    net=(--network host)
+    for v in HTTPS_PROXY https_proxy NO_PROXY no_proxy; do
+        if [[ -n "${!v:-}" ]]; then
+            build+=(--build-arg "$v")
+            run+=(-e "$v")
+        fi
+    done
+    cert=${SHADERDB_CA:-${SSL_CERT_FILE:-}}
+    if [[ -n "$cert" ]]; then
+        cp "$cert" "$ca/ca.crt"
+    fi
+fi
+if ! docker build "${net[@]}" "${build[@]}" -t v3d-shaderdb "$here" >"$raw.build" 2>&1; then
+    echo "the image did not build; see $raw.build" >&2
+    exit 1
+fi
 
-docker run --rm \
+docker run --rm "${net[@]}" "${run[@]}" \
     -v "$repo":/src:ro \
     -v "$here":/w:ro \
     -v "$volume":/target \

@@ -2056,6 +2056,23 @@ fn vs_sprite(
     return out;
 }
 
+// For the Pi estimate (`gpu::probe_draw`): shade nothing and discard
+// nothing, so a probe counts every pixel its draw's shader runs for.
+@fragment
+fn fs_probe_lit(in: Lit) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
+@fragment
+fn fs_probe_sprite(in: Sprite) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
+@fragment
+fn fs_probe_impostor(in: Impostor) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
 @fragment
 fn fs_sprite(in: Sprite) -> @location(0) vec4<f32> {
     let r = length(in.corner);

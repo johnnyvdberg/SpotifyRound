@@ -30,7 +30,7 @@ driver, which is faster there because it has early-Z (see [architecture.md](arch
 | Question | Use |
 | --- | --- |
 | Did my shader change make anything slower on the Pi? | `deploy/v3d-shaderdb/check.sh` (no Pi needed) |
-| How long will a solar frame take on the Pi? | `deploy/pi-estimate.sh` (no Pi needed) |
+| How long will a Nautilus or solar frame take on the Pi, and which draws cost most? | `deploy/pi-estimate.sh` (no Pi needed) |
 | How long does a frame really take on the Pi? | `deploy/live-pi.sh` (as the kiosk) |
 | How does every scene perform on this Pi, end to end? | **Run benchmark** in the screensaver chooser (below) |
 | Is the Nautilus slower than before, anywhere? | `deploy/bench-pi.sh run` / `compare` (`hotspots`) |
@@ -120,7 +120,12 @@ entirely.
 with the Pi 5's own compiler (the Pi OS release of Mesa in Docker, with its V3D noop `drm-shim`), and
 fails if any shader runs at fewer threads than in `deploy/v3d-shaderdb/baseline.txt` or starts
 spilling. That is the cliff a change can fall off with no visible difference in the code.
-`check.sh . --update` accepts a new baseline. `shaderdb.sh <checkout>` prints each shader's
+It also lists, apart and largest first, every shader that grew by more than a quarter: growth
+under the cliffs is still paid for every pixel or vertex. `check.sh . --update` accepts a new
+baseline; read that list before you do. Behind a proxy (`HTTPS_PROXY` set) the image's build and
+the test run go through it, on the host's network, and the CA in `SHADERDB_CA` (by default
+`SSL_CERT_FILE`) is trusted inside, for proxies that intercept TLS. The Docker daemon must be
+running (`dockerd &` as root in a container). `shaderdb.sh <checkout>` prints each shader's
 instructions, threads and spills by pipeline label and entry point; `compare.py a.txt b.txt` shows
 what changed between two checkouts. Its numbers match the Pi's own `V3D_DEBUG=shaderdb` shader for
 shader.
@@ -131,10 +136,18 @@ moment) under the shim, so those tests must keep drawing every pipeline the app 
 
 ## Estimating the Pi without a Pi
 
-**`deploy/pi-estimate.sh`** runs `solar::tests::pi_estimate`, which counts every draw's fragments at
-each key moment of the solar tour with pipeline statistics queries (Mesa's lavapipe has them), and
-costs them with the shader-db baseline: milliseconds a frame per moment, the heaviest passes, and what
-streaming maps adds. It prints a floor beside each estimate: on the V3D a `discard` does not stop the
+**`deploy/pi-estimate.sh`** runs `dive3d::tests::pi_estimate` (three moments of every sea) and
+`solar::tests::pi_estimate` (each key moment of the solar tour), which count every draw's fragments
+with pipeline statistics queries (Mesa's lavapipe has them) under its pipeline's label, and costs
+them with the shader-db baseline: milliseconds a frame per moment, the heaviest draws, and what
+streaming maps adds. A draw whose shader can discard is preceded by a probe, a draw of the same
+geometry that shades nothing, so it is priced for every pixel it covers, as the V3D runs it.
+`PI_ESTIMATE_SCENES=dive3d` prices one scene.
+
+The estimate prices shader instructions only, not the rasteriser, the tile buffer or texture
+stalls: for the Nautilus it comes to about two thirds of the render engine time the Pi measures
+(about 4 ms a sea against the 6.4 ms median in `perf/perf-bottlenecks.md`). Read it for which
+draws dominate a frame and for before and after, not as the frame time. It prints a floor beside each estimate: on the V3D a `discard` does not stop the
 shader, but work inside an `if` is skipped for 16-pixel groups that all leave it. `--ms-per-inst`
 (0.025, from `gpu_cost` on the Pi) sets the scale; one real measurement calibrates it.
 

@@ -481,41 +481,44 @@ pub(crate) struct Nautilus {
     switches: u32,
     /// The open water, one pipeline per sky it opens on to (`SKY` in
     /// `scene.wesl`, chosen by [`sky_mode`]).
-    backgrounds: Vec<wgpu::RenderPipeline>,
+    backgrounds: Vec<Labelled>,
     /// The mobile-style water, selected by `part::CHEAP_WATER`.
-    background_cheap: wgpu::RenderPipeline,
+    background_cheap: Labelled,
     /// The caustic-shimmer surface, selected by `part::SHIMMER_WATER`.
-    background_shimmer: wgpu::RenderPipeline,
-    terrain_pipeline: wgpu::RenderPipeline,
+    background_shimmer: Labelled,
+    terrain_pipeline: Labelled,
     /// Solid models: one pipeline per entry of [`MATERIALS`] and grounded
     /// flag. The city's slots are `None`: it is drawn by `city`.
-    models: Vec<Option<wgpu::RenderPipeline>>,
+    models: Vec<Option<Labelled>>,
     /// The same for sealed models, their back faces culled.
-    sealed: Vec<Option<wgpu::RenderPipeline>>,
+    sealed: Vec<Option<Labelled>>,
     /// The city's models, a pipeline for each of their parts
     /// ([`mesh::city`]), the solid ones first, then the sealed.
-    city: Vec<wgpu::RenderPipeline>,
+    city: Vec<Labelled>,
     /// Marks the corners of the sea outside the round window as covered.
-    mask: wgpu::RenderPipeline,
+    mask: Labelled,
     /// The same, for models fading in or out, which only they may discard.
     /// Only the ice is drawn this way (`kind_of`), so only its slots are
     /// compiled; the rest are `None`.
-    fading: Vec<Option<wgpu::RenderPipeline>>,
+    fading: Vec<Option<Labelled>>,
     /// Glass: one pipeline per entry of [`GLASS`].
-    glass: Vec<wgpu::RenderPipeline>,
-    sprites: wgpu::RenderPipeline,
+    glass: Vec<Labelled>,
+    sprites: Labelled,
     /// The contact shadows, multiplied into the floor under what stands on
     /// it.
-    shadows: wgpu::RenderPipeline,
+    shadows: Labelled,
     /// Pools of lamplight, scaling up what lies under them.
-    pools: wgpu::RenderPipeline,
-    shafts: wgpu::RenderPipeline,
+    pools: Labelled,
+    shafts: Labelled,
     /// Searchlight beams of other submarines.
-    beams: wgpu::RenderPipeline,
+    beams: Labelled,
     /// The vents' plumes, one ribbon each.
-    plumes: wgpu::RenderPipeline,
+    plumes: Labelled,
     /// Far coral, as cut-out cards: one pipeline per entry of [`FORMS`].
-    impostors: Vec<wgpu::RenderPipeline>,
+    impostors: Vec<Labelled>,
+    /// The probes of the draws that discard, compiled only when the Pi
+    /// estimate counts this thread's draws.
+    probes: Option<Probes>,
     globals: wgpu::Buffer,
     group: wgpu::BindGroup,
     /// What the bind group is made of, to make it again when the museum's
@@ -1429,26 +1432,53 @@ mod shader_switch {
 /// Every render pipeline the scene draws with, compiled for one set of
 /// shader switches.
 struct Pipelines {
-    backgrounds: Vec<wgpu::RenderPipeline>,
-    background_cheap: wgpu::RenderPipeline,
-    background_shimmer: wgpu::RenderPipeline,
-    terrain: wgpu::RenderPipeline,
-    models: Vec<Option<wgpu::RenderPipeline>>,
-    sealed: Vec<Option<wgpu::RenderPipeline>>,
-    city: Vec<wgpu::RenderPipeline>,
-    mask: wgpu::RenderPipeline,
-    fading: Vec<Option<wgpu::RenderPipeline>>,
-    glass: Vec<wgpu::RenderPipeline>,
-    sprites: wgpu::RenderPipeline,
+    backgrounds: Vec<Labelled>,
+    background_cheap: Labelled,
+    background_shimmer: Labelled,
+    terrain: Labelled,
+    models: Vec<Option<Labelled>>,
+    sealed: Vec<Option<Labelled>>,
+    city: Vec<Labelled>,
+    mask: Labelled,
+    fading: Vec<Option<Labelled>>,
+    glass: Vec<Labelled>,
+    sprites: Labelled,
     /// The contact shadows, multiplied into the floor under what stands on
     /// it.
-    shadows: wgpu::RenderPipeline,
+    shadows: Labelled,
     /// Pools of lamplight, scaling up what lies under them.
-    pools: wgpu::RenderPipeline,
-    shafts: wgpu::RenderPipeline,
-    beams: wgpu::RenderPipeline,
-    plumes: wgpu::RenderPipeline,
-    impostors: Vec<wgpu::RenderPipeline>,
+    pools: Labelled,
+    shafts: Labelled,
+    beams: Labelled,
+    plumes: Labelled,
+    impostors: Vec<Labelled>,
+    probes: Option<Probes>,
+}
+
+/// A pipeline with its label, under which the Pi estimate counts its draws
+/// (`gpu::counted_draw`); it derefs to the pipeline.
+struct Labelled {
+    pipeline: wgpu::RenderPipeline,
+    label: String,
+}
+
+impl std::ops::Deref for Labelled {
+    type Target = wgpu::RenderPipeline;
+
+    fn deref(&self) -> &wgpu::RenderPipeline {
+        &self.pipeline
+    }
+}
+
+/// For the Pi estimate: a probe (`gpu::probe_draw`) for each pipeline whose
+/// shader can discard. The V3D runs a discarding shader to the end for
+/// every pixel it covers, which the count of the pixels it kept would miss.
+struct Probes {
+    /// Per slot of `fading`.
+    fading: Vec<Option<Labelled>>,
+    sprites: Labelled,
+    /// Per entry of [`FORMS`].
+    impostors: Vec<Labelled>,
 }
 
 /// The switches the kiosk's own look flags set, `SPOTIFY_ROUND_UNDERWATER`
@@ -1529,8 +1559,9 @@ fn compile(
                     coverage: bool,
                     write_alpha: bool,
                     constants: &[(&str, f64)],
-                    cull: Option<wgpu::Face>| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    cull: Option<wgpu::Face>| Labelled {
+        label: label.to_string(),
+        pipeline: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(pipeline_layout),
             vertex: wgpu::VertexState {
@@ -1595,7 +1626,7 @@ fn compile(
             },
             multiview_mask: None,
             cache: gpu.pipeline_cache(),
-        })
+        }),
     };
     // Depth is reversed — near at 1, far toward 0 — for precision far out.
     let nearer = wgpu::CompareFunction::Greater;
@@ -1771,40 +1802,43 @@ fn compile(
     // as `Always` would: a depth-writing `Always` turns the V3D's early-Z off
     // for the whole pass, and with it on, hidden quads are dropped at the
     // rasteriser (0.9-2.6 ms a frame on the Pi 5's GL driver).
-    let mask = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Dive3d corners"),
-        layout: Some(pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: shader,
-            entry_point: Some("vs_mask"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: shader,
-            entry_point: Some("fs_mask"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: colour,
-                blend: None,
-                write_mask: wgpu::ColorWrites::empty(),
-            })],
-            compilation_options: Default::default(),
+    let mask = Labelled {
+        label: "Dive3d corners".into(),
+        pipeline: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Dive3d corners"),
+            layout: Some(pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_mask"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_mask"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: colour,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::empty(),
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: gpu.pipeline_cache(),
         }),
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: wgpu::MultisampleState {
-            count: SAMPLES,
-            ..Default::default()
-        },
-        multiview_mask: None,
-        cache: gpu.pipeline_cache(),
-    });
+    };
     // One sample has no alpha-to-coverage: blending the coverage over the
     // water is the dissolve. Multisampled, the coverage itself does it.
     //
@@ -1982,6 +2016,72 @@ fn compile(
             )
         })
         .collect();
+    // Each probe draws what its pipeline does, with the same depth test,
+    // but shades nothing, discards nothing and leaves the colour as it was.
+    let keep = wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+    };
+    let probe =
+        |vs, fs, buffers: &[Option<wgpu::VertexBufferLayout>], constants: &[(&str, f64)]| {
+            pipeline(
+                "\0probe",
+                vs,
+                fs,
+                buffers,
+                Some(keep),
+                false,
+                nearer,
+                false,
+                true,
+                constants,
+                None,
+            )
+        };
+    let probes = crate::gpu::counting().then(|| Probes {
+        fading: fading
+            .iter()
+            .enumerate()
+            .map(|(slot, p)| {
+                p.as_ref().map(|_| {
+                    // Laid out as the pipelines are: material, grounded, anim.
+                    let material = MATERIALS[slot_material(slot)];
+                    let grounded = ((slot / ANIMS.len()) % 2) as f64;
+                    let anim = ANIMS[slot % ANIMS.len()];
+                    probe(
+                        "vs_model",
+                        "fs_probe_lit",
+                        &model_buffers,
+                        &[
+                            ("MATERIAL", f64::from(material)),
+                            ("GROUNDED", grounded),
+                            ("ANIM", f64::from(anim)),
+                        ],
+                    )
+                })
+            })
+            .collect(),
+        sprites: probe("vs_sprite", "fs_probe_sprite", &sprite_buffers, &[]),
+        impostors: FORMS
+            .iter()
+            .map(|&form| {
+                probe(
+                    "vs_impostor",
+                    "fs_probe_impostor",
+                    &sprite_buffers,
+                    &[("FORM", f64::from(form))],
+                )
+            })
+            .collect(),
+    });
     Pipelines {
         backgrounds,
         background_cheap,
@@ -2000,6 +2100,7 @@ fn compile(
         beams,
         plumes,
         impostors,
+        probes,
     }
 }
 
@@ -2355,6 +2456,7 @@ impl Nautilus {
             beams,
             plumes,
             impostors,
+            probes,
         } = compile(gpu, &shader, &pipeline_layout, colour, plain, switches);
 
         let levels = std::env::var("DIVE3D_TERRAIN_LEVELS")
@@ -2391,6 +2493,7 @@ impl Nautilus {
             beams,
             plumes,
             impostors,
+            probes,
             globals,
             group,
             bindings,
@@ -2466,6 +2569,7 @@ impl Nautilus {
         self.beams = p.beams;
         self.plumes = p.plumes;
         self.impostors = p.impostors;
+        self.probes = p.probes;
         self.switches = switches;
     }
 
@@ -3120,7 +3224,13 @@ impl Nautilus {
 
                 if !this.skips(part::MASK) {
                     pass.set_pipeline(&this.mask);
-                    pass.draw(0..MASK_VERTICES, 0..1);
+                    crate::gpu::counted_draw(
+                        &mut pass,
+                        &this.mask.label,
+                        0,
+                        0..MASK_VERTICES,
+                        0..1,
+                    );
                 }
                 // What is fully there goes first, so the seabed behind it, and
                 // every other model, can be skipped before it is shaded.
@@ -3131,7 +3241,9 @@ impl Nautilus {
                     pass.set_index_buffer(this.ground_indices.slice(..), wgpu::IndexFormat::Uint32);
                     for &slot in &tiles {
                         let base = slot as i32 * terrain::VERTICES as i32;
-                        pass.draw_indexed(0..this.ground_count, base, 0..1);
+                        crate::gpu::counted(pass, &this.terrain_pipeline.label, 0, |pass| {
+                            pass.draw_indexed(0..this.ground_count, base, 0..1)
+                        });
                     }
                 };
                 if !this.skips(part::TERRAIN) && this.skips(part::TERRAIN_FIRST) {
@@ -3143,17 +3255,22 @@ impl Nautilus {
                 }
                 let draw_tunnel = |pass: &mut wgpu::RenderPass| {
                     if tunnel_drawn && !this.skips(part::MODELS) && !this.skips(part::TUNNEL) {
-                        pass.set_pipeline(
-                            this.models[pipeline_slot(&all[tunnel_instance as usize])]
-                                .as_ref()
-                                .expect("the tunnel is not the city"),
-                        );
+                        let pipeline = this.models[pipeline_slot(&all[tunnel_instance as usize])]
+                            .as_ref()
+                            .expect("the tunnel is not the city");
+                        pass.set_pipeline(pipeline);
                         pass.set_vertex_buffer(0, this.tunnel.slice(..));
                         pass.set_index_buffer(
                             this.tunnel_indices.slice(..),
                             wgpu::IndexFormat::Uint32,
                         );
-                        pass.draw_indexed(0..tunnel_count, 0, tunnel_instance..tunnel_instance + 1);
+                        crate::gpu::counted_draw_indexed(
+                            pass,
+                            &pipeline.label,
+                            0,
+                            0..tunnel_count,
+                            tunnel_instance..tunnel_instance + 1,
+                        );
                     }
                 };
                 if !tunnel_late {
@@ -3199,6 +3316,7 @@ impl Nautilus {
                             let base = usize::from(wanted == Kind::Sealed) * mesh::city::PARTS;
                             for part in 0..mesh::city::PARTS {
                                 let mut set = false;
+                                let pipeline = &this.city[base + part];
                                 for e in run {
                                     let l = this.lods[e.model][e.lod];
                                     let before: u32 = l.parts[..part].iter().sum();
@@ -3206,14 +3324,16 @@ impl Nautilus {
                                         continue;
                                     }
                                     if !set {
-                                        pass.set_pipeline(&this.city[base + part]);
+                                        pass.set_pipeline(pipeline);
                                         set = true;
                                     }
-                                    pass.draw_indexed(
-                                        l.first + before..l.first + before + l.parts[part],
-                                        l.base,
-                                        e.first..e.first + e.count,
-                                    );
+                                    crate::gpu::counted(pass, &pipeline.label, 0, |pass| {
+                                        pass.draw_indexed(
+                                            l.first + before..l.first + before + l.parts[part],
+                                            l.base,
+                                            e.first..e.first + e.count,
+                                        )
+                                    });
                                 }
                             }
                             bound = None;
@@ -3228,15 +3348,21 @@ impl Nautilus {
                                 continue;
                             }
                         }
-                        if bound != Some(d.slot) {
-                            pass.set_pipeline(match wanted {
-                                Kind::Sealed => this.sealed[d.slot].as_ref().expect("not the city"),
-                                Kind::Solid => this.models[d.slot].as_ref().expect("not the city"),
-                                Kind::Fading => this.fading[d.slot]
-                                    .as_ref()
-                                    .expect("only the ice fades by pixel"),
-                                Kind::Glass => &this.glass[d.slot],
-                            });
+                        let pipeline = match wanted {
+                            Kind::Sealed => this.sealed[d.slot].as_ref().expect("not the city"),
+                            Kind::Solid => this.models[d.slot].as_ref().expect("not the city"),
+                            Kind::Fading => this.fading[d.slot]
+                                .as_ref()
+                                .expect("only the ice fades by pixel"),
+                            Kind::Glass => &this.glass[d.slot],
+                        };
+                        // The fading ice discards: counted, a probe goes first.
+                        let probe = this.probes.as_ref().and_then(|p| match wanted {
+                            Kind::Fading => p.fading[d.slot].as_ref(),
+                            _ => None,
+                        });
+                        if bound != Some(d.slot) || probe.is_some() {
+                            pass.set_pipeline(pipeline);
                             bound = Some(d.slot);
                         }
                         if this.stream.resident[d.model] != streamed {
@@ -3254,11 +3380,19 @@ impl Nautilus {
                         } else {
                             d.count
                         };
-                        pass.draw_indexed(
-                            l.first..l.first + l.count,
-                            l.base,
-                            d.first..d.first + count,
-                        );
+                        let draw = |pass: &mut wgpu::RenderPass| {
+                            pass.draw_indexed(
+                                l.first..l.first + l.count,
+                                l.base,
+                                d.first..d.first + count,
+                            )
+                        };
+                        if let Some(probe) = probe {
+                            pass.set_pipeline(probe);
+                            crate::gpu::counted(pass, &probe.label, 0, draw);
+                            pass.set_pipeline(pipeline);
+                        }
+                        crate::gpu::counted(pass, &pipeline.label, 0, draw);
                     }
                 };
                 if !this.skips(part::MODELS) {
@@ -3284,7 +3418,8 @@ impl Nautilus {
                         + plumes.len()) as u32;
                     pass.set_pipeline(&this.shadows);
                     pass.set_vertex_buffer(0, this.sprite_buffer.slice(..));
-                    pass.draw(0..6, first..first + shadows.len() as u32);
+                    let shadows = first..first + shadows.len() as u32;
+                    crate::gpu::counted_draw(&mut pass, &this.shadows.label, 0, 0..6, shadows);
                 }
                 // Then the lamps' pools, over the shadows they would light.
                 if !pools.is_empty() && !this.skips(part::POOLS) {
@@ -3299,7 +3434,8 @@ impl Nautilus {
                     // Twice: one draw can at most double what it lies on,
                     // too little on the hall's dark, watery walls.
                     for _ in 0..2 {
-                        pass.draw(0..6, first..first + pools.len() as u32);
+                        let pools = first..first + pools.len() as u32;
+                        crate::gpu::counted_draw(&mut pass, &this.pools.label, 0, 0..6, pools);
                     }
                 }
                 if !impostors.is_empty() && !this.skips(part::IMPOSTORS) {
@@ -3314,8 +3450,14 @@ impl Nautilus {
                                 .iter()
                                 .take_while(|i| form_slot(i) == slot)
                                 .count();
-                        pass.set_pipeline(&this.impostors[slot]);
-                        pass.draw(0..6, first + start as u32..first + end as u32);
+                        let run = first + start as u32..first + end as u32;
+                        if let Some(probes) = &this.probes {
+                            pass.set_pipeline(&probes.impostors[slot]);
+                            crate::gpu::probe_draw(&mut pass, 0..6, run.clone());
+                        }
+                        let pipeline = &this.impostors[slot];
+                        pass.set_pipeline(pipeline);
+                        crate::gpu::counted_draw(&mut pass, &pipeline.label, 0, 0..6, run);
                         start = end;
                     }
                 }
@@ -3323,14 +3465,15 @@ impl Nautilus {
                 // shades only the pixels nothing solid has covered, and the
                 // fading models blend over it.
                 if outside && !this.skips(part::BACKGROUND) {
-                    pass.set_pipeline(if this.skips(part::CHEAP_WATER) {
+                    let water = if this.skips(part::CHEAP_WATER) {
                         &this.background_cheap
                     } else if this.skips(part::SHIMMER_WATER) {
                         &this.background_shimmer
                     } else {
                         &this.backgrounds[sky]
-                    });
-                    pass.draw(0..3, 0..1);
+                    };
+                    pass.set_pipeline(water);
+                    crate::gpu::counted_draw(&mut pass, &water.label, 0, 0..3, 0..1);
                 }
                 if this.skips(part::QUARTER_MODELS) {
                     let half = this.render as f32 / 2.0;
@@ -3347,29 +3490,43 @@ impl Nautilus {
                 }
 
                 if !sprites.is_empty() && !this.skips(part::SPRITES) {
-                    pass.set_pipeline(&this.sprites);
                     pass.set_vertex_buffer(0, this.sprite_buffer.slice(..));
-                    pass.draw(0..6, 0..sprites.len() as u32);
+                    let all = 0..sprites.len() as u32;
+                    if let Some(probes) = &this.probes {
+                        pass.set_pipeline(&probes.sprites);
+                        crate::gpu::probe_draw(&mut pass, 0..6, all.clone());
+                    }
+                    pass.set_pipeline(&this.sprites);
+                    crate::gpu::counted_draw(&mut pass, &this.sprites.label, 0, 0..6, all);
                 }
                 if !shafts.is_empty() && !this.skips(part::SHAFTS) && !this.skips(part::SUN_SHAFTS)
                 {
                     let first = sprites.len() as u32;
                     pass.set_pipeline(&this.shafts);
                     pass.set_vertex_buffer(0, this.sprite_buffer.slice(..));
-                    pass.draw(0..6, first..first + shafts.len() as u32);
+                    let shafts = first..first + shafts.len() as u32;
+                    crate::gpu::counted_draw(&mut pass, &this.shafts.label, 0, 0..6, shafts);
                 }
                 if !plumes.is_empty() && !this.skips(part::PLUMES) {
                     let first =
                         (sprites.len() + shafts.len() + beams.len() + impostors.len()) as u32;
                     pass.set_pipeline(&this.plumes);
                     pass.set_vertex_buffer(0, this.sprite_buffer.slice(..));
-                    pass.draw(0..6 * PLUME_SEGMENTS, first..first + plumes.len() as u32);
+                    let plumes = first..first + plumes.len() as u32;
+                    crate::gpu::counted_draw(
+                        &mut pass,
+                        &this.plumes.label,
+                        0,
+                        0..6 * PLUME_SEGMENTS,
+                        plumes,
+                    );
                 }
                 if !beams.is_empty() && !this.skips(part::SHAFTS) && !this.skips(part::BEAMS) {
                     let first = (sprites.len() + shafts.len()) as u32;
                     pass.set_pipeline(&this.beams);
                     pass.set_vertex_buffer(0, this.sprite_buffer.slice(..));
-                    pass.draw(0..6, first..first + beams.len() as u32);
+                    let beams = first..first + beams.len() as u32;
+                    crate::gpu::counted_draw(&mut pass, &this.beams.label, 0, 0..6, beams);
                 }
             }
             Ok(())
@@ -4488,6 +4645,53 @@ mod tests {
     /// `check:` rows repeat `everything` and `capsules` (which draws nothing)
     /// to show the noise floor: on a desktop they are the resolution limit,
     /// not a result.
+    /// The Nautilus's draws for the Pi estimate (`deploy/pi-estimate.sh`):
+    /// every draw's pixels in a few moments of every sea, written to
+    /// `target/pi-estimate/dive3d.tsv` for `estimate.py` to price with the Pi
+    /// compiler's numbers. The adapter must count fragments (lavapipe does).
+    /// `PI_ESTIMATE_MOMENTS` moments a sea, 6 s apart (default 3).
+    #[test]
+    #[ignore = "writes the Pi estimate's counts; needs pipeline statistics"]
+    fn pi_estimate() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        // Before the scene, which compiles the probes only when counting.
+        assert!(
+            crate::gpu::start_counting(&gpu.device),
+            "this adapter cannot count fragments ({})",
+            gpu.adapter
+        );
+        let moments: usize = std::env::var("PI_ESTIMATE_MOMENTS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(3);
+        let mut scene = Nautilus::new(&gpu).expect("a 3D dive");
+        let mut out = String::from("scene\tmoment\tframe\tlabel\tcovered\tkept\n");
+        for n in 0..crate::voyage::BIOMES {
+            let name = places::biome_name(Biome::at((n as f64 + 0.5) * crate::voyage::LEG, 0.0).a);
+            for k in 0..moments {
+                let at = leg(n as f64) + k as f64 * 6.0;
+                // Settled first: the static cache and the seabed's tiles
+                // filled in, as they are after a moment's sailing.
+                for i in 0..8 {
+                    scene
+                        .draw(&gpu, at - 0.8 + f64::from(i) * 0.1, 0, 0)
+                        .expect("a frame");
+                }
+                crate::gpu::take_counts(&gpu);
+                scene.draw(&gpu, at, 0, 0).expect("a frame");
+                for (label, covered, kept) in crate::gpu::take_counts(&gpu) {
+                    out.push_str(&format!(
+                        "dive3d\t{name} +{}s\t0\t{label}\t{covered}\t{kept}\n",
+                        k * 6
+                    ));
+                }
+            }
+        }
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/pi-estimate");
+        std::fs::create_dir_all(&dir).expect("an output directory");
+        std::fs::write(dir.join("dive3d.tsv"), out).expect("the counts");
+    }
+
     #[test]
     #[ignore = "a benchmark; needs a working GPU adapter"]
     fn effect_cost() {
