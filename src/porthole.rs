@@ -61,6 +61,10 @@ const BAKE: [u32; 2] = [1024, 1280];
 /// The cloud strip's span in azimuth, radians, wider than the view's 60°
 /// so the clouds can drift a while before it is baked again.
 const STRIP: f32 = 1.9;
+/// The sky drawn ahead (`fs_heavens`), texel for texel the cloud strip's, and
+/// how many frames it is drawn over, a slice each.
+const HEAVENS: [u32; 2] = [BAKE[0], 512];
+const SLICES: u32 = 8;
 /// How far the clouds may drift from the strip's middle before it is.
 const DRIFT: f32 = 0.38;
 /// The sine of the highest elevation the strip holds.
@@ -1002,6 +1006,8 @@ impl Pipeline {
             drops: false,
             events: self.events & 1,
             mist: false,
+            // In the heavens, drawn ahead.
+            aurora: false,
             ..self
         })
     }
@@ -1012,6 +1018,7 @@ impl Pipeline {
         if !self.split() {
             return Pipeline {
                 drops: false,
+                aurora: false,
                 ..self
             };
         }
@@ -1026,7 +1033,7 @@ impl Pipeline {
         }
     }
 
-    fn constants(self) -> [(&'static str, f64); 9] {
+    fn constants(self) -> [(&'static str, f64); 8] {
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         [
             ("CONDITION", self.condition.index() as f64),
@@ -1036,7 +1043,6 @@ impl Pipeline {
             ("DROPS", flag(self.drops)),
             ("EVENTS", self.events as f64),
             ("MIST", flag(self.mist)),
-            ("AURORA", flag(self.aurora)),
             ("SPLIT", flag(self.split())),
         ]
     }
@@ -1254,6 +1260,11 @@ pub struct Porthole {
     stop: i64,
     condition: Condition,
     baked: Option<(u64, i64, f32)>,
+    /// The heavens drawn ahead: for which of those, the voyage's clock at
+    /// their last slice, and which that was.
+    ahead_of: Option<((u64, i64, f32), f64, u32)>,
+    /// Whether the light is changing too fast for a slice a frame: an eclipse.
+    dimming: bool,
     /// The voyage's clock and course, for the HUD.
     clock: f64,
     course: f32,
@@ -1299,6 +1310,10 @@ impl Porthole {
         let glasses: Vec<&[(&str, f64)]> = glasses.iter().map(|c| &c[..]).collect();
         let outlooks: Vec<_> = outlooks.iter().map(|p| p.constants()).collect();
         let outlooks: Vec<&[(&str, f64)]> = outlooks.iter().map(|c| &c[..]).collect();
+        let heavens: Vec<[(&str, f64); 1]> = (0..WEATHERS.len())
+            .map(|c| [("CONDITION", c as f64)])
+            .collect();
+        let heavens: Vec<&[(&str, f64)]> = heavens.iter().map(|c| &c[..]).collect();
         let overlays: Vec<_> = overlays
             .iter()
             .map(|(what, p)| (*what, p.constants()))
@@ -1342,6 +1357,12 @@ impl Porthole {
                 variants: &outlooks,
                 side: crate::lens::SIZE,
             }),
+            Some(crate::lens::Ahead {
+                entry: "fs_heavens",
+                variants: &heavens,
+                size: HEAVENS,
+                slices: SLICES,
+            }),
             &overlays,
         );
         Ok(Self {
@@ -1366,6 +1387,8 @@ impl Porthole {
             stop: 0,
             condition: Condition::CalmDawn,
             baked: None,
+            ahead_of: None,
+            dimming: false,
             clock: 0.0,
             course: 0.0,
             origin: [0.0; 2],
@@ -1464,11 +1487,25 @@ impl Porthole {
         };
         params.bake[0] = -baked;
         params.strip[0] = drift - baked;
+        // The next slice of the heavens; all of them when none are drawn for
+        // this sky yet, or too long ago.
+        let sky = (seed, self.stop, baked);
+        let slice = match self.ahead_of {
+            Some((of, at, slice))
+                if of == sky && !self.dimming && (0.0..0.25).contains(&(self.clock - at)) =>
+            {
+                Some((slice + 1) % SLICES)
+            }
+            _ => None,
+        };
+        self.ahead_of = Some((sky, self.clock, slice.unwrap_or(SLICES - 1)));
+        params.scene_look[0] = (slice.unwrap_or(0) * (HEAVENS[0] / SLICES)) as f32;
         let with = self.drawn_with[self.pipeline];
         let drops = self.glass.drops.len().min(params.drops.len()) as u32;
         let shot = crate::lens::Shot {
             variant: with.glass,
             shapes: &self.drawn,
+            ahead: Some((self.condition.index(), slice)),
             outside: with.outside,
             over: with.over.map(|(what, at)| match what {
                 Over::Drops => (at, drops),
@@ -1532,6 +1569,7 @@ impl Porthole {
         self.plan(seed, stop, f);
         let eclipse = self.planned.iter().map(|p| p.darkness(into - p.start, sun));
         let (dark, looms) = eclipse.fold((0.0f32, 0.0f32), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+        self.dimming = dark > 0.0;
         light.eclipse(dark);
         // The clouds are lit by the sun, or by the moon once it is dark.
         let (lamp, lamp_strength) = if sun_elevation > -0.08 {
@@ -1764,8 +1802,9 @@ impl Porthole {
             frame: [SIZE as f32 * 0.5, SIZE as f32 * 0.5, FIELD, 1.0 / FIELD],
             view,
             // The lens; and how fast the haze over the horizon thins
-            // upwards.
-            optics: [LENS, EYE, 1.0 / (haze * 250.0), 0.0],
+            // upwards; and how fast waves fade with the square of their
+            // distance, as a pixel's footprint on the sea outgrows them.
+            optics: [LENS, EYE, 1.0 / (haze * 250.0), 30.0 * LENS / (FIELD * EYE)],
             sun: [sun[0], sun[1], sun[2], sights::eclipsed_radius(looms)],
             sun_light: [
                 light.sun[0] * (1.0 - overcast),
@@ -1814,8 +1853,8 @@ impl Porthole {
             waves: [
                 4.0 * swell / long,
                 4.0 * chop / short,
-                long * 3.0,
-                short * 3.0,
+                1.0 / (long * 3.0),
+                1.0 / (short * 3.0),
             ],
             wave_shift: [bx, bz, cx, cz],
             glint: [glint[0], glint[1], glint[2], weather.smooth],

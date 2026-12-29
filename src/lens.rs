@@ -79,6 +79,29 @@ pub struct Outlook<'a> {
     pub side: u32,
 }
 
+/// What of a scene moves so slowly that it is drawn ahead, a slice a frame:
+/// `entry`, one pipeline for each of `variants`, into a texture of `size`
+/// that the frame and the outlook read at binding 5, `slices` columns of it
+/// one after another ([`Shot::ahead`]).
+pub struct Ahead<'a> {
+    pub entry: &'a str,
+    pub variants: &'a [&'a [(&'a str, f64)]],
+    pub size: [u32; 2],
+    pub slices: u32,
+}
+
+struct Slices {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// A slice is drawn here, then copied to its place: drawn there, the
+    /// GPU would load and store all the rest with it.
+    slice: wgpu::Texture,
+    slice_view: wgpu::TextureView,
+    pipelines: Vec<wgpu::RenderPipeline>,
+    /// Binds a stand-in for the texture itself.
+    group: wgpu::BindGroup,
+}
+
 struct Outside {
     view: wgpu::TextureView,
     pipelines: Vec<wgpu::RenderPipeline>,
@@ -99,13 +122,15 @@ pub struct Overlay<'a> {
 
 /// What to draw a frame with: the frame's pipeline, the layer's shapes (a
 /// kind and its instances each), the outlook's pipeline if the frame reads
-/// it, and the overlay's with how many of its quads, if any.
+/// it, the overlay's with how many of its quads, if any, and the pipeline to
+/// draw ahead with, with the slice to draw, or none for all of it.
 #[derive(Clone, Copy, Default)]
 pub struct Shot<'a> {
     pub variant: usize,
     pub shapes: &'a [(usize, std::ops::Range<u32>)],
     pub outside: Option<usize>,
     pub over: Option<(usize, u32)>,
+    pub ahead: Option<(usize, Option<u32>)>,
 }
 
 struct Layer {
@@ -140,8 +165,8 @@ struct Frame {
 pub struct Lens {
     label: &'static str,
     /// The GPU profiler's scopes: the bake, the layer, the frame, the
-    /// outlook.
-    scopes: [String; 4],
+    /// outlook, what is drawn ahead.
+    scopes: [String; 5],
     /// One a variant, as `new` was given them.
     pipelines: Vec<wgpu::RenderPipeline>,
     uniforms: wgpu::Buffer,
@@ -150,6 +175,7 @@ pub struct Lens {
     bake: Option<Bake>,
     layer: Option<Layer>,
     outside: Option<Outside>,
+    ahead: Option<Slices>,
     /// The overlay's pipelines.
     over: Vec<wgpu::RenderPipeline>,
 }
@@ -161,7 +187,7 @@ impl Lens {
     /// a texture its parts' entry points draw into ([`Lens::bake`]) and
     /// `fs_main` reads at bindings 1 and 2; without,
     /// they are bound to a texel that is never read. With `layer`, the
-    /// layer's texture at binding 3, likewise; with `outlook`, its at 4. `overlays`
+    /// layer's texture at binding 3, likewise; with `outlook`, its at 4; with `ahead`, its at 5. `overlays`
     /// are drawn over the frame.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -173,6 +199,7 @@ impl Lens {
         bake: Option<Baking>,
         layer: Option<Layering>,
         outlook: Option<Outlook>,
+        ahead: Option<Ahead>,
         overlays: &[Overlay],
     ) -> Self {
         let device = &gpu.device;
@@ -228,6 +255,16 @@ impl Lens {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -335,35 +372,41 @@ impl Lens {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let group =
-            |view: &wgpu::TextureView, layer: &wgpu::TextureView, outside: &wgpu::TextureView| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some(label),
-                    layout: &layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: uniforms.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::Sampler(&sampler),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: wgpu::BindingResource::TextureView(layer),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: wgpu::BindingResource::TextureView(outside),
-                        },
-                    ],
-                })
-            };
+        let group = |view: &wgpu::TextureView,
+                     layer: &wgpu::TextureView,
+                     outside: &wgpu::TextureView,
+                     ahead: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniforms.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(layer),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(outside),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(ahead),
+                    },
+                ],
+            })
+        };
         let bake = bake.map(|baking| {
             // Copied to and from, for a part baked once and kept on disk.
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -401,7 +444,7 @@ impl Lens {
                 .collect();
             Bake {
                 parts,
-                group: group(&stand_in, &stand_in, &stand_in),
+                group: group(&stand_in, &stand_in, &stand_in, &stand_in),
                 texture,
                 view,
             }
@@ -430,11 +473,58 @@ impl Lens {
                 .collect();
             Layer {
                 pipelines,
-                group: group(baked, &stand_in, &stand_in),
+                group: group(baked, &stand_in, &stand_in, &stand_in),
                 view,
                 clear: std::cell::Cell::new(false),
             }
         });
+        let ahead = ahead.map(|ahead| {
+            let make = |width: u32, usage| {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width,
+                        height: ahead.size[1],
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: BAKE_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
+                    view_formats: &[],
+                })
+            };
+            let texture = make(
+                ahead.size[0],
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            );
+            let slice = make(ahead.size[0] / ahead.slices, wgpu::TextureUsages::COPY_SRC);
+            let pipelines = ahead
+                .variants
+                .iter()
+                .enumerate()
+                .map(|(i, constants)| {
+                    pipeline(
+                        &format!("{label} {} #{i}", ahead.entry),
+                        "vs_full",
+                        ahead.entry,
+                        BAKE_FORMAT,
+                        None,
+                        constants,
+                    )
+                })
+                .collect();
+            Slices {
+                view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                slice_view: slice.create_view(&wgpu::TextureViewDescriptor::default()),
+                texture,
+                slice,
+                pipelines,
+                group: group(baked, &stand_in, &stand_in, &stand_in),
+            }
+        });
+        let drawn_ahead = ahead.as_ref().map_or(&stand_in, |a| &a.view);
         let outside = outlook.map(|outlook| {
             let view = texture(
                 label,
@@ -461,7 +551,7 @@ impl Lens {
             let layer = layer.as_ref().map_or(&stand_in, |l| &l.view);
             Outside {
                 pipelines,
-                group: group(baked, layer, &stand_in),
+                group: group(baked, layer, &stand_in, drawn_ahead),
                 view,
             }
         });
@@ -491,6 +581,7 @@ impl Lens {
             baked,
             layer.as_ref().map_or(&stand_in, |l| &l.view),
             outside.as_ref().map_or(&stand_in, |o| &o.view),
+            drawn_ahead,
         );
         let frames = (0..SLOTS)
             .map(|_| {
@@ -517,7 +608,8 @@ impl Lens {
             .collect();
         Self {
             label,
-            scopes: ["bake", "layer", "frame", "outside"].map(|part| format!("{label} {part}")),
+            scopes: ["bake", "layer", "frame", "outside", "ahead"]
+                .map(|part| format!("{label} {part}")),
             pipelines,
             uniforms,
             bind_group,
@@ -525,6 +617,7 @@ impl Lens {
             bake,
             layer,
             outside,
+            ahead,
             over,
         }
     }
@@ -690,7 +783,7 @@ impl Lens {
         self.render_shot(gpu, uniforms, frame, shot)
     }
 
-    /// As [`Lens::render`], first clearing the layer and drawing into it,
+    /// As [`Lens::render`], first drawing ahead, clearing the layer and drawing into it,
     /// for each of its shapes, its kind's quads for that range of instances,
     /// and the outlook, if `shot` has one.
     pub fn render_shot(
@@ -705,6 +798,7 @@ impl Lens {
             shapes,
             outside: outlook,
             over,
+            ahead,
         } = shot;
         gpu.queue.write_buffer(&self.uniforms, 0, uniforms);
         let mut encoder = gpu
@@ -712,6 +806,38 @@ impl Lens {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some(self.label),
             });
+        if let (Some((at, slice)), Some(a)) = (ahead, &self.ahead) {
+            gpu.profiled(&self.scopes[4], &mut encoder, |encoder| {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(self.label),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: if slice.is_some() {
+                            &a.slice_view
+                        } else {
+                            &a.view
+                        },
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&a.pipelines[at]);
+                pass.set_bind_group(0, &a.group, &[]);
+                pass.draw(0..3, 0..1);
+            });
+            if let Some(slice) = slice {
+                let mut to = a.texture.as_image_copy();
+                to.origin.x = slice * a.slice.width();
+                encoder.copy_texture_to_texture(a.slice.as_image_copy(), to, a.slice.size());
+            }
+        }
         if let Some(layer) = self
             .layer
             .as_ref()

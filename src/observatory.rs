@@ -645,6 +645,7 @@ impl Observatory {
                 kinds: &[("vs_star", "fs_bright_star"), ("vs_star", "fs_field_star")],
             }),
             None,
+            None,
             &[],
         );
         Ok(Self {
