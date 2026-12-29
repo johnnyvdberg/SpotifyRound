@@ -6237,6 +6237,9 @@ pub struct Library {
     pub lods: Vec<Vec<Lod>>,
     /// Per model, whether it is sealed: its back faces are never seen.
     pub sealed: Vec<bool>,
+    /// Per model, how far from its middle it reaches, in its own units;
+    /// endless for one that streams in (`stream`).
+    pub reach: Vec<f32>,
 }
 
 /// One level of detail of a model, in the library's buffers.
@@ -6286,6 +6289,8 @@ fn optimized(mut mesh: Mesh) -> Mesh {
 struct Built {
     levels: Vec<Mesh>,
     sealed: bool,
+    /// See [`Library::reach`].
+    reach: f32,
     /// Per level, its [`Measure`] against the full one.
     measures: Vec<Measure>,
     /// Per level, a city model's indices per part.
@@ -6301,6 +6306,7 @@ impl Built {
             return Self {
                 levels: vec![Mesh::default()],
                 sealed: false,
+                reach: f32::INFINITY,
                 measures: vec![Measure::default()],
                 parts: vec![[0; city::PARTS]],
             };
@@ -6358,6 +6364,11 @@ impl Built {
             .collect();
         Self {
             sealed: closed.iter().all(Option::is_some),
+            reach: levels
+                .iter()
+                .flat_map(|mesh| &mesh.vertices)
+                .map(|v| v.pos.iter().map(|x| x * x).sum::<f32>().sqrt())
+                .fold(0.0, f32::max),
             levels,
             measures,
             parts,
@@ -6609,9 +6620,11 @@ impl Library {
         let mut indices = Vec::new();
         let mut lods = Vec::new();
         let mut sealed = Vec::new();
+        let mut reach = Vec::new();
         for built in models {
             bounds.push(built.levels[0].bounds());
             sealed.push(built.sealed);
+            reach.push(built.reach);
             let mut list = Vec::new();
             for ((mesh, m), &parts) in built.levels.iter().zip(&built.measures).zip(&built.parts) {
                 list.push(Lod {
@@ -6639,6 +6652,7 @@ impl Library {
             indices,
             lods,
             sealed,
+            reach,
         }
     }
 }

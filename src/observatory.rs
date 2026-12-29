@@ -72,10 +72,9 @@ const SEEING_DISC: f32 = 0.0032;
 /// Moon's square ([`Kind::bake`]).
 const BAKE: u32 = 1152;
 
-/// The baked cloud's texels to a unit of its noise and its rows, below the
-/// target's, as in the shader; and how far it may drift before it is baked
-/// again: over nine minutes' worth, more than a stop.
-const CLOUD_TEXELS: f32 = 128.0;
+/// The baked cloud's rows, below the target's, as in the shader; and how far
+/// it may drift before it is baked again: over nine minutes' worth, more than
+/// a stop.
 const CLOUD_ROWS: u32 = 600;
 const CLOUD_DRIFT: f32 = 6.4;
 /// How much of its noise the field shows either side of the middle, and a

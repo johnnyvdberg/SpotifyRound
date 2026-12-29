@@ -506,6 +506,16 @@ impl Terrain {
             .collect()
     }
 
+    /// Of `drawn`'s slots, those whose tile, by its middle and radius, is
+    /// `seen`.
+    pub fn seen(&self, drawn: &mut Vec<u32>, seen: impl Fn([f32; 3], f32) -> bool) {
+        let mut shown = vec![false; SLOTS];
+        for t in self.tiles.values() {
+            shown[t.slot as usize] = seen(t.centre, t.radius);
+        }
+        drawn.retain(|&s| shown[s as usize]);
+    }
+
     /// Forget every tile: the seabed has changed.
     pub fn clear(&mut self) {
         self.tiles.clear();

@@ -1911,7 +1911,8 @@ fn fs_model(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     var coverage = in.fade;
     // Per-vertex fog would be the far corners' fog on these four-vertex
     // planes; the ice overrides this with its own pixel distance.
-    var haze = in.fog.a;
+    // No water lies between the eye and the salon.
+    var haze = select(in.fog.a, 0.0, SALON);
     switch (select(in.material, u32(MATERIAL), MATERIAL >= 0)) {
         // Pillow lava, molten through its cracks.
         case 1u: {

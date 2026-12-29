@@ -966,6 +966,7 @@ mod tests {
         let mut scene: Box<dyn Visual> = match &*name {
             "observatory" => Box::new(crate::observatory::Observatory::new(&gpu).expect(&name)),
             "microscope" => Box::new(crate::microscope::Microscope::new(&gpu).expect(&name)),
+            "nautilus" => Box::new(crate::dive3d::Nautilus::skipping(&gpu).expect(&name)),
             _ => Box::new(crate::porthole::Porthole::new(&gpu).expect(&name)),
         };
         let wanted = std::env::var("LENS_STEPS").unwrap_or_default();
