@@ -695,7 +695,7 @@ impl Observatory {
         let bright = params.count[0] as u32;
         let stars = [(0, 0..bright), (1, BRIGHT..BRIGHT + FIELD_STARS)];
         let shot = crate::lens::Shot {
-            variant: self.kind.variant(),
+            variant: Some(self.kind.variant()),
             shapes: if self.kind == Kind::Moon { &[] } else { &stars },
             ..Default::default()
         };
