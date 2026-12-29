@@ -1932,8 +1932,8 @@ impl Porthole {
     /// - the barometer open over an aurora.
     fn benchmark(&mut self, seed: u64) -> Vec<Moment> {
         let days = (DAY / HOLD) as i64 * 8;
-        let conditions: Vec<Condition> = (0..days).map(|k| Self::condition_of(seed, k)).collect();
-        let stop_with = |c: Condition| conditions.iter().position(|&k| k == c);
+        let mut conditions: Vec<Condition> =
+            (0..days).map(|k| Self::condition_of(seed, k)).collect();
         let moment = |label: String, at: f64| Moment {
             label,
             at,
@@ -1948,20 +1948,36 @@ impl Porthole {
         self.pending = 0;
         let mut seen = vec![false; self.pipelines.len()];
         for w in &WEATHERS {
-            if let Some(stop) = stop_with(w.condition) {
+            if let Some(stop) = conditions.iter().position(|&c| c == w.condition) {
                 let at = stop as f64 * HOLD + 15.0;
                 self.params(at, seed);
                 seen[self.pipeline] = true;
                 out.push(moment(w.name.to_string(), at));
             }
         }
-        // Along the voyage until all have come up.
+        // Along the voyage until all have come up, through the stops whose
+        // weather has some left: a few come rarely (the doldrums with the
+        // sun and the moon both in view), so for many days if need be.
         let mut aurora = None;
-        for k in 0..(days as f64 * HOLD) as usize * 4 {
-            if seen.iter().all(|&s| s) {
+        let quarters = HOLD as usize * 4;
+        for k in 0..days as usize * 16 * quarters {
+            if k % quarters == 0 && seen.iter().all(|&s| s) {
                 break;
             }
             let at = k as f64 * 0.25;
+            let condition = match conditions.get(k / quarters) {
+                Some(&condition) => condition,
+                None if k % quarters == 0 => {
+                    let condition = Self::condition_of(seed, (k / quarters) as i64);
+                    conditions.push(condition);
+                    condition
+                }
+                None => continue,
+            };
+            let left = |(p, &seen): (&Pipeline, &bool)| p.condition == condition && !seen;
+            if !self.pipelines.iter().zip(&seen).any(left) {
+                continue;
+            }
             self.params(at, seed);
             if std::mem::replace(&mut seen[self.pipeline], true) {
                 continue;
