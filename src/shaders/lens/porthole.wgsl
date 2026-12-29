@@ -324,7 +324,7 @@ fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
     }
     let az = atan2(d.x, d.z);
     if (AURORA && u.scene_look.y > 0.0 && d.y > 0.02) {
-        col += aurora(az, d.y, lights);
+        col += aurora(az, d.y);
     }
     let c = clouds_at(d, az);
     if (c.x > 0.002) {
@@ -359,7 +359,7 @@ fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
 
 // The aurora at bearing `az`, elevation `e`: curtains hanging from a wavy
 // lower edge, rayed and folding, green below and red above.
-fn aurora(az: f32, e: f32, rayed: bool) -> vec3<f32> {
+fn aurora(az: f32, e: f32) -> vec3<f32> {
     let t = u.scene_look.w;
     let fold = az * 1.7 + 0.3 * sin(az * 3.0 + t * 0.07);
     let wave = sin(fold * 2.3 + t * 0.05);
@@ -369,11 +369,7 @@ fn aurora(az: f32, e: f32, rayed: bool) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
     // Its rays: two sines of unrelated lengths, drifting apart.
-    // Not in the sea's reflection (`rayed`), whose waves blur them away.
-    var rays = 0.65;
-    if (rayed) {
-        rays += 0.2 * sin(fold * 41.0 + t * 0.3) + 0.15 * sin(fold * 97.0 - t * 0.23);
-    }
+    let rays = 0.65 + 0.2 * sin(fold * 41.0 + t * 0.3) + 0.15 * sin(fold * 97.0 - t * 0.23);
     let edge = smoothstep(-0.02, 0.01, above);
     let fade = exp(-max(above, 0.0) * 6.0);
     // Brightest where the curtain hangs highest.
