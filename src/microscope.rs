@@ -607,7 +607,6 @@ impl Microscope {
                 .map(|c| &c[..]),
             None,
             None,
-            None,
             Some(crate::lens::Ahead {
                 entry: "fs_swarm",
                 variants: &[&[("MODE", 0.0)], &[("MODE", 1.0)]],

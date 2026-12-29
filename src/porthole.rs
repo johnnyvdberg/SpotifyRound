@@ -844,24 +844,30 @@ struct Pipeline {
     aurora: bool,
 }
 
-/// The lens' pipelines a [`Pipeline`] is drawn with: the frame's, the
-/// outlook's if it has one, and that of what is over the frame.
-#[derive(Clone, Copy, Debug)]
+/// The lens' pipelines a [`Pipeline`] is drawn with: the frame's, and those
+/// of what is over it.
+#[derive(Clone, Debug)]
 struct DrawnWith {
     glass: usize,
-    outside: Option<usize>,
-    over: Option<(Over, usize)>,
+    over: Vec<(Over, usize)>,
 }
 
-/// What is drawn over the frame: the drops on the glass, or the snow outside.
+/// What is drawn over the frame, one over another in this order: the rain or
+/// the snow outside, the drops on the glass, and the mist over it all.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Over {
-    Drops,
+    Rain,
     Flakes,
+    Drops,
+    Mist,
 }
 
 /// The cells `vs_flake` looks for a flake in, over its three depths.
 const FLAKES: u32 = 21 * 21 + 38 * 38 + 55 * 55;
+/// The cells `vs_rain` looks for a streak in, and the quads of the mist's fan
+/// (`vs_mist`).
+const STREAKS: u32 = 338 * 12;
+const MIST_FAN: u32 = 32;
 
 impl Pipeline {
     /// The pipelines that come up: for each condition, what of the sky is
@@ -994,46 +1000,47 @@ impl Pipeline {
         .collect()
     }
 
-    /// Whether the frame is drawn in two (`SPLIT` in the shader).
-    fn split(self) -> bool {
-        self.mist
-    }
-
-    /// What of it the outlook shows: all but what is on the glass, and the
-    /// green water, which `fs_main` lays over.
-    fn outside(self) -> Option<Pipeline> {
-        self.split().then_some(Pipeline {
-            drops: false,
-            events: self.events & 1,
-            mist: false,
-            // In the heavens, drawn ahead.
-            aurora: false,
-            ..self
-        })
-    }
-
-    /// What `fs_main` draws of it: all but the drops (`fs_drop`), and with
-    /// an outlook, only what that leaves.
+    /// What `fs_main` draws of it: all but what is laid over the frame
+    /// ([`Over`]), and the aurora, in the heavens drawn ahead.
     fn glass(self) -> Pipeline {
-        if !self.split() {
-            return Pipeline {
-                drops: false,
-                aurora: false,
-                ..self
-            };
-        }
         Pipeline {
+            drops: false,
+            aurora: false,
+            mist: false,
+            ..self
+        }
+    }
+
+    /// What is laid over it, and the pipeline each is drawn with.
+    fn over(self) -> Vec<(Over, Pipeline)> {
+        // The rain and the mist look the same in every weather.
+        let any = Pipeline {
+            condition: Condition::CalmDawn,
             sun: false,
             moon: false,
             stars: false,
-            aurora: false,
             drops: false,
-            events: self.events & 2,
-            ..self
-        }
+            events: 0,
+            mist: false,
+            aurora: false,
+        };
+        let wet = Pipeline {
+            drops: true,
+            ..self.glass()
+        };
+        [
+            (self.condition.weather().rain > 0.0, Over::Rain, any),
+            (self.condition == Condition::Snow, Over::Flakes, any),
+            (self.drops, Over::Drops, wet),
+            (self.mist, Over::Mist, any),
+        ]
+        .into_iter()
+        .filter(|(shown, ..)| *shown)
+        .map(|(_, what, with)| (what, with))
+        .collect()
     }
 
-    fn constants(self) -> [(&'static str, f64); 8] {
+    fn constants(self) -> [(&'static str, f64); 6] {
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         [
             ("CONDITION", self.condition.index() as f64),
@@ -1042,8 +1049,6 @@ impl Pipeline {
             ("STARS", flag(self.stars)),
             ("DROPS", flag(self.drops)),
             ("EVENTS", self.events as f64),
-            ("MIST", flag(self.mist)),
-            ("SPLIT", flag(self.split())),
         ]
     }
 }
@@ -1263,8 +1268,6 @@ pub struct Porthole {
     /// The heavens drawn ahead: for which of those, the voyage's clock at
     /// their last slice, and which that was.
     ahead_of: Option<((u64, i64, f32), f64, u32)>,
-    /// Whether the light is changing too fast for a slice a frame: an eclipse.
-    dimming: bool,
     /// The voyage's clock and course, for the HUD.
     clock: f64,
     course: f32,
@@ -1275,9 +1278,8 @@ pub struct Porthole {
 impl Porthole {
     pub fn new(gpu: &Graphics) -> Result<Self> {
         let pipelines = Pipeline::all();
-        // Each kind of glass and each outlook once, however many share it.
+        // Each kind of glass and overlay once, however many share it.
         let mut glasses: Vec<Pipeline> = Vec::new();
-        let mut outlooks: Vec<Pipeline> = Vec::new();
         let mut overlays: Vec<(Over, Pipeline)> = Vec::new();
         fn once<T: PartialEq>(list: &mut Vec<T>, p: T) -> usize {
             list.iter().position(|q| *q == p).unwrap_or_else(|| {
@@ -1287,29 +1289,17 @@ impl Porthole {
         }
         let drawn_with: Vec<DrawnWith> = pipelines
             .iter()
-            .map(|p| {
-                let wet = Pipeline {
-                    drops: true,
-                    ..p.glass()
-                };
-                DrawnWith {
-                    glass: once(&mut glasses, p.glass()),
-                    outside: p.outside().map(|o| once(&mut outlooks, o)),
-                    over: if p.drops {
-                        Some((Over::Drops, once(&mut overlays, (Over::Drops, wet))))
-                    } else if p.condition == Condition::Snow {
-                        let flakes = (Over::Flakes, p.glass());
-                        Some((Over::Flakes, once(&mut overlays, flakes)))
-                    } else {
-                        None
-                    },
-                }
+            .map(|p| DrawnWith {
+                glass: once(&mut glasses, p.glass()),
+                over: p
+                    .over()
+                    .into_iter()
+                    .map(|o| (o.0, once(&mut overlays, o)))
+                    .collect(),
             })
             .collect();
         let glasses: Vec<_> = glasses.iter().map(|p| p.constants()).collect();
         let glasses: Vec<&[(&str, f64)]> = glasses.iter().map(|c| &c[..]).collect();
-        let outlooks: Vec<_> = outlooks.iter().map(|p| p.constants()).collect();
-        let outlooks: Vec<&[(&str, f64)]> = outlooks.iter().map(|c| &c[..]).collect();
         let heavens: Vec<[(&str, f64); 1]> = (0..WEATHERS.len())
             .map(|c| [("CONDITION", c as f64)])
             .collect();
@@ -1322,13 +1312,16 @@ impl Porthole {
             .iter()
             .map(|(what, constants)| {
                 let (vertex, entry) = match what {
+                    Over::Rain => ("vs_rain", "fs_rain"),
                     Over::Drops => ("vs_drop", "fs_drop"),
+                    Over::Mist => ("vs_mist", "fs_mist"),
                     Over::Flakes => ("vs_flake", "fs_flake"),
                 };
                 crate::lens::Overlay {
                     vertex,
                     entry,
-                    blend: *what == Over::Flakes,
+                    // A drop redoes the frame it bends.
+                    blend: *what != Over::Drops,
                     constants,
                 }
             })
@@ -1347,15 +1340,11 @@ impl Porthole {
                     ("fs_bake_moon", [256, 512, 128, 128]),
                     ("fs_bake_galaxy", [0, 768, 1024, 512]),
                 ],
+                // The waves, less the copies round their edge.
+                tile: Some((1, [1, 513, 254, 254])),
             }),
             Some(crate::lens::Layering {
                 kinds: &sights::KINDS,
-            }),
-            Some(crate::lens::Outlook {
-                vertex: "vs_outside",
-                entry: "fs_outside",
-                variants: &outlooks,
-                side: crate::lens::SIZE,
             }),
             Some(crate::lens::Ahead {
                 entry: "fs_heavens",
@@ -1388,7 +1377,6 @@ impl Porthole {
             condition: Condition::CalmDawn,
             baked: None,
             ahead_of: None,
-            dimming: false,
             clock: 0.0,
             course: 0.0,
             origin: [0.0; 2],
@@ -1491,26 +1479,31 @@ impl Porthole {
         // this sky yet, or too long ago.
         let sky = (seed, self.stop, baked);
         let slice = match self.ahead_of {
-            Some((of, at, slice))
-                if of == sky && !self.dimming && (0.0..0.25).contains(&(self.clock - at)) =>
-            {
+            Some((of, at, slice)) if of == sky && (0.0..0.25).contains(&(self.clock - at)) => {
                 Some((slice + 1) % SLICES)
             }
             _ => None,
         };
         self.ahead_of = Some((sky, self.clock, slice.unwrap_or(SLICES - 1)));
         params.scene_look[0] = (slice.unwrap_or(0) * (HEAVENS[0] / SLICES)) as f32;
-        let with = self.drawn_with[self.pipeline];
+        let with = &self.drawn_with[self.pipeline];
         let drops = self.glass.drops.len().min(params.drops.len()) as u32;
+        let over: Vec<(usize, u32)> = with
+            .over
+            .iter()
+            .filter(|(what, _)| *what != Over::Rain || params.rain[0] > 0.0)
+            .map(|(what, at)| match what {
+                Over::Rain => (*at, STREAKS),
+                Over::Flakes => (*at, FLAKES),
+                Over::Drops => (*at, drops),
+                Over::Mist => (*at, MIST_FAN),
+            })
+            .collect();
         let shot = crate::lens::Shot {
             variant: with.glass,
             shapes: &self.drawn,
             ahead: Some((self.condition.index(), slice)),
-            outside: with.outside,
-            over: with.over.map(|(what, at)| match what {
-                Over::Drops => (at, drops),
-                Over::Flakes => (at, FLAKES),
-            }),
+            over: &over,
         };
         self.lens
             .render_shot(gpu, bytemuck::bytes_of(params), frame, shot)
@@ -1569,7 +1562,6 @@ impl Porthole {
         self.plan(seed, stop, f);
         let eclipse = self.planned.iter().map(|p| p.darkness(into - p.start, sun));
         let (dark, looms) = eclipse.fold((0.0f32, 0.0f32), |a, b| (a.0.max(b.0), a.1.max(b.1)));
-        self.dimming = dark > 0.0;
         light.eclipse(dark);
         // The clouds are lit by the sun, or by the moon once it is dark.
         let (lamp, lamp_strength) = if sun_elevation > -0.08 {
@@ -1884,7 +1876,17 @@ impl Porthole {
                 (clock % 9000.0) as f32,
             ],
             mist: [mist_colour[0], mist_colour[1], mist_colour[2], mist_level],
-            mist_edge: [mist_edge, band[0], band[1], 0.0],
+            mist_edge: [
+                mist_edge,
+                band[0],
+                band[1],
+                // Within this it is solid, its ragged edge too.
+                if mist_level > 0.998 {
+                    mist_edge - 0.36
+                } else {
+                    0.0
+                },
+            ],
         }
     }
 
