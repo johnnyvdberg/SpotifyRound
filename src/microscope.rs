@@ -78,34 +78,42 @@ pub(crate) struct Params {
 }
 
 /// The panel is split into this many squares a side for [`Params::tiles`].
-const TILES: usize = 8;
+const TILES: usize = 32;
 
-/// Which organisms reach into each of the panel's squares: as the shader's
-/// own test skips one (`fs_main`), past its farthest reach and its blurred
-/// halo's, so a square leaves out only what it would have skipped anyway.
-fn tiles(p: &Params) -> [[u32; 4]; TILES * TILES / 4] {
+/// Which organisms reach into each of the panel's squares: those whose box
+/// ([`Kind::bounds`]), with room for the blurred halo round the outline,
+/// touches it. `angles` are their headings.
+fn tiles(p: &Params, organisms: &[Cell], angles: &[f32]) -> [[u32; 4]; TILES * TILES / 4] {
     let mut masks = [[0u32; 4]; TILES * TILES / 4];
     let [cx, cy, field, _] = p.frame;
-    let zoom = p.glow[3];
-    let px = p.stage[3] / zoom;
+    let scale = p.glow[3] * field;
     let side = 2.0 * cx / TILES as f32;
-    for i in 0..CELLS {
-        let [x, y, _, size] = p.cells[2 * i];
-        if size <= 0.0 {
-            continue;
-        }
-        let depth = p.cells[2 * i + 1][1];
-        let w = 1.2 * px + 0.016 * (depth - p.look[1]).abs() + p.stage[2];
-        let reach = (2.2 + 5.0 * w.max(0.0025) / size) * size * zoom * field + 2.0;
-        // Its middle in pixels.
-        let mx = cx + (x - p.stage[0]) * zoom * field;
-        let my = cy - (y - p.stage[1]) * zoom * field;
-        for ty in 0..TILES {
-            for tx in 0..TILES {
-                let (x0, y0) = (tx as f32 * side, ty as f32 * side);
-                let dx = (x0 - mx).max(mx - x0 - side).max(0.0);
-                let dy = (y0 - my).max(my - y0 - side).max(0.0);
-                if dx * dx + dy * dy <= reach * reach {
+    for (i, (cell, angle)) in organisms.iter().zip(angles).enumerate() {
+        let [x, y, ..] = p.cells[2 * i];
+        // The halo is a 10 000th six half-widths past the outline.
+        let halo = 6.0 * p.cells[2 * i + 1][1].max(0.0025) / cell.size;
+        let (low, high, slack) = cell.kind.bounds();
+        let half = [0, 1].map(|k| 0.5 * (high[k] - low[k]) + halo * slack[k]);
+        let middle = [0, 1].map(|k| 0.5 * (high[k] + low[k]));
+        // Pixels to one of its sizes, and its middle in pixels, y down.
+        let unit = cell.size * scale;
+        let mx = cx + (x - p.stage[0]) * scale;
+        let my = cy - (y - p.stage[1]) * scale;
+        let (s, c) = angle.sin_cos();
+        // The upright box round its box.
+        let bx = mx + (c * middle[0] - s * middle[1]) * unit;
+        let by = my - (s * middle[0] + c * middle[1]) * unit;
+        let ex = (c.abs() * half[0] + s.abs() * half[1]) * unit + 1.0;
+        let ey = (s.abs() * half[0] + c.abs() * half[1]) * unit + 1.0;
+        let square = |at: f32| (at / side).clamp(0.0, TILES as f32) as usize;
+        // Half a square, along the organism's axes, in its sizes.
+        let room = (0.5 * side * (c.abs() + s.abs()) + 1.0) / unit;
+        for ty in square(by - ey)..(square(by + ey) + 1).min(TILES) {
+            for tx in square(bx - ex)..(square(bx + ex) + 1).min(TILES) {
+                let dx = ((tx as f32 + 0.5) * side - mx) / unit;
+                let dy = (my - (ty as f32 + 0.5) * side) / unit;
+                let q = [c * dx + s * dy, c * dy - s * dx];
+                if (0..2).all(|k| (q[k] - middle[k]).abs() <= half[k] + room) {
                     let slot = ty * TILES + tx;
                     masks[slot / 4][slot % 4] |= 1 << i;
                 }
@@ -162,6 +170,25 @@ impl Kind {
             Kind::Spirogyra => (0.16, 0.23),
             Kind::Pediastrum => (0.07, 0.12),
             Kind::Tardigrade => (0.18, 0.24),
+        }
+    }
+
+    /// The box its outline keeps to in its own frame, in its sizes: its low
+    /// and high corners, and how far past it the outline's distance, as the
+    /// shader has it (`organism`), takes to grow by one: more than one where
+    /// that is measured in a squashed space.
+    fn bounds(self) -> ([f32; 2], [f32; 2], [f32; 2]) {
+        match self {
+            Kind::Paramecium => ([-1.03, -0.38], [1.03, 0.38], [5.0, 1.2]),
+            Kind::Pennate => ([-1.0, -0.16], [1.0, 0.16], [1.0, 1.0]),
+            Kind::Centric | Kind::Volvox => ([-1.0; 2], [1.0; 2], [1.0; 2]),
+            Kind::Amoeba => ([-1.3; 2], [1.3; 2], [1.7; 2]),
+            Kind::Closterium => ([-0.95, -0.36], [0.95, 0.2], [1.2, 1.2]),
+            Kind::Euglena => ([-1.0, -0.3], [1.9, 0.3], [1.3, 1.3]),
+            Kind::Vorticella => ([-1.9, -0.3], [0.56, 0.3], [1.0, 1.0]),
+            Kind::Spirogyra => ([-2.0, -0.11], [2.0, 0.11], [1.0, 1.0]),
+            Kind::Pediastrum => ([-1.08; 2], [1.08; 2], [1.0; 2]),
+            Kind::Tardigrade => ([-1.25, -0.75], [1.14, 0.75], [2.5, 1.2]),
         }
     }
 
@@ -694,9 +721,13 @@ impl Microscope {
             }
         }
         let mut cells = [[0.0f32; 4]; 2 * CELLS];
+        let mut angles = [0.0f32; CELLS];
         for (i, cell) in self.cells.iter().enumerate() {
             let (at, angle, hue) = cell.pose(t, view);
-            cells[2 * i] = [at[0], at[1], angle, cell.size];
+            angles[i] = angle;
+            let (s, c) = angle.sin_cos();
+            cells[2 * i] = [at[0], at[1], c / cell.size, s / cell.size];
+            // Its depth, until the focus is known.
             cells[2 * i + 1] = [cell.kind as u8 as f32, cell.depth, cell.phase, hue];
         }
         // The focus drifts through the drop; on tissue, which lies flat,
@@ -707,6 +738,10 @@ impl Microscope {
             0.25
         };
         let focus = reach * (t * std::f32::consts::TAU / FOCUS_PERIOD).sin();
+        // Out of the focal plane an outline spreads.
+        for row in cells.iter_mut().skip(1).step_by(2) {
+            row[1] = 1.2 / (FIELD * zoom) + 0.016 * (row[1] - focus).abs() + blur;
+        }
         let (mode, light, glow) = match slide.light {
             Light::Bright(c) => (0.0, c, c),
             Light::Dark(ground, edge) => (1.0, ground, edge),
@@ -727,7 +762,7 @@ impl Microscope {
             cells,
             tiles: [[0; 4]; TILES * TILES / 4],
         };
-        params.tiles = tiles(&params);
+        params.tiles = tiles(&params, &self.cells, &angles);
         params
     }
 
@@ -756,7 +791,7 @@ impl Microscope {
                 (0..CELLS)
                     .filter(|&i| {
                         let c = params.cells[2 * i];
-                        c[3] > 0.0 && (c[0] - view[0]).hypot(c[1] - view[1]) < 0.75
+                        c[2].hypot(c[3]) > 0.0 && (c[0] - view[0]).hypot(c[1] - view[1]) < 0.75
                     })
                     .count()
             })

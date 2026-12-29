@@ -998,7 +998,7 @@ impl Pipeline {
     /// What of it the outlook shows: all but what is on the glass, and the
     /// green water, which `fs_main` lays over.
     fn outside(self) -> Option<Pipeline> {
-        self.split().then(|| Pipeline {
+        self.split().then_some(Pipeline {
             drops: false,
             events: self.events & 1,
             mist: false,

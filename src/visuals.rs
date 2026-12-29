@@ -1083,7 +1083,7 @@ fn run_diagnosis(
                         counted = (Instant::now(), crate::gpu::engine_busy());
                     }
                     stop_if_left!();
-                    if panel && frame as u32 % COVERED != 0 {
+                    if panel && !(frame as u32).is_multiple_of(COVERED) {
                         // The scene waits, as it does under the panel in the
                         // app; the panel is drawn, as when the dial turns.
                         if ui

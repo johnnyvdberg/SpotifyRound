@@ -36,7 +36,8 @@ struct Params {
     // How far from each of them its light reaches, in field units: past
     // there it is skipped.
     reach: array<vec4<f32>, 3>,
-    // How many of `stars` there are, first in it.
+    // How many of `stars` there are, first in it; the corner of the baked
+    // cloud, where `weather`'s drift has brought it.
     count: vec4<f32>,
     // The bake (`fs_bake_target`): its middle on the target and half its side, in
     // field units; its side in texels.
@@ -47,6 +48,8 @@ struct Params {
 // The target as baked for this stop (`BAKED`).
 @group(0) @binding(1) var baked: texture_2d<f32>;
 @group(0) @binding(2) var baked_sampler: sampler;
+// The stars of the frame (`vs_star`), their light alone.
+@group(0) @binding(3) var starlight: texture_2d<f32>;
 
 // Which of the frame's pipelines this is (`Kind::constants`): the target
 // read from its bake (-1), or drawn live, by kind (`look.x`): a planet (1),
@@ -65,6 +68,10 @@ fn variant() -> f32 {
 const SKY: vec3<f32> = vec3<f32>(0.0016, 0.0019, 0.0030);
 // A star's seeing disc: about 1.6 pixels at best focus.
 const SEEING_DISC: f32 = 0.0032;
+// The baked cloud's texels to a unit of its noise, and its rows, below the
+// target's (`observatory::CLOUD_ROWS`).
+const CLOUD_TEXELS: f32 = 128.0;
+const CLOUD_ROWS: f32 = 600.0;
 
 fn star_colour(t: f32) -> vec3<f32> {
     return mix(vec3<f32>(0.62, 0.76, 1.0), vec3<f32>(1.0, 0.74, 0.42), t);
@@ -91,6 +98,105 @@ fn star_field(p: vec2<f32>, scale: f32, seed: f32, keep: f32, size: f32) -> vec3
     let m = hash21(cell + 7.1);
     let brightness = 0.035 + 0.6 * pow(m, 12.0);
     return star_colour(hash21(cell + 3.3)) * brightness * point(p - at, size);
+}
+
+// The point of the sky seen at `p0` on the glass, through the air between the
+// telescope and the target. The image dances as a whole (in `view.xy`, from
+// the CPU); over that, a faint boil of the edges, under a pixel.
+fn through_air(p0: vec2<f32>) -> vec2<f32> {
+    let t = u.frame.w;
+    let shimmer = 0.12 * u.view.z * u.slew.w * vec2<f32>(
+        sin(p0.y * 71.0 + t * 7.1) + sin(p0.y * 113.0 - t * 5.3),
+        sin(p0.x * 67.0 + t * 6.3) + sin(p0.x * 109.0 + t * 4.7),
+    );
+    return p0 + u.view.xy + shimmer;
+}
+
+struct Star {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) at: vec2<f32>,
+    // Its disc's size, and a bright one's brightness.
+    @location(1) @interpolate(flat) size: vec2<f32>,
+    @location(2) @interpolate(flat) light: vec3<f32>,
+};
+
+// A corner of the square from `low` to `high` on the sky, on the panel.
+fn on_glass(index: u32, low: vec2<f32>, high: vec2<f32>) -> vec4<f32> {
+    let side = vec2<f32>(f32(index == 1u || index == 2u || index == 4u), f32(index == 2u || index == 4u || index == 5u));
+    let p0 = mix(low, high, side) - u.view.xy;
+    return vec4<f32>(p0 * u.frame.z / u.frame.xy, 0.0, 1.0);
+}
+
+// The stars, each a square drawn into `starlight` just where its light is:
+// first the target's own bright ones, then the field's, a cell of a grid
+// each (`observatory::FIELD_STARS`). Two grids of different pitch, so a rich
+// field shows no grid.
+@vertex
+fn vs_star(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> Star {
+    var out: Star;
+    out.position = vec4<f32>(0.0);
+    let t = u.frame.w;
+    let size = SEEING_DISC + u.view.w;
+    let boil = vec2<f32>(u.slew.w * (1.0 + 0.24 * u.view.z));
+    if (instance < 12u) {
+        let i = i32(instance);
+        let s = u.stars[i];
+        // Twinkling: a bright star's light comes and goes with the air.
+        let twinkle = 1.0 + 0.18 * u.view.z * sin(t * (9.0 + f32(i)) + f32(i) * 2.1);
+        let reach = u.reach[i / 4][i % 4] + boil;
+        out.position = on_glass(index, s.xy - reach, s.xy + reach);
+        out.at = s.xy;
+        out.size = vec2<f32>(size * (1.0 + 0.6 * s.z), 1.0);
+        out.light = star_colour(s.w) * s.z * twinkle;
+        return out;
+    }
+    var i = instance - 12u;
+    var scale = 24.0;
+    var across = 52u;
+    var seed = u.look.w;
+    var keep = min(u.slew.z, 0.45);
+    if (i >= 2704u) {
+        i -= 2704u;
+        scale = 37.0;
+        across = 79u;
+        seed += 61.0;
+        keep = 0.5 * u.slew.z;
+    }
+    let cell = floor((u.view.xy - 1.05) * scale + seed) + vec2<f32>(f32(i % across), f32(i / across));
+    // At most one star a cell, kept to its middle so its glow never reaches
+    // the next. `keep` is the share of cells with one.
+    if (hash21(cell + 0.5) > keep) {
+        return out;
+    }
+    let at = (cell + 0.25 + 0.5 * hash22(cell) - seed) / scale;
+    let m = hash21(cell + 7.1);
+    let brightness = 0.035 + 0.6 * pow(m, 12.0);
+    let reach = 3.2 * size + abs(u.slew.xy) + boil;
+    let corner = (cell - seed) / scale;
+    out.position = on_glass(index, max(at - reach, corner), min(at + reach, corner + 1.0 / scale));
+    out.at = at;
+    out.size = vec2<f32>(size, 0.0);
+    out.light = star_colour(hash21(cell + 3.3)) * brightness;
+    return out;
+}
+
+// A star of the field: its light, added to what is there.
+@fragment
+fn fs_field_star(in: Star) -> @location(0) vec4<f32> {
+    let p = through_air(field_position(in.position.xy, u.frame));
+    return vec4<f32>(in.light * point(p - in.at, in.size.x), 0.0);
+}
+
+// A bright star, which also shows the first ring of its diffraction pattern
+// and a soft glow, scattered in the optics.
+@fragment
+fn fs_bright_star(in: Star) -> @location(0) vec4<f32> {
+    let d = through_air(field_position(in.position.xy, u.frame)) - in.at;
+    let away = length(d);
+    let off = away / in.size.x - 3.4;
+    let ring = 0.02 * exp(-off * off * 3.0) * u.look.z;
+    let glow = 0.05 * exp(-away / (SEEING_DISC * 9.0));
+    return vec4<f32>(in.light * (point(d, in.size.x) + ring + glow), 0.0);
 }
 
 // The Moon near its terminator. Craters are laid out on the sphere (so they
@@ -391,6 +497,13 @@ fn fs_bake_target(in: Varying) -> @location(0) vec4<f32> {
     return vec4<f32>(object(p, u.slew.w * 1.5, SEEING_DISC), 1.0);
 }
 
+// The cloud that drifts over in a stop, thirty texels to its smallest lump.
+@fragment
+fn fs_bake_cloud(in: Varying) -> @location(0) vec4<f32> {
+    let p = (in.position.xy - vec2<f32>(0.0, u.bake.w)) / CLOUD_TEXELS + u.count.yz;
+    return vec4<f32>(fbm(p), 0.0, 0.0, 1.0);
+}
+
 @fragment
 fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     let pixel = u.slew.w;
@@ -398,15 +511,7 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     if (dot(p0, p0) > 1.1) {
         return encode(OUTSIDE);
     }
-    let t = u.frame.w;
-    // The air between the telescope and the target. The image dances as a
-    // whole (in `view.xy`, from the CPU); over that, a faint boil of the
-    // edges, under a pixel.
-    let shimmer = 0.12 * u.view.z * pixel * vec2<f32>(
-        sin(p0.y * 71.0 + t * 7.1) + sin(p0.y * 113.0 - t * 5.3),
-        sin(p0.x * 67.0 + t * 6.3) + sin(p0.x * 109.0 + t * 4.7),
-    );
-    let p = p0 + u.view.xy + shimmer;
+    let p = through_air(p0);
     let size = SEEING_DISC + u.view.w;
     let edge = pixel * 1.5 + u.view.w * 2.0;
 
@@ -414,7 +519,9 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     let kind = u.look.x;
     if (KIND < 0) {
         let uv = (p - u.bake.xy) / (2.0 * u.bake.z);
-        colour = textureSampleLevel(baked, baked_sampler, vec2<f32>(uv.x + 0.5, 0.5 - uv.y), 0.0).rgb;
+        // The target has the top of the bake, the cloud the rest.
+        let y = min(0.5 - uv.y, 1.0 - 0.5 / u.bake.w) * u.bake.w / (u.bake.w + CLOUD_ROWS);
+        colour = textureSampleLevel(baked, baked_sampler, vec2<f32>(uv.x + 0.5, y), 0.0).rgb;
     } else if (KIND == 1) {
         colour = planet(p, edge);
     } else if (KIND == 2) {
@@ -424,27 +531,7 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     }
     // The Moon drowns the stars behind it and around it.
     if (kind > 0.5) {
-        // Two layers on grids of different pitch, so a rich field shows no grid.
-        colour += star_field(p, 24.0, u.look.w, min(u.slew.z, 0.45), size);
-        colour += star_field(p, 37.0, u.look.w + 61.0, 0.5 * u.slew.z, size);
-        let count = i32(u.count.x);
-        for (var i = 0; i < count; i += 1) {
-            let s = u.stars[i];
-            let d = p - s.xy;
-            let reach = u.reach[i / 4][i % 4];
-            if (dot(d, d) > reach * reach) {
-                continue;
-            }
-            // Twinkling: a bright star's light comes and goes with the air.
-            let twinkle = 1.0 + 0.18 * u.view.z * sin(t * (9.0 + f32(i)) + f32(i) * 2.1);
-            let disc = size * (1.0 + 0.6 * s.z);
-            // A bright star also shows the first ring of its diffraction
-            // pattern and a soft glow, scattered in the optics.
-            let r = length(d) / disc;
-            let ring = 0.02 * exp(-pow(r - 3.4, 2.0) * 3.0) * u.look.z;
-            let glow = 0.05 * exp(-length(d) / (SEEING_DISC * 9.0));
-            colour += star_colour(s.w) * s.z * twinkle * (point(d, disc) + ring + glow);
-        }
+        colour += textureLoad(starlight, vec2<i32>(in.position.xy), 0).rgb;
     }
     if (u.passer_look.x > 0.5) {
         colour += passer(p0, size);
@@ -452,7 +539,9 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     // Cloud drifting over: it dims the sky and catches what light there is,
     // most round the Moon.
     if (u.weather.x > 0.0) {
-        let cloud = smoothstep(0.35, 0.8, fbm(p0 * 1.2 + u.weather.yz)) * u.weather.x;
+        let at = (p0 * 1.2 + u.weather.yz - u.count.yz) * CLOUD_TEXELS + vec2<f32>(0.0, u.bake.w);
+        let thick = textureSampleLevel(baked, baked_sampler, at / vec2<f32>(u.bake.w, u.bake.w + CLOUD_ROWS), 0.0).r;
+        let cloud = smoothstep(0.35, 0.8, thick) * u.weather.x;
         colour = mix(colour, vec3<f32>(0.62, 0.64, 0.7) * u.weather.w, cloud * 0.9);
     }
     // The view fades through a slew, and darkens a little toward the stop.

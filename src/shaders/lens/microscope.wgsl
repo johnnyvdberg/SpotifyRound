@@ -18,12 +18,13 @@ struct Params {
     // The slide's tissue (0 none, 1 onion skin, 2 a blood smear), how many
     // bacteria swarm, how much debris, and the tissue's stain strength.
     slide: vec4<f32>,
-    // Per organism, two rows: x, y, angle, size (0: none); then kind, depth
-    // (-1..1), phase, hue. Drawn in order, far ones first.
+    // Per organism, two rows: x, y, its heading's cosine and sine over its
+    // size; then kind, how far out of focus it is (an outline's half-width),
+    // phase, hue. Drawn in order, far ones first.
     cells: array<vec4<f32>, 32>,
-    // For each of the panel's 8 x 8 squares, row by row, which organisms
+    // For each of the panel's 32 x 32 squares, row by row, which organisms
     // (a bit each) reach into it (`microscope::tiles`).
-    tiles: array<vec4<u32>, 16>,
+    tiles: array<vec4<u32>, 256>,
 };
 
 @group(0) @binding(0) var<uniform> u: Params;
@@ -324,8 +325,8 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     // Debris, jiggling in Brownian motion, each speck at its own depth.
     let g = p * 34.0 + u.look.w;
     let cell = floor(g);
-    let h = hash22(cell);
     if (hash21(cell + 2.3) < u.slide.z * select(1.0, 0.45, dark)) {
+        let h = hash22(cell);
         let jiggle = 0.06 * vec2<f32>(sin(t * 1.3 + h.x * 40.0), cos(t * 1.1 + h.y * 30.0));
         let d = length(g - (cell + 0.3 + 0.4 * h + jiggle)) / 34.0;
         let size = 0.0015 + 0.004 * hash21(cell + 5.1);
@@ -341,8 +342,8 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     }
 
     // Only the organisms that reach this pixel's square, in their order.
-    let square = min(vec2<u32>(in.position.xy / (u.frame.xy * 0.25)), vec2<u32>(7u));
-    let slot = square.y * 8u + square.x;
+    let square = min(vec2<u32>(in.position.xy / (u.frame.xy * 0.0625)), vec2<u32>(31u));
+    let slot = square.y * 32u + square.x;
     var near = u.tiles[slot / 4u][slot % 4u];
     loop {
         if (near == 0u) {
@@ -351,20 +352,14 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
         let i = i32(firstTrailingBit(near));
         near &= near - 1u;
         let a = u.cells[2 * i];
-        let q = rotate(p - a.xy, a.z) / a.w;
+        let v = p - a.xy;
+        let q = vec2<f32>(a.z * v.x + a.w * v.y, a.z * v.y - a.w * v.x);
+        let size = inverseSqrt(dot(a.zw, a.zw));
         let b = u.cells[2 * i + 1];
         // Out of the focal plane an outline spreads and its structure fades.
-        let w = 1.2 * px + 0.016 * abs(b.y - u.look.y) + u.stage.z;
-        // Skipped past its farthest reach (a filament's or a stalk's end, 2
-        // of its sizes out) and its blurred halo's (about 5 `w` past the
-        // outline), so a defocused one fades out rather than ending on a
-        // circle.
-        let reach = 2.2 + 5.0 * max(w, 0.0025) / a.w;
-        if (dot(q, q) > reach * reach) {
-            continue;
-        }
+        let w = b.y;
         let o = organism(q, b.x, t + b.z * 10.0, b.w);
-        let d = o.d * a.w;
+        let d = o.d * size;
         let inside = 1.0 - smoothstep(-w, w, d);
         let rim = exp(-pow(d / max(w, 0.0025), 2.0));
         let sharp = clamp(3.0 * px / w, 0.1, 1.0);

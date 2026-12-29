@@ -72,6 +72,21 @@ const SEEING_DISC: f32 = 0.0032;
 /// Moon's square ([`Kind::bake`]).
 const BAKE: u32 = 1152;
 
+/// The baked cloud's texels to a unit of its noise and its rows, below the
+/// target's, as in the shader; and how far it may drift before it is baked
+/// again: over nine minutes' worth, more than a stop.
+const CLOUD_TEXELS: f32 = 128.0;
+const CLOUD_ROWS: u32 = 600;
+const CLOUD_DRIFT: f32 = 6.4;
+/// How much of its noise the field shows either side of the middle, and a
+/// little over.
+const CLOUD_HALF: f32 = 1.29;
+
+/// Bright stars, at most, and the cells of the two grids of field stars
+/// (`vs_star`).
+const BRIGHT: u32 = 12;
+const FIELD_STARS: u32 = 52 * 52 + 79 * 79;
+
 /// How the shader draws a target (`look.x`), with its variant.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
@@ -530,6 +545,8 @@ pub struct Observatory {
     stop: (u64, i64),
     kind: Kind,
     baked: Option<(u64, i64)>,
+    /// The stop the cloud was last baked for, and its drift then.
+    cloud: Option<((u64, i64), [f32; 2])>,
 }
 
 /// What the sky is like on a visit's night.
@@ -619,10 +636,16 @@ impl Observatory {
                 .each_ref()
                 .map(|c| &c[..]),
             Some(crate::lens::Baking {
-                size: [BAKE, BAKE],
-                parts: &[("fs_bake_target", [0, 0, BAKE, BAKE])],
+                size: [BAKE, BAKE + CLOUD_ROWS],
+                parts: &[
+                    ("fs_bake_target", [0, 0, BAKE, BAKE]),
+                    ("fs_bake_cloud", [0, BAKE, BAKE, CLOUD_ROWS]),
+                ],
             }),
-            None,
+            Some(crate::lens::Layering {
+                vertex: "vs_star",
+                kinds: &["fs_bright_star", "fs_field_star"],
+            }),
             None,
             &[],
         );
@@ -640,6 +663,7 @@ impl Observatory {
             stop: (0, 0),
             kind: Kind::Moon,
             baked: None,
+            cloud: None,
         })
     }
 
@@ -652,8 +676,32 @@ impl Observatory {
             self.lens.bake(gpu, bytemuck::bytes_of(params), 0);
             self.baked = Some(self.stop);
         }
+        // The cloud, likewise, or when it has drifted past its end.
+        let mut params = *params;
+        if params.weather[0] > 0.0 {
+            let [_, x, y, _] = params.weather;
+            let over = |from: [f32; 2]| (0.0..CLOUD_DRIFT).contains(&(x - from[0]));
+            let from = match self.cloud {
+                Some((stop, from)) if stop == self.stop && over(from) => from,
+                _ => [x, y],
+            };
+            params.count[1] = from[0] - CLOUD_HALF;
+            params.count[2] = from[1] - CLOUD_HALF;
+            if self.cloud != Some((self.stop, from)) {
+                self.lens.bake(gpu, bytemuck::bytes_of(&params), 1);
+                self.cloud = Some((self.stop, from));
+            }
+        }
+        // The Moon drowns the stars.
+        let bright = params.count[0] as u32;
+        let stars = [(0, 0..bright), (1, BRIGHT..BRIGHT + FIELD_STARS)];
+        let shot = crate::lens::Shot {
+            variant: self.kind.variant(),
+            shapes: if self.kind == Kind::Moon { &[] } else { &stars },
+            ..Default::default()
+        };
         self.lens
-            .render(gpu, bytemuck::bytes_of(params), frame, self.kind.variant())
+            .render_shot(gpu, bytemuck::bytes_of(&params), frame, shot)
     }
 
     /// The uniforms for `seconds` into the visit with `seed`.
