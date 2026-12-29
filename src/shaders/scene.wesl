@@ -1328,15 +1328,10 @@ fn vs_model(v: Model, i: Instance) -> Lit {
         if (SALON) {
             light = salon_light(world, light_n);
             out.fog = vec4<f32>(out.fog.rgb, 0.0);
-            // For `fs_salon`: the tile's address, its level but for the
-            // distance, the glow, the way to the eye, and how far the
-            // relief's tilts turn it to the light (see `fs_model`).
-            let fine = MATERIAL == RELIEF;
-            out.vault = vec4<f32>(
-                out.local.xz * i.surface.y,
-                select(log2(3.0), log2(i.surface.y * (PIXEL_SPAN * FINE_SIZE)) + 0.5, fine),
-                out.glow,
-            );
+            // For `fs_salon`: the tile's address, the glow, the way to the
+            // eye, and how far the relief's tilts turn it to the light (see
+            // `fs_model`).
+            out.vault = vec4<f32>(out.local.xz * i.surface.y, 0.0, out.glow);
             out.halfway = g.camera.xyz - world;
             let key = normalize(vec3<f32>(0.0, 1.6, 0.0) - g.out.xyz);
             out.local_normal = vec3<f32>(key.x, -key.z, 0.0) * RELIEF_GAIN;
@@ -2003,9 +1998,17 @@ fn fs_model(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     return vec4<f32>(shaded, select(coverage, 1.0, FADE_OPAQUE));
 }
 
+// The floor is seen aslant, where the GPU's level is a little soft.
+const SALON_SHARPER: f32 = -0.7;
+
 // The salon's solid things: `fs_model` with all that is the same across a
 // face, or runs evenly over it, worked out at the vertices. The room fills
 // the window as the eye crosses it, with the sea still to draw beyond.
+//
+// The texture's level is the GPU's own. Its tiles run in each model's own
+// space, whatever its size, so a level worked out from the distance (as
+// `fs_model` does) came out far too fine: the carpet and the wallpaper
+// shimmered, and the room waited on memory for nine tenths of its frame.
 @fragment
 fn fs_salon(
     @location(1) normal: vec3<f32>,
@@ -2016,16 +2019,14 @@ fn fs_salon(
     @location(14) eye: vec3<f32>,
 ) -> @location(0) vec4<f32> {
     let layer = i32(surface.x + 0.5);
-    let level = 0.5 * log2(dot(eye, eye)) + tile.z;
     var tone = vec3<f32>(0.6);
     if (!PLAIN_TEXTURES) {
         if (MATERIAL == RELIEF) {
-            let lod = clamp(level, 0.0, 9.0);
-            let bent = textureSampleLevel(fine_normals, surface_sampler, tile.xy, layer, lod).xy * 2.0 - 1.0;
-            tone = textureSampleLevel(fine_surfaces, surface_sampler, tile.xy, layer, lod).rgb
+            let bent = textureSampleBias(fine_normals, surface_sampler, tile.xy, layer, SALON_SHARPER).xy * 2.0 - 1.0;
+            tone = textureSampleBias(fine_surfaces, surface_sampler, tile.xy, layer, SALON_SHARPER).rgb
                 * (TEXTURE_RANGE * clamp(1.0 + dot(bent, tilt.xy), 0.6, 1.4));
         } else {
-            tone = textureSampleLevel(surfaces, surface_sampler, tile.xy, layer, clamp(level, 0.0, 8.0)).rgb
+            tone = textureSampleBias(surfaces, surface_sampler, tile.xy, layer, SALON_SHARPER).rgb
                 * TEXTURE_RANGE;
         }
     }
