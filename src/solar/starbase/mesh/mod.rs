@@ -221,16 +221,65 @@ impl Builder {
         );
     }
 
-    /// A flat triangle seen from the side `toward` points to.
-    pub fn tri(&mut self, t: [Vec3; 3], toward: Vec3, part: u8) {
-        let mut n = (t[1] - t[0]).cross(t[2] - t[0]);
-        let flip = n.dot(toward) < 0.0;
-        if flip {
-            n = -n;
-        }
+    /// A triangle seen from the side `n` points to.
+    pub fn tri(&mut self, t: [Vec3; 3], n: Vec3, part: u8) {
         let v = t.map(|p| self.vertex(p, n, part));
-        self.indices
-            .extend(if flip { [v[0], v[2], v[1]] } else { v });
+        if (t[1] - t[0]).cross(t[2] - t[0]).dot(n) >= 0.0 {
+            self.indices.extend(v);
+        } else {
+            self.indices.extend([v[0], v[2], v[1]]);
+        }
+    }
+
+    /// A tube from `a` to `b` of radius `r` in `sides`, its sides smooth,
+    /// and its ends capped if `caps`.
+    pub fn tube(&mut self, a: Vec3, b: Vec3, r: f32, sides: usize, part: u8, caps: bool) {
+        let axis = (b - a).normalize_or(Vec3::Y);
+        let u = axis.any_orthonormal_vector();
+        let v = axis.cross(u);
+        let round = |k: usize| {
+            let t = TAU * k as f32 / sides as f32;
+            u * t.cos() + v * t.sin()
+        };
+        for k in 0..sides {
+            let (d0, d1) = (round(k), round(k + 1));
+            self.quad(
+                [a + d0 * r, a + d1 * r, b + d1 * r, b + d0 * r],
+                [d0, d1, d1, d0],
+                part,
+            );
+            if caps {
+                self.tri([a, a + d1 * r, a + d0 * r], -axis, part);
+                self.tri([b, b + d0 * r, b + d1 * r], axis, part);
+            }
+        }
+    }
+
+    /// A sphere of radius `r` about `c`, in rings.
+    pub fn sphere(&mut self, c: Vec3, r: f32, part: u8) {
+        let (rings, sides) = (8, 12);
+        let at = |i: usize, k: usize| {
+            let lat = PI * (i as f32 / rings as f32 - 0.5);
+            let lon = TAU * k as f32 / sides as f32;
+            Vec3::new(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin())
+        };
+        for i in 0..rings {
+            for k in 0..sides {
+                let q = [at(i, k), at(i, k + 1), at(i + 1, k + 1), at(i + 1, k)];
+                if i == 0 || i == rings - 1 {
+                    // The poles: one corner shared, so a fan of triangles.
+                    let t = if i == 0 {
+                        [q[0], q[2], q[3]]
+                    } else {
+                        [q[0], q[1], q[2]]
+                    };
+                    let n = (t[0] + t[1] + t[2]).normalize();
+                    self.tri(t.map(|d| c + d * r), n, part);
+                } else {
+                    self.quad(q.map(|d| c + d * r), q, part);
+                }
+            }
+        }
     }
 
     /// A flat quad seen from the side `toward` points to.
@@ -260,10 +309,10 @@ impl Builder {
         }
     }
 
-    /// A beam of `w` by `h` from `a` to `b`, `up` its height's way; the
-    /// face toward `up` in part `top`.
+    /// A girder of `w` by `h` from `a` to `b`, `up` its height's way; the
+    /// face toward `up` in part `top`; its ends closed.
     #[allow(clippy::too_many_arguments)]
-    pub fn beam(&mut self, a: Vec3, b: Vec3, w: f32, h: f32, up: Vec3, side: u8, top: u8) {
+    pub fn girder(&mut self, a: Vec3, b: Vec3, w: f32, h: f32, up: Vec3, side: u8, top: u8) {
         let along = (b - a).normalize();
         let across = along.cross(up).normalize() * (w * 0.5);
         let up = across.cross(along).normalize() * (h * 0.5);
@@ -287,57 +336,6 @@ impl Builder {
         }
         self.facing([c[0], c[1], c[2], c[3]], -along, side);
         self.facing([c[4], c[5], c[6], c[7]], along, side);
-    }
-
-    /// A tube round the line from `a` to `b`, radius `r`, `sides` round,
-    /// shaded smooth; its ends closed if `caps`.
-    pub fn tube(&mut self, a: Vec3, b: Vec3, r: f32, sides: usize, part: u8, caps: bool) {
-        let along = (b - a).normalize();
-        let e1 = along.any_orthonormal_vector();
-        let e2 = along.cross(e1);
-        let ring = |k: usize| {
-            let t = TAU * k as f32 / sides as f32;
-            e1 * t.cos() + e2 * t.sin()
-        };
-        for k in 0..sides {
-            let (n0, n1) = (ring(k), ring(k + 1));
-            self.quad(
-                [a + n0 * r, a + n1 * r, b + n1 * r, b + n0 * r],
-                [n0, n1, n1, n0],
-                part,
-            );
-        }
-        if caps {
-            for (c, n) in [(a, -along), (b, along)] {
-                let centre = self.vertex(c, n, part);
-                for k in 0..sides {
-                    let p0 = self.vertex(c + ring(k) * r, n, part);
-                    let p1 = self.vertex(c + ring(k + 1) * r, n, part);
-                    let face = (ring(k) * r).cross(ring(k + 1) * r);
-                    if face.dot(n) >= 0.0 {
-                        self.indices.extend([centre, p0, p1]);
-                    } else {
-                        self.indices.extend([centre, p1, p0]);
-                    }
-                }
-            }
-        }
-    }
-
-    /// A sphere at `c`, radius `r`, shaded smooth.
-    pub fn sphere(&mut self, c: Vec3, r: f32, part: u8) {
-        let (rows, cols) = (8usize, 12usize);
-        let at = |i: usize, j: usize| {
-            let lat = PI * i as f32 / rows as f32 - PI / 2.0;
-            let lon = TAU * j as f32 / cols as f32;
-            Vec3::new(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin())
-        };
-        for i in 0..rows {
-            for j in 0..cols {
-                let n = [at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j)];
-                self.quad(n.map(|n| c + n * r), n, part);
-            }
-        }
     }
 
     fn mesh(self) -> Mesh {

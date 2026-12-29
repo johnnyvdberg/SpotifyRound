@@ -167,7 +167,7 @@ pub(super) fn bay(b: &mut Builder) {
     // The gantry over the cradle, across the bay.
     let (y, z) = GANTRY;
     let reach = (r * r - y * y).sqrt();
-    b.beam(
+    b.girder(
         Vec3::new(-reach, y, z),
         Vec3::new(reach, y, z),
         14.0,

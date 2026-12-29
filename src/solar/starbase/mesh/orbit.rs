@@ -17,67 +17,6 @@ pub const SPIRE_TOP: f32 = 3200.0;
 pub const MUZZLE: f32 = 2000.0;
 
 impl Builder {
-    /// A triangle seen from the side `n` points to.
-    fn tri(&mut self, t: [Vec3; 3], n: Vec3, part: u8) {
-        let v = t.map(|p| self.vertex(p, n, part));
-        if (t[1] - t[0]).cross(t[2] - t[0]).dot(n) >= 0.0 {
-            self.indices.extend(v);
-        } else {
-            self.indices.extend([v[0], v[2], v[1]]);
-        }
-    }
-
-    /// A tube from `a` to `b` of radius `r` in `sides`, its sides smooth,
-    /// and its ends capped if `caps`.
-    fn tube(&mut self, a: Vec3, b: Vec3, r: f32, sides: usize, part: u8, caps: bool) {
-        let axis = (b - a).normalize_or(Vec3::Y);
-        let u = axis.any_orthonormal_vector();
-        let v = axis.cross(u);
-        let round = |k: usize| {
-            let t = TAU * k as f32 / sides as f32;
-            u * t.cos() + v * t.sin()
-        };
-        for k in 0..sides {
-            let (d0, d1) = (round(k), round(k + 1));
-            self.quad(
-                [a + d0 * r, a + d1 * r, b + d1 * r, b + d0 * r],
-                [d0, d1, d1, d0],
-                part,
-            );
-            if caps {
-                self.tri([a, a + d1 * r, a + d0 * r], -axis, part);
-                self.tri([b, b + d0 * r, b + d1 * r], axis, part);
-            }
-        }
-    }
-
-    /// A sphere of radius `r` about `c`, in rings.
-    fn sphere(&mut self, c: Vec3, r: f32, part: u8) {
-        let (rings, sides) = (8, 12);
-        let at = |i: usize, k: usize| {
-            let lat = std::f32::consts::PI * (i as f32 / rings as f32 - 0.5);
-            let lon = TAU * k as f32 / sides as f32;
-            Vec3::new(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin())
-        };
-        for i in 0..rings {
-            for k in 0..sides {
-                let q = [at(i, k), at(i, k + 1), at(i + 1, k + 1), at(i + 1, k)];
-                if i == 0 || i == rings - 1 {
-                    // The poles: one corner shared, so a fan of triangles.
-                    let t = if i == 0 {
-                        [q[0], q[2], q[3]]
-                    } else {
-                        [q[0], q[1], q[2]]
-                    };
-                    let n = (t[0] + t[1] + t[2]).normalize();
-                    self.tri(t.map(|d| c + d * r), n, part);
-                } else {
-                    self.quad(q.map(|d| c + d * r), q, part);
-                }
-            }
-        }
-    }
-
     /// A beam from `a` to `b`, `[w, h]` wide and deep (`h` along `up`): its
     /// top and bottom `cap`, its sides `side`.
     fn beam(&mut self, a: Vec3, b: Vec3, [w, h]: [f32; 2], up: Vec3, side: u8, cap: u8) {

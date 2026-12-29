@@ -176,7 +176,7 @@ pub(super) fn end_wall(b: &mut Builder, far: bool) {
         let r = Vec3::new(a.cos(), a.sin(), 0.0);
         let from = r * rings[1].0 + Vec3::Z * (z + sense * rings[1].1);
         let to = r * (HAB_RADIUS as f32 - 5.0) + Vec3::Z * z;
-        b.beam(from, to, 24.0, 40.0, toward, part::ACCENT, part::HULL);
+        b.girder(from, to, 24.0, 40.0, toward, part::ACCENT, part::HULL);
     }
     // Buildings standing out of the terraces into the habitat, between
     // the troughs, each of its own height and build (styles 205 on: the

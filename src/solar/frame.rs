@@ -907,7 +907,7 @@ impl Solar {
             // A starbase: its meshes (nearest first; from outside, the city
             // round its mouth, in front of the base itself), then its lights
             // and sparks.
-            if let Some(b) = base.as_ref() {
+            if base.is_some() {
                 if let Some(meshes) = self.models.as_ref().filter(|_| !model_draws.is_empty()) {
                     pass.set_bind_group(2, &self.craters.1, &[]);
                     pass.set_vertex_buffer(0, meshes.vertices.slice(..));
