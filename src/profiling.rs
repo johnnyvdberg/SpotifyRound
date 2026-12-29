@@ -82,7 +82,9 @@ pub fn start() -> Session {
         cpu: pprof::ProfilerGuardBuilder::default()
             .frequency(997)
             // Unwinding through these from a signal handler can deadlock.
-            .blocklist(&["libc", "libgcc", "pthread", "vdso"])
+            // In libffi, which every Wayland call goes through, it can crash:
+            // its assembly moves the stack to where the unwinder reads junk.
+            .blocklist(&["libc", "libgcc", "pthread", "vdso", "libffi"])
             .build()
             .map_err(|err| tracing::warn!(%err, "cannot sample the CPU"))
             .ok(),
