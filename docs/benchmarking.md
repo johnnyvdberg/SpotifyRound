@@ -3,7 +3,8 @@
 Everything here is an `#[ignore]`d test (it needs a GPU, writes files or takes minutes) or a script in
 `deploy/` that drives one. Run a test with
 `cargo test --release <path> -- --ignored --nocapture`, or on the Pi with the test binary from
-`deploy/build-for-pi.sh --tests`: `./spotify-round-tests <path> --ignored --nocapture`.
+`deploy/build-for-pi.sh --tests`, or CI's build fetched with `deploy/fetch-pi-build.sh` (see the
+README): `./spotify-round-tests <path> --ignored --nocapture`.
 
 Plain `cargo test` needs no GPU: it validates every shader with naga and checks that each uniform
 block's Rust struct matches the shader's layout (`src/shader_check.rs`).

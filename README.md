@@ -117,6 +117,18 @@ ssh -t <user>@<pi> 'cd spotify-round/target/release && mv spotify-round.new spot
 Pi without a Rust toolchain there, for example `./spotify-round-tests dive3d::tests::frame_time
 --ignored --nocapture`. Arguments after `--` go to cargo: `deploy/build-for-pi.sh -- --features kms`.
 
+### Builds from CI
+
+Every push that touches the code is also built for the Pi on GitHub's arm64 runners, in the same
+Debian 13 container (`.github/workflows/pi-build.yml`): the app and the test binary, kept for two
+weeks as the run's artifact `spotify-round-pi`. On the Pi, with the GitHub CLI signed in
+(`gh auth login`), fetch the build of the checkout's commit into `target/pi/` instead of building:
+
+```bash
+deploy/fetch-pi-build.sh            # the build of HEAD, once CI has finished it
+deploy/fetch-pi-build.sh --latest   # or the newest successful build of the branch
+```
+
 Debug builds are usable too: `Cargo.toml` keeps the app at `opt-level = 1` with line tables but
 optimizes every dependency (`opt-level = 2`). Unoptimized Slint/Skia/wgpu cannot repaint a
 1080 × 1080 scene at 60 Hz — the UI stutters at ~14 fps even on a fast desktop GPU — while the

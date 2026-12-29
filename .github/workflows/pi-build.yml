@@ -1,0 +1,64 @@
+name: Pi build
+
+# The Raspberry Pi's release binaries, built natively on GitHub's arm64
+# runners in Debian 13 (trixie), the base of Raspberry Pi OS, as
+# deploy/build-for-pi.sh builds them locally: the app and the test binary
+# for the benchmarks. They are kept as the run's artifact
+# `spotify-round-pi`; on the Pi, deploy/fetch-pi-build.sh downloads the one
+# built from its checkout's commit into target/pi/.
+
+on:
+  push:
+    paths: ["src/**", "ui/**", "build.rs", "Cargo.toml", "Cargo.lock", "vendor/**", "assets/**", ".github/workflows/pi-build.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: pi-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    container: debian:trixie
+    timeout-minutes: 120
+    steps:
+      - name: Install system dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl git pkg-config \
+            libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libwayland-dev \
+            libegl1-mesa-dev libgl1-mesa-dev libgbm-dev libdrm-dev \
+            libseat-dev libinput-dev libudev-dev
+
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pi-release
+
+      - name: Build the app
+        run: cargo build --release --locked
+
+      - name: Build the test binary
+        run: |
+          set -euo pipefail
+          exe=$(cargo test --release --locked --no-run --message-format=json \
+            | grep -o '"executable":"[^"]*spotify_round-[^"]*"' | tail -1 | cut -d'"' -f4)
+          if [ -z "$exe" ]; then echo "cargo built no test binary" >&2; exit 1; fi
+          mkdir -p pi
+          cp target/release/spotify-round pi/
+          cp "$exe" pi/spotify-round-tests
+          echo "${GITHUB_SHA}" > pi/COMMIT
+          sha256sum pi/spotify-round pi/spotify-round-tests > pi/SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spotify-round-pi
+          path: pi/
+          retention-days: 14
