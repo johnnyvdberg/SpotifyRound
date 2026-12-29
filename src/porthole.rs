@@ -1134,6 +1134,22 @@ fn grey(a: [f32; 3]) -> [f32; 3] {
 }
 
 impl Light {
+    /// The day under a sun eclipsed by `dark`, 0 to 1: a deep blue dusk
+    /// overhead, and a sunset's glow all round the horizon.
+    fn eclipse(&mut self, dark: f32) {
+        if dark <= 0.0 {
+            return;
+        }
+        self.zenith = mix3(self.zenith, [0.008, 0.014, 0.04], dark);
+        self.horizon = mix3(self.horizon, [0.30, 0.13, 0.055], dark);
+        self.glow = scale3(self.glow, 1.0 - dark);
+        // The corona's light, a full moon's, is left.
+        self.sun = mix3(self.sun, [1.6, 1.7, 2.0], dark);
+        self.cloud_lit = mix3(self.cloud_lit, [0.10, 0.07, 0.07], dark);
+        self.cloud_shade = mix3(self.cloud_shade, [0.02, 0.02, 0.035], dark);
+        self.day *= 1.0 - 0.95 * dark;
+    }
+
     /// The sky with the sun at elevation `sun` and the moon at `moon`
     /// (radians) under `weather`, with `overcast` over it.
     fn new(sun: f32, moon: f32, weather: &Weather, overcast: f32) -> Self {
@@ -1514,7 +1530,11 @@ impl Porthole {
         } else {
             weather.overcast
         };
-        let light = Light::new(sun_elevation, moon_elevation, weather, overcast);
+        let mut light = Light::new(sun_elevation, moon_elevation, weather, overcast);
+        self.plan(seed, stop, f);
+        let eclipse = self.planned.iter().map(|p| p.darkness(into - p.start, sun));
+        let (dark, looms) = eclipse.fold((0.0f32, 0.0f32), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+        light.eclipse(dark);
         // The clouds are lit by the sun, or by the moon once it is dark.
         let (lamp, lamp_strength) = if sun_elevation > -0.08 {
             (sun, 1.0 - overcast)
@@ -1738,7 +1758,7 @@ impl Porthole {
         };
         let (shapes, surge) = {
             let _sights = tracing::trace_span!("porthole sights").entered();
-            self.sights(seed, stop, into, f, &eye, &look)
+            self.sights(stop, into, f, &eye, &look)
         };
         let aurora = aurora * (1.0 + 1.5 * surge);
         Params {
@@ -1747,7 +1767,7 @@ impl Porthole {
             // The lens; and how fast the haze over the horizon thins
             // upwards.
             optics: [LENS, EYE, 1.0 / (haze * 250.0), 0.0],
-            sun: [sun[0], sun[1], sun[2], SUN_RADIUS],
+            sun: [sun[0], sun[1], sun[2], sights::eclipsed_radius(looms)],
             sun_light: [
                 light.sun[0] * (1.0 - overcast),
                 light.sun[1] * (1.0 - overcast),
@@ -1836,33 +1856,12 @@ impl Porthole {
     /// seen.
     fn sights(
         &mut self,
-        seed: u64,
         stop: i64,
         into: f32,
         f: f32,
         eye: &Eye,
         look: &Look,
     ) -> ([Shape; sights::SHAPES], f32) {
-        if self.planned_for != Some((seed, stop)) {
-            // A new visit starts a new log.
-            if self.planned_for.is_none_or(|(was, _)| was != seed) {
-                self.log.clear();
-                self.logged.clear();
-                self.barometer.log.clear();
-            }
-            self.chart(seed, stop, f);
-            self.planned_for = Some((seed, stop));
-            self.planned = match self.forced {
-                Some(sight) => vec![Planned {
-                    sight,
-                    start: MIST_OUT + 1.0,
-                    length: HOLD as f32 - MIST_OUT - MIST_IN - 2.0,
-                    seed: seed ^ stop as u64,
-                }],
-                // For the part of the day its weather was chosen for.
-                None => sights::plan(seed, stop, self.condition, part_of_day(middle_of(stop))),
-            };
-        }
         let mut shapes: Vec<(Kind, Shape)> = look
             .scenery
             .iter()
@@ -1893,6 +1892,30 @@ impl Porthole {
         let (shapes, drawn) = sights::sorted(shapes);
         self.drawn = drawn;
         (shapes, surge)
+    }
+
+    /// Plan the sights of `stop`, `f` through the day, if they are not yet.
+    fn plan(&mut self, seed: u64, stop: i64, f: f32) {
+        if self.planned_for != Some((seed, stop)) {
+            // A new visit starts a new log.
+            if self.planned_for.is_none_or(|(was, _)| was != seed) {
+                self.log.clear();
+                self.logged.clear();
+                self.barometer.log.clear();
+            }
+            self.chart(seed, stop, f);
+            self.planned_for = Some((seed, stop));
+            self.planned = match self.forced {
+                Some(sight) => vec![Planned {
+                    sight,
+                    start: MIST_OUT + 1.0,
+                    length: HOLD as f32 - MIST_OUT - MIST_IN - 2.0,
+                    seed: seed ^ stop as u64,
+                }],
+                // For the part of the day its weather was chosen for.
+                None => sights::plan(seed, stop, self.condition, part_of_day(middle_of(stop))),
+            };
+        }
     }
 
     /// At the start of `stop` (at `f` through the day): into the logbook

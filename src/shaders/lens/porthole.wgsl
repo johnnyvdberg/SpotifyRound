@@ -197,6 +197,11 @@ fn milky_way() -> bool {
     return CONDITION == 9;
 }
 
+// Seas that glow where they break: a clear night's, moonlit or not.
+fn glowing() -> bool {
+    return moonlit() || milky_way();
+}
+
 fn snow() -> bool {
     return CONDITION == 10;
 }
@@ -275,7 +280,7 @@ fn moon(p: vec2<f32>) -> vec4<f32> {
 }
 
 // Stars, fixed to the sky, in cells over it.
-fn stars(d: vec3<f32>) -> f32 {
+fn stars(d: vec3<f32>) -> vec3<f32> {
     let q = d.xz / (1.0 + d.y) * 90.0;
     let cell = floor(q);
     let h = hash22(cell);
@@ -283,7 +288,10 @@ fn stars(d: vec3<f32>) -> f32 {
     let off = (q - at) * 3.0;
     // Most cells empty; a few bright stars among many faint.
     let bright = max(h.x - 0.72, 0.0) * 3.6;
-    return bright * bright * h.y * exp(-dot(off, off) * 6.0) * smoothstep(0.0, 0.1, d.y);
+    // From faint to a rare brilliant one, blue-white to amber.
+    let much = h.y * h.y * h.y;
+    let tint = mix(vec3<f32>(1.0, 0.78, 0.55), vec3<f32>(0.72, 0.86, 1.0), fract(h.y * 37.0));
+    return tint * (bright * bright * (0.25 * h.y + 1.6 * much * h.y) * exp(-dot(off, off) * (6.0 - 3.0 * much)) * smoothstep(0.0, 0.1, d.y));
 }
 
 // The Milky Way at `d`: a band arching over from low on the left of the
@@ -405,7 +413,7 @@ fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
             hidden = face.a;
         }
         if (stars_shown()) {
-            col += vec3<f32>(0.9, 0.95, 1.0) * stars(d) * u.zenith.w * (1.0 - hidden);
+            col += stars(d) * u.zenith.w * (1.0 - hidden);
             if (milky_way()) {
                 col += galaxy(d) * u.zenith.w;
             }
@@ -579,16 +587,21 @@ fn sea(d: vec3<f32>) -> Sea {
     }
     out.foam = foam * far_big;
     // The wash along the hull: water churned white in streaks streaming
-    // past, and on a moonlit night glowing where it is broken.
+    // past, and on a clear night glowing where it is broken.
     let hull = smoothstep(16.0, 5.0, reach);
     if (hull > 0.0) {
         let churn = wave_tile(at * vec2<f32>(0.05, 0.4) + u.wave_shift.xy * vec2<f32>(6.0, 0.0));
         let wash = hull * smoothstep(0.5, 0.85, churn.z) * smoothstep(0.3, 0.7, churn.w);
         out.foam = 1.0 - (1.0 - out.foam) * (1.0 - 0.55 * wash);
-        if (moonlit()) {
-            let spark = step(0.86, hash21(floor(at * 6.0 + u.wave_shift.zw * 40.0)));
-            out.over += vec3<f32>(0.08, 0.5, 0.42) * (wash * 0.12 + hull * spark * small.z * 0.08);
+        if (glowing()) {
+            out.over += vec3<f32>(0.03, 0.55, 0.62) * (wash * 0.5);
         }
+    }
+    if (glowing()) {
+        // Lit from within where it is stirred: along the crests of the
+        // chop, and in clouds under them, dying away into the distance.
+        let stirred = smoothstep(0.56, 0.82, small.w) * (0.35 + 0.65 * small.z) + 0.10 * smoothstep(0.4, 0.8, big.w);
+        out.over += vec3<f32>(0.02, 0.42, 0.62) * stirred * exp(-reach * 0.022) * far_small * 0.42;
     }
     out.haze = 1.0 - exp(-reach * u.horizon.w);
     return out;
