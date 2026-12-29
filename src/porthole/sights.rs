@@ -352,7 +352,13 @@ const ABOUT: [About; 40] = [
     },
     About {
         sight: Sight::Lighthouse,
-        conditions: STORMY | bits(&[Condition::MoonlitNight, Condition::Landfall]),
+        // Not in a hurricane, which leaves the GPU no room for its beams.
+        conditions: bits(&[
+            Condition::Gale,
+            Condition::Thunderstorm,
+            Condition::MoonlitNight,
+            Condition::Landfall,
+        ]),
         when: DUSK | NIGHT,
         weight: 1.5,
         length: Lasts::Between(60.0, 80.0),
@@ -2604,7 +2610,7 @@ pub const PREVIEWS: [Preview; 42] = {
         p("lanterns", S::Lanterns, StarryNight, NIGHT, K::Lanterns, 45.0, 0.0),
         p("airship", S::Airship, Landfall, DUSK, K::Airship, 45.0, 0.0),
         p("rocket", S::Rocket, StarryNight, NIGHT, K::Rocket, 62.0, 0.0),
-        p("lighthouse", S::Lighthouse, Hurricane, NIGHT, K::Lighthouse, 47.0, 0.0),
+        p("lighthouse", S::Lighthouse, Gale, NIGHT, K::Lighthouse, 47.0, 0.0),
         p("kraken", S::Kraken, Thunderstorm, super::AFTERNOON | DUSK, K::Arm, 40.0, 0.0),
         p("fireball", S::Fireball, StarryNight, NIGHT, K::Fireball, 6.0, 2.6),
     ];
