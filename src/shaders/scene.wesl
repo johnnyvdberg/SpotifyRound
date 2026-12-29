@@ -1764,7 +1764,8 @@ const VAULT_RELIEF: f32 = 2.0 * 10.0 * 0.22;
 fn fs_model(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let p = in.world;
     let n = normalize(in.normal);
-    let carried = in.surface.z > 0.5;
+    // Everything in the salon rides with the hull (`world::salon::Skin`).
+    let carried = SALON || in.surface.z > 0.5;
     var uv = select(p, in.local, carried) * in.surface.y;
     if (MATERIAL == VAULT) {
         // The tunnel is a tube, not a floor: projecting straight down its y
@@ -1893,7 +1894,7 @@ fn fs_model(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     // is thin: a soft glow round each branch's silhouette, in its own
     // colour, so the reef reads as flesh over stone rather than painted
     // plaster. It costs a dot product, and only the reef's surfaces pay it.
-    if (layer == CORAL_LAYER || layer == BRAIN_LAYER) {
+    if (!SALON && (layer == CORAL_LAYER || layer == BRAIN_LAYER)) {
         let rim = 1.0 - abs(dot(n, normalize(g.camera.xyz - p)));
         colour += in.albedo * (rim * rim * 0.5);
     }

@@ -50,8 +50,9 @@ struct Look {
     pigment: vec3<f32>,
 };
 
-// `q` is in the organism's own frame, its half-length 1; `t` its clock.
-fn organism(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
+// `q` is in the organism's own frame, its half-length 1; `t` its clock. Its
+// structure shows only within `blur` of the outline.
+fn organism(q: vec2<f32>, kind: f32, t: f32, hue: f32, blur: f32) -> Look {
     if (kind > 5.5) {
         return organism2(q, kind, t, hue);
     }
@@ -61,20 +62,23 @@ fn organism(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
         // Paramecium: a slipper with an oral groove, beating cilia, granular
         // cytoplasm and two contractile vacuoles filling and emptying.
         let b = 0.3 * (1.0 - 0.2 * clamp(q.x, -1.2, 1.2));
-        // As far from the outline off its tips as off its sides, so out of
+        // An ellipse as the circles that fill it, strung along its middle:
+        // as far from the outline off its tips as off its sides, so out of
         // focus it blurs evenly rather than trailing off along itself.
-        let e = vec2<f32>(q.x, q.y / b);
-        let k = length(e);
-        var d = select(-0.7 * b, k * (k - 1.0) / max(length(vec2<f32>(e.x, e.y / b)), 1e-3), k > 0.3);
+        let k = 1.0 - b * b;
+        let c = clamp(q.x, -1.0, 1.0) * k;
+        var d = length(vec2<f32>(q.x - c, q.y)) - b * sqrt(max(1.0 - c * c / k, 0.0));
         d += select(0.0, 0.05 * exp(-pow((q.x + 0.05) / 0.2, 2.0)), q.y > 0.0);
         d += 0.0035 * sin(atan2(q.y, q.x) * 90.0 - t * 22.0);
-        let pulse = 0.6 + 0.4 * sin(t * 1.4);
-        let vacuoles = max(
-            1.0 - smoothstep(0.07 * pulse, 0.1 * pulse, length(q - vec2<f32>(0.55, 0.02))),
-            1.0 - smoothstep(0.07, 0.1, length(q - vec2<f32>(-0.55, -0.02))) * (1.0 - pulse),
-        );
         o.d = d;
-        o.detail = 0.45 * smoothstep(0.45, 0.85, noise(q * 26.0 + t * 0.05)) + vacuoles;
+        if (d < blur) {
+            let pulse = 0.6 + 0.4 * sin(t * 1.4);
+            let vacuoles = max(
+                1.0 - smoothstep(0.07 * pulse, 0.1 * pulse, length(q - vec2<f32>(0.55, 0.02))),
+                1.0 - smoothstep(0.07, 0.1, length(q - vec2<f32>(-0.55, -0.02))) * (1.0 - pulse),
+            );
+            o.detail = 0.45 * smoothstep(0.45, 0.85, noise(q * 26.0 + t * 0.05)) + vacuoles;
+        }
         o.pigment = vec3<f32>(0.82, 0.86, 0.78);
     } else if (lives(1u) && kind < 1.5) {
         // A pennate diatom: a glass boat with rows of pores across it and the
@@ -114,8 +118,10 @@ fn organism(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
         let dir = q / max(r, 1e-4);
         let reach = 0.8 + 0.5 * noise(dir * 1.7 + vec2<f32>(t * 0.06, hue * 9.0));
         o.d = (r - reach) * 0.6;
-        let nucleus = 1.0 - smoothstep(0.14, 0.2, length(q - vec2<f32>(0.15, 0.1)));
-        o.detail = 0.45 * smoothstep(0.45, 0.85, noise(q * 28.0 - t * 0.1)) + 0.7 * nucleus;
+        if (o.d < blur) {
+            let nucleus = 1.0 - smoothstep(0.14, 0.2, length(q - vec2<f32>(0.15, 0.1)));
+            o.detail = 0.45 * smoothstep(0.45, 0.85, noise(q * 28.0 - t * 0.1)) + 0.7 * nucleus;
+        }
         o.pigment = vec3<f32>(0.8, 0.82, 0.76);
     } else if (lives(5u)) {
         // Closterium, a desmid: a green crescent with clear tips, where
@@ -362,7 +368,7 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
         let b = u.cells[2 * i + 1];
         // Out of the focal plane an outline spreads and its structure fades.
         let w = b.y;
-        let o = organism(q, b.x, t + b.z * 10.0, b.w);
+        let o = organism(q, b.x, t + b.z * 10.0, b.w, w / size);
         let d = o.d * size;
         let inside = 1.0 - smoothstep(-w, w, d);
         let rim = exp(-pow(d / max(w, 0.0025), 2.0));

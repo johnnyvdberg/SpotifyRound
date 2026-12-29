@@ -3606,17 +3606,28 @@ impl Nautilus {
         let elements = 0u64;
         let shown = |i: &Instance| elements == 0 || elements & (1 << world::element_of(i)) == 0;
         let reach = &self.reach;
-        // Not the swimmers: a stroke carries one past its model's reach.
+        // In the salon only what is in view of it, and of the sea what shows
+        // through its windows.
         let through = &through;
+        let view = Through::new(&pose, Some(Through::WHOLE));
         let in_sight = |model: usize, i: &Instance| {
-            through.whole() || in_salon(i) || ![0.0, world::anim::SWAY].contains(&i.anim[0]) || {
-                let axes = (0..3)
-                    .map(|c| (0..3).map(|r| i.rows[r][c] * i.rows[r][c]).sum::<f32>())
-                    .fold(0.0f32, f32::max)
-                    .sqrt();
-                // Room for what sways.
-                through.sees(i.rows.map(|r| r[3]), axes * reach[model] * 1.5)
+            if !pose.indoors || through.whole() {
+                return true;
             }
+            // Room for what a thing does: its stroke or its sway. A medusa
+            // rises on hers, past any reach of its own.
+            let room = match i.anim[0] {
+                0.0 => 1.01,
+                a if a == world::anim::SWAY => 1.5,
+                a if a == world::anim::PULSE || a == world::anim::TRAIL => return true,
+                _ => 2.5,
+            };
+            let axes = (0..3)
+                .map(|c| (0..3).map(|r| i.rows[r][c] * i.rows[r][c]).sum::<f32>())
+                .fold(0.0f32, f32::max)
+                .sqrt();
+            let by = if in_salon(i) { &view } else { through };
+            by.sees(i.rows.map(|r| r[3]), axes * reach[model] * room)
         };
         let order = &mut self.order;
         order.clear();
@@ -4627,7 +4638,7 @@ fn level_of(lods: &[Lod], i: &Instance, pose: &Pose, sea: f32, haze: f32, bias: 
     if near <= NEAR {
         return 0;
     }
-    let unit = (sea * 0.5) / (world::VIEW * near);
+    let unit = (sea * 0.5) / (pose.view * near);
     let pixels = scale * unit;
     // Each of the instance's own axes, for the levels' strays along them.
     let axes = [0, 1, 2].map(|c| {
