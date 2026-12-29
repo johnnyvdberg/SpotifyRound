@@ -59,13 +59,12 @@ pub struct Baking<'a> {
 }
 
 /// A layer a scene draws each frame before the frame itself, which the
-/// frame then reads at binding 3: small shapes (`kinds`, each a fragment
-/// entry point with `vertex` as its vertex shader) drawn as instanced quads
+/// frame then reads at binding 3: small shapes (`kinds`, each a vertex
+/// and a fragment entry point) drawn as instanced quads
 /// over transparent, premultiplied, so each costs pixels only where it is
 /// ([`Lens::render_shot`]).
 pub struct Layering<'a> {
-    pub vertex: &'a str,
-    pub kinds: &'a [&'a str],
+    pub kinds: &'a [(&'a str, &'a str)],
 }
 
 /// What a scene draws smaller than the panel, for a frame that then lays
@@ -418,10 +417,10 @@ impl Lens {
             let pipelines = layering
                 .kinds
                 .iter()
-                .map(|&entry| {
+                .map(|&(vertex, entry)| {
                     pipeline(
                         &format!("{label} {entry}"),
-                        layering.vertex,
+                        vertex,
                         entry,
                         BAKE_FORMAT,
                         Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),

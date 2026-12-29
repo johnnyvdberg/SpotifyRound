@@ -1334,7 +1334,6 @@ impl Porthole {
                 ],
             }),
             Some(crate::lens::Layering {
-                vertex: "vs_sight",
                 kinds: &sights::KINDS,
             }),
             Some(crate::lens::Outlook {

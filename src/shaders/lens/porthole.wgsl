@@ -600,8 +600,8 @@ fn sea(d: vec3<f32>) -> Sea {
     if (glowing()) {
         // Lit from within where it is stirred: along the crests of the
         // chop, and in clouds under them, dying away into the distance.
-        let stirred = smoothstep(0.56, 0.82, small.w) * (0.35 + 0.65 * small.z) + 0.10 * smoothstep(0.4, 0.8, big.w);
-        out.over += vec3<f32>(0.02, 0.42, 0.62) * stirred * exp(-reach * 0.022) * far_small * 0.42;
+        let stirred = smoothstep(0.36, 0.66, small.w) * (0.25 + 0.75 * small.z) + 0.16 * smoothstep(0.25, 0.7, big.w);
+        out.over += vec3<f32>(0.02, 0.42, 0.62) * stirred * exp(-reach * 0.020) * far_small * 0.7;
     }
     out.haze = 1.0 - exp(-reach * u.horizon.w);
     return out;

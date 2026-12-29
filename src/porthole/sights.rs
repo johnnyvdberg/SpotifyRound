@@ -42,11 +42,13 @@ pub enum Kind {
     Volcano,
     Scenery,
     Town,
+    Shine,
     Burst,
     Beams,
     Lanterns,
     Airship,
     Spout,
+    Sweep,
     Lighthouse,
     Ghost,
     Ship,
@@ -62,37 +64,56 @@ pub enum Kind {
     Streak,
 }
 
-/// Each kind's fragment entry point, in [`Kind`]'s order.
-pub const KINDS: [&str; 28] = [
-    "fs_sight_comet",
-    "fs_sight_eclipse",
-    "fs_sight_fireball",
-    "fs_sight_rocket",
-    "fs_sight_halo",
-    "fs_sight_bow",
-    "fs_sight_flash",
-    "fs_sight_volcano",
-    "fs_sight_scenery",
-    "fs_sight_town",
-    "fs_sight_burst",
-    "fs_sight_beams",
-    "fs_sight_lanterns",
-    "fs_sight_airship",
-    "fs_sight_spout",
-    "fs_sight_lighthouse",
-    "fs_sight_ghost",
-    "fs_sight_ship",
-    "fs_sight_berg",
-    "fs_sight_arm",
-    "fs_sight_floe",
-    "fs_sight_bolt",
-    "fs_sight_back",
-    "fs_sight_splash",
-    "fs_sight_fish",
-    "fs_sight_bird",
-    "fs_sight_bottle",
-    "fs_sight_streak",
+/// Each kind's vertex and fragment entry points, in [`Kind`]'s order.
+pub const KINDS: [(&str, &str); 30] = [
+    ("vs_sight", "fs_sight_comet"),
+    ("vs_sight", "fs_sight_eclipse"),
+    ("vs_sight", "fs_sight_fireball"),
+    ("vs_sight", "fs_sight_rocket"),
+    ("vs_sight", "fs_sight_halo"),
+    ("vs_sight", "fs_sight_bow"),
+    ("vs_sight", "fs_sight_flash"),
+    ("vs_sight", "fs_sight_volcano"),
+    ("vs_sight", "fs_sight_scenery"),
+    ("vs_sight", "fs_sight_town"),
+    ("vs_sight", "fs_sight_shine"),
+    ("vs_spark", "fs_sight_burst"),
+    ("vs_sight", "fs_sight_beams"),
+    ("vs_lantern", "fs_sight_lanterns"),
+    ("vs_sight", "fs_sight_airship"),
+    ("vs_sight", "fs_sight_spout"),
+    ("vs_sight", "fs_sight_sweep"),
+    ("vs_sight", "fs_sight_lighthouse"),
+    ("vs_sight", "fs_sight_ghost"),
+    ("vs_sight", "fs_sight_ship"),
+    ("vs_sight", "fs_sight_berg"),
+    ("vs_arm", "fs_sight_arm"),
+    ("vs_sight", "fs_sight_floe"),
+    ("vs_sight", "fs_sight_bolt"),
+    ("vs_sight", "fs_sight_back"),
+    ("vs_sight", "fs_sight_splash"),
+    ("vs_sight", "fs_sight_fish"),
+    ("vs_sight", "fs_sight_bird"),
+    ("vs_sight", "fs_sight_bottle"),
+    ("vs_sight", "fs_sight_streak"),
 ];
+
+impl Kind {
+    /// How many quads a shape of this kind is: one over all of it, but for
+    /// those made of many small ones, placed by their own vertex shaders.
+    const fn quads(self) -> u32 {
+        match self {
+            Kind::Lanterns => 2 * 230,
+            Kind::Burst => 1 + 96,
+            Kind::Arm => 26 + 1,
+            _ => 1,
+        }
+    }
+}
+
+/// What an instance of a kind of many quads is numbered from, a shape
+/// (`MANY` in the shader).
+const MANY: u32 = 1024;
 
 /// How the frame looks out: the view's roll and pitch (`view` in the
 /// shader), how thick the haze over the sea is, a pixel in field units.
@@ -987,7 +1008,7 @@ fn volcano(t: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let middle = [foot[0], (top[1] + low[1]) * 0.5];
     if let Some(shape) = eye.shape(
         middle,
-        [half * 1.25 / LENS, (top[1] - low[1]) * 0.5],
+        [half * 1.02 / LENS, (top[1] - low[1]) * 0.5],
         [bearing, half, height, t % 1000.0],
         [dice.range(0.0, 100.0), 0.0, 0.0, 0.0],
         [0.0; 4],
@@ -1088,7 +1109,7 @@ fn ghost_ship(
     };
     if let Some(shape) = eye.shape(
         level,
-        [size * 0.75 * k, size * 0.95 * k],
+        [size * 0.72 * k, size * 0.86 * k],
         [level[0], level[1], k, 0.0],
         [way, shown, size, t % 1000.0],
         [dice.range(0.0, 100.0), 0.0, 0.0, 0.0],
@@ -1188,9 +1209,9 @@ fn fireworks(
             [size * 1.1, 0.24],
             [to[0], town[1], size, burst],
             [c[0], c[1], c[2], seed],
-            [2.0, 0.0, 0.0, 0.0],
+            [0.0; 4],
         ) {
-            out.push((Kind::Burst, shape));
+            out.push((Kind::Shine, shape));
         }
     }
 }
@@ -1285,14 +1306,16 @@ fn lighthouse(
         return;
     };
     let turn = (t as f64 / 9.0).rem_euclid(1.0) as f32 * std::f32::consts::TAU;
-    // As wide as the glass, for the beams.
-    if let Some(shape) = eye.shape(
-        [0.0, level[1] + 26.0 * k],
-        [1.0, 46.0 * k],
-        [level[0], level[1], k, 0.25 * (1.0 - shown)],
-        [turn, shown, t % 1000.0, dice.range(0.0, 100.0)],
-        [0.0; 4],
-    ) {
+    let a = [level[0], level[1], k, 0.0];
+    let b = [turn, shown, t % 1000.0, dice.range(0.0, 100.0)];
+    // The beams, as wide as the glass, round the lamp.
+    let lamp = level[1] + 46.5 * k;
+    if let Some(shape) = eye.shape([0.0, lamp], [1.12, 50.0 * k], a, b, [0.0; 4]) {
+        out.push((Kind::Sweep, shape));
+    }
+    // The tower on its rock, and a little of the sea.
+    let middle = [level[0] - 3.0 * k, level[1] + 16.0 * k];
+    if let Some(shape) = eye.shape(middle, [44.0 * k, 38.0 * k], a, b, [0.0; 4]) {
         out.push((Kind::Lighthouse, shape));
     }
 }
@@ -1362,6 +1385,36 @@ fn fireball(age: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) 
         [0.0; 4],
     ) {
         out.push((Kind::Fireball, shape));
+    }
+    // Pieces breaking off it, falling behind and below, glowing out.
+    let path = [to[0] - from[0], to[1] - from[1]];
+    for i in 0..9 {
+        let off = 0.5 + 0.05 * i as f32;
+        let slower = dice.range(0.35, 0.8);
+        let aside = dice.range(-0.03, 0.03);
+        let since = since - off * 3.4;
+        if !(0.0..2.6).contains(&since) {
+            continue;
+        }
+        let place = |since: f32| {
+            let u = off + since / 3.4 * slower;
+            [
+                from[0] + path[0] * u,
+                from[1] + path[1] * u - 0.03 * since * since + aside * since,
+            ]
+        };
+        let width = eye.pixel * 1.4;
+        let look = [width, 1.6 * (-since * 1.3).exp(), 0.0];
+        let tail = place((since - 0.25).max(0.0));
+        streak(
+            place(since),
+            tail,
+            width * 4.0,
+            look,
+            [1.0, 0.66, 0.34],
+            eye,
+            out,
+        );
     }
 }
 
@@ -2437,6 +2490,10 @@ pub fn sorted(
     for (i, (kind, shape)) in shapes.into_iter().enumerate() {
         out[i] = shape;
         let i = i as u32;
+        if kind.quads() > 1 {
+            ranges.push((kind as usize, i * MANY..i * MANY + kind.quads()));
+            continue;
+        }
         match ranges.last_mut() {
             Some((k, range)) if *k == kind as usize => range.end = i + 1,
             _ => ranges.push((kind as usize, i..i + 1)),
@@ -2555,7 +2612,7 @@ mod tests {
             (Kind::Arm, "fs_sight_arm"),
             (Kind::Streak, "fs_sight_streak"),
         ] {
-            assert_eq!(KINDS[kind as usize], entry);
+            assert_eq!(KINDS[kind as usize].1, entry);
         }
     }
 
