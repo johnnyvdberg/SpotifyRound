@@ -77,8 +77,7 @@ struct Params {
     // A lighthouse on the horizon (in fog): its bearing, which way its
     // beam points (0 at the ship), and how bright it shows.
     beacon: vec4<f32>,
-    // Whether any sight is in the layer (1), the aurora's strength, how
-    // much ships' lamps show, seconds.
+    // Spare; the aurora's strength, how much ships' lamps show, seconds.
     scene_look: vec4<f32>,
     // The mist over the glass at a change of stop: its colour and how
     // thick; the radius it has cleared back to from the rim.
@@ -97,7 +96,7 @@ struct Shape {
     c: vec4<f32>,
 };
 
-const SHAPES: u32 = 24u;
+const SHAPES: u32 = 32u;
 
 @group(0) @binding(0) var<uniform> u: Params;
 // The cloud strip (`fs_bake_clouds`), and below it the wave tile
@@ -701,13 +700,11 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     if (on_sea) {
         col = sea_over(water, col);
     }
-    // The sights, over the sea and the sky, seen through the glass; the
-    // layer left unread while nothing is in it.
-    if (u.scene_look.x > 0.5) {
-        let pixel = vec2<f32>(u.frame.x + bent.x * u.frame.z, u.frame.y - bent.y * u.frame.z);
-        let sight = textureSampleLevel(sights, baked_sampler, pixel / (2.0 * u.frame.xy), 0.0);
-        col = col * (1.0 - sight.a) + sight.rgb;
-    }
+    // The sights, over the sea and the sky, seen through the glass (the
+    // layer is kept clear while none is on it).
+    let pixel = vec2<f32>(u.frame.x + bent.x * u.frame.z, u.frame.y - bent.y * u.frame.z);
+    let sight = textureSampleLevel(sights, baked_sampler, pixel / (2.0 * u.frame.xy), 0.0);
+    col = col * (1.0 - sight.a) + sight.rgb;
     if (rain_shown()) {
         // The streaks, and the wet glass dulling what is behind it.
         col += u.cloud_lit.rgb * 0.08 * rain_streaks(p);

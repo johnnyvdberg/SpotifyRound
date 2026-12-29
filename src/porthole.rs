@@ -344,6 +344,11 @@ const AFTERNOON: u8 = 8;
 const DUSK: u8 = 16;
 const NIGHT: u8 = 32;
 
+/// How far through the day the middle of `stop` is.
+fn middle_of(stop: i64) -> f32 {
+    ((stop as f64 + 0.5) * HOLD / DAY).rem_euclid(1.0) as f32
+}
+
 /// The part of the day at `f`, a fraction of it from dawn.
 fn part_of_day(f: f32) -> u8 {
     match f {
@@ -691,8 +696,7 @@ impl Pipeline {
         for w in &WEATHERS {
             let condition = w.condition;
             for stop in 0..stops {
-                let middle = ((stop as f64 + 0.5) * HOLD / DAY) as f32;
-                if w.when & part_of_day(middle) == 0 {
+                if w.when & part_of_day(middle_of(stop)) == 0 {
                     continue;
                 }
                 for k in 0..=100 {
@@ -1043,8 +1047,7 @@ impl Porthole {
     /// The dice's choice of weather for stop `stop` of those that suit its
     /// hour, keeping from `not` where there are others.
     fn choose(seed: u64, stop: i64, not: &[Condition]) -> Condition {
-        let f = ((stop as f64 + 0.5) * HOLD / DAY).rem_euclid(1.0) as f32;
-        let part = part_of_day(f);
+        let part = part_of_day(middle_of(stop));
         let suits = WEATHERS.iter().filter(|w| w.when & part != 0);
         let fresh: Vec<Condition> = suits
             .clone()
@@ -1439,7 +1442,7 @@ impl Porthole {
             beacon,
             shapes,
             scene_look: [
-                if self.drawn.is_empty() { 0.0 } else { 1.0 },
+                0.0,
                 aurora,
                 // Ships' lamps, lit once the sun is out of sight.
                 look.lamps,
@@ -1464,6 +1467,11 @@ impl Porthole {
         look: &Look,
     ) -> ([Shape; sights::SHAPES], f32) {
         if self.planned_for != Some((seed, stop)) {
+            // A new visit starts a new log.
+            if self.planned_for.is_none_or(|(was, _)| was != seed) {
+                self.log.clear();
+                self.logged.clear();
+            }
             self.planned_for = Some((seed, stop));
             self.planned = match self.forced {
                 Some(sight) => vec![Planned {
@@ -1472,7 +1480,8 @@ impl Porthole {
                     length: HOLD as f32 - MIST_OUT - MIST_IN - 2.0,
                     seed: seed ^ stop as u64,
                 }],
-                None => sights::plan(seed, stop, self.condition, part_of_day(f)),
+                // For the part of the day its weather was chosen for.
+                None => sights::plan(seed, stop, self.condition, part_of_day(middle_of(stop))),
             };
         }
         let mut shapes: Vec<(Kind, Shape)> = look

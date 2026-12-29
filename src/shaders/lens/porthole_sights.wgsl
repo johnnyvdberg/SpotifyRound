@@ -269,7 +269,9 @@ fn ship_shape(q: vec2<f32>, kind: f32, length_: f32, smoke: f32, w: f32) -> vec4
             let spread = 1.5 + back * 0.15;
             let puff = wave_tile(vec2<f32>(back * 0.02 + smoke * 0.01, y * 0.03)).w;
             let fall = (y - rise) / spread;
-            let plume = exp(-fall * fall) * exp(-back / (length_ * 1.5)) * smoothstep(-2.0, 2.0, back);
+            // Gone by the end of her quad, 1.65 lengths aft.
+            let plume = exp(-fall * fall) * exp(-back / (length_ * 1.5)) * smoothstep(-2.0, 2.0, back)
+                * smoothstep(length_ * 1.6, length_ * 1.1, back);
             let alpha = clamp(plume * (0.5 + puff), 0.0, 1.0) * 0.6;
             let hull = cover(dist, w);
             let smoke_colour = mix(u.cloud_shade.rgb, u.horizon.rgb, 0.4);
@@ -510,7 +512,8 @@ fn fs_sight_halo(in: SightVarying) -> @location(0) vec4<f32> {
     let ring = exp(-out * out / 0.0002) * 0.1 + smoothstep(0.0, 0.08, out) * exp(-out / 0.1) * 0.04;
     let height = (d.y - s.a.y) / 0.012;
     let dog = exp(-height * height) * (exp(-max(out, 0.0) / 0.04) * smoothstep(-0.012, 0.0, out)) * 0.6;
-    let low = smoothstep(-0.01, 0.03, d.y);
+    // Faded out short of the quad, which ends 0.48 off the sun.
+    let low = smoothstep(-0.01, 0.03, d.y) * smoothstep(0.09, 0.05, out);
     return vec4<f32>(hue * (ring + dog) * u.cloud_lit.rgb * s.a.w * low, 0.0);
 }
 
@@ -547,7 +550,8 @@ fn fs_sight_flash(in: SightVarying) -> @location(0) vec4<f32> {
     let r = u.sun.w;
     let above = smoothstep(-0.0005, 0.0015, d.y);
     let disc = smoothstep(r * 1.2, r * 0.9, angle) * above * s.b.x;
-    let glow = exp(-angle / (r * 2.5)) * 0.6 * above * s.b.x;
+    // Fading out by the edge of its quad, three radii out.
+    let glow = exp(-angle / (r * 2.5)) * smoothstep(r * 3.0, r * 1.5, angle) * 0.6 * above * s.b.x;
     return vec4<f32>(vec3<f32>(0.3, 1.0, 0.4) * (disc + glow), disc);
 }
 

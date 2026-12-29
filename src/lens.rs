@@ -314,7 +314,7 @@ impl Lens {
             let view = texture(
                 label,
                 [SIZE, SIZE],
-                wgpu::TextureFormat::Rgba8Unorm,
+                BAKE_FORMAT,
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             );
             let pipelines = layering
@@ -325,7 +325,7 @@ impl Lens {
                         &format!("{label} {entry}"),
                         layering.vertex,
                         entry,
-                        wgpu::TextureFormat::Rgba8Unorm,
+                        BAKE_FORMAT,
                         Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                         &[],
                     )

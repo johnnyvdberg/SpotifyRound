@@ -75,7 +75,8 @@ panel shaded.
   gale's lightning or green water); a frame takes the one with the least that covers it. Forty
   pipelines, 677 to 1221 instructions on the V3D, none spilling.
 - **A pipeline a kind of sight.** Thirteen, from 78 instructions (a streak) to 857 (the
-  landmarks), each shading only the quads of its kind; at most 24 shapes a frame.
+  landmarks), each shading only the quads of its kind into a half-float layer the view then
+  reads; at most 32 shapes a frame. With no sight on the glass the layer is not drawn again.
 - **Baked.** The clouds' strip each stop, the wave tile and the moon's face once.
 
 `cargo test --release lens::tests::frame_time -- --ignored` times it with the other lens scenes;

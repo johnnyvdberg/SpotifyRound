@@ -15,7 +15,7 @@ use super::{
 use crate::lens::{Dice, smooth};
 
 /// Shapes a frame may draw (`SHAPES` in the shader).
-pub const SHAPES: usize = 24;
+pub const SHAPES: usize = 32;
 
 /// One shape in the sight layer (`Shape` in the shader): the rectangle of
 /// the glass it covers, and what its kind makes of three more.
@@ -932,7 +932,7 @@ fn dolphins(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Ki
             .back([x, lane[1]], into / airborne, 0.4, 0.0, eye, out);
         }
         let since = into - airborne;
-        if since < 1.0 {
+        if (0.0..1.0).contains(&since) {
             splash(
                 [x + way * size * 0.9, lane[1]],
                 since,
@@ -1310,9 +1310,13 @@ fn bottle(age: f32, length: f32, t: f32, dice: &mut Dice, eye: &Eye, out: &mut V
 pub fn landmark(thing: [f32; 4], i: usize, eye: &Eye) -> Option<Shape> {
     let [bearing, half, height, _] = thing;
     let middle = eye.toward(bearing, 0.0)?;
-    let side = eye.toward(bearing + half, 0.0)?;
     let top = eye.toward(bearing, height * 1.2)?;
-    let wide = (side[0] - middle[0]).abs().max((side[1] - middle[1]).abs());
+    // The glass spreads bearings unevenly, so the wider of its two ends.
+    let mut wide = 0.0f32;
+    for end in [bearing - half, bearing + half] {
+        let side = eye.toward(end, 0.0)?;
+        wide = wide.max((side[0] - middle[0]).abs().max((side[1] - middle[1]).abs()));
+    }
     let tall = (top[1] - middle[1]).abs() + eye.pixel * 3.0;
     eye.shape(
         middle,
@@ -1323,13 +1327,14 @@ pub fn landmark(thing: [f32; 4], i: usize, eye: &Eye) -> Option<Shape> {
     )
 }
 
-/// Up to [`SHAPES`] of `shapes`, in their kinds' order, and the range of
-/// them each kind draws.
+/// The first [`SHAPES`] of `shapes` (the scenery, then each sight in the
+/// order planned, so a sight is never cut for a later one), in their kinds'
+/// order, and the range of them each kind draws.
 pub fn sorted(
     mut shapes: Vec<(Kind, Shape)>,
 ) -> ([Shape; SHAPES], Vec<(usize, std::ops::Range<u32>)>) {
-    shapes.sort_by_key(|(kind, _)| *kind);
     shapes.truncate(SHAPES);
+    shapes.sort_by_key(|(kind, _)| *kind);
     let mut out = [Shape::default(); SHAPES];
     let mut ranges: Vec<(usize, std::ops::Range<u32>)> = Vec::new();
     for (i, (kind, shape)) in shapes.into_iter().enumerate() {

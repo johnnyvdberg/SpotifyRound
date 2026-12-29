@@ -203,6 +203,8 @@ the lighthouse tower) goes into the sky bake; only the moving parts are drawn li
 
 ## Steps, each a commit
 
+All twelve are done; the scene as built is described in [porthole.md](porthole.md).
+
 1. **Skeleton:** the edge, the live sky gradient with sun and moon, the 30-minute day clock,
    the sky bake, a flat sea with haze, the roll, the HUD, registration in the app and the
    shader check.
