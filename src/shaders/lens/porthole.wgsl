@@ -129,6 +129,8 @@ const BAKE_SIZE: vec2<f32> = vec2<f32>(1024.0, 1280.0);
 // The wave tile's side in texels, its first row and column a copy of its
 // last's neighbours, so it repeats without a seam.
 const TILE: f32 = 256.0;
+// The mist's billows, a tile as the waves' is: its corner.
+const MIST_AT: vec2<f32> = vec2<f32>(512.0, 512.0);
 // The moon's face, baked beside the wave tile: its corner and side in texels.
 const MOON_AT: vec2<f32> = vec2<f32>(256.0, 512.0);
 const MOON_SIDE: f32 = 128.0;
@@ -708,6 +710,21 @@ fn fs_bake_waves(in: Varying) -> @location(0) vec4<f32> {
     return bake_waves((in.position.xy - vec2<f32>(0.0, STRIP_ROWS) - 1.0) / (TILE - 2.0));
 }
 
+// The mist's billows, once: soft heaps of it at every size, wound into each
+// other, about 0..1.
+@fragment
+fn fs_bake_mist(in: Varying) -> @location(0) vec4<f32> {
+    return vec4<f32>(bake_billows((in.position.xy - MIST_AT - 1.0) / (TILE - 2.0)), 0.0, 0.0, 1.0);
+}
+
+fn bake_billows(q: vec2<f32>) -> f32 {
+    let wind = vec2<f32>(tile_noise(q, 3.0), tile_noise(q + 0.41, 3.0)) - 0.5;
+    let p = q + wind * 0.22;
+    let v = 0.46 * tile_noise(p, 3.0) + 0.27 * tile_noise(p + 0.17, 6.0)
+        + 0.15 * tile_noise(p + 0.63, 12.0) + 0.08 * tile_noise(p + 0.29, 24.0) + 0.04 * tile_noise(p + 0.83, 48.0);
+    return smoothstep(0.24, 0.76, v);
+}
+
 // The moon's face, once: its brightness at a point of the disc, the maria
 // darker, a scatter of craters, darker towards the limb.
 @fragment
@@ -1096,28 +1113,41 @@ fn fs_drop(in: DropVarying) -> @location(0) vec4<f32> {
     return glass(field_position(in.position.xy, u.frame), drop, EITHER);
 }
 
-// The mist over the glass: fine beads of condensation, thickening inside its
-// ragged edge, laid over the frame and all that is drawn on it. A fan of
-// quads (`porthole::RING`) no wider than the mist is.
+// The mist over the glass: a milky veil in soft billows that drift, thick
+// here and thin there, lit through by the sun or the moon behind it; laid
+// over the frame and all that is drawn on it. A fan of quads
+// (`porthole::RING`) no wider than the mist is.
 @vertex
 fn vs_mist(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
-    return Varying(round_glass(ring(index, i, 0.0, min(u.mist_edge.x + 0.06, 1.0))));
+    return Varying(round_glass(ring(index, i, 0.0, min(u.mist_edge.x + 0.25, 1.0))));
 }
 
 @fragment
 fn fs_mist(in: Varying) -> @location(0) vec4<f32> {
     let p = field_position(in.position.xy, u.frame);
-    let radius = length(p);
-    let bead = wave_tile(p * 2.0 + 0.3);
-    let r = radius + 0.12 * (bead.w - 0.5);
-    let mist = u.mist.w * (1.0 - smoothstep(u.mist_edge.x - 0.3, u.mist_edge.x, r));
-    // Where it is thin it stands in beads, each lit from above and clear
-    // around it; where it is thick they have run together.
-    let thin = mist * (1.0 - mist) * 4.0;
-    // (Its own fine grain, not the waves, whose pattern would show.)
-    let cover = clamp(mist + thin * ((bead.z - 0.5) * 0.34 + (bead.w - 0.42) * 0.16), 0.0, 1.0);
-    let lit = 1.0 + thin * (bead.z - 0.5) * 0.25;
+    let t = u.scene_look.w;
+    // Two depths of it, drifting apart.
+    let far = billows(p * 0.31 + vec2<f32>(t * 0.006, t * 0.002));
+    let near = billows(p * 0.62 + vec2<f32>(-t * 0.009, t * 0.005) + far.x * 0.12);
+    let body = far.x * 0.6 + near.x * 0.4;
+    // How much of it there is here, evenly before a stop; after it, drawn
+    // back to its middle, its edge as wide as half the glass.
+    let r = length(p) + 0.5 * (body - 0.5);
+    let much = u.mist.w * (1.0 - smoothstep(u.mist_edge.x - 0.45, u.mist_edge.x + 0.1, r));
+    // The deeper it lies the less comes through; closed over at its height,
+    // for the weather to change behind it.
+    let cover = 1.0 - exp(-2.3 * much * (0.3 + 1.4 * body)) * (1.0 - smoothstep(0.3, 1.0, much));
+    let towards = max(dot(ray(p), u.light.xyz), 0.0);
+    let through = towards * towards * towards * towards;
+    let glow = u.light.w * (0.18 * through + 0.4 * through * through * through * through);
+    let lit = 0.92 + 0.42 * (body - 0.5) + glow;
     return vec4<f32>(encode(u.mist.rgb * lit).rgb, cover);
+}
+
+// The billows at `at` (tile units), baked (`fs_bake_mist`).
+fn billows(at: vec2<f32>) -> vec4<f32> {
+    let uv = (fract(at) * (TILE - 2.0) + 1.0 + MIST_AT) / BAKE_SIZE;
+    return textureSampleLevel(baked, baked_sampler, uv, 0.0);
 }
 
 // The frame at point `p` of the glass: `which` is there.

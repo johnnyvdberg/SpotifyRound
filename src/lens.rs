@@ -769,24 +769,9 @@ impl Lens {
         }
     }
 
-    /// Write `uniforms` and draw them into `frame` with the pipeline of
-    /// `variant`, without waiting for the GPU.
-    pub fn render(
-        &self,
-        gpu: &Graphics,
-        uniforms: &[u8],
-        frame: usize,
-        variant: usize,
-    ) -> Result<()> {
-        let shot = Shot {
-            variant: Some(variant),
-            ..Shot::default()
-        };
-        self.render_shot(gpu, uniforms, frame, shot)
-    }
-
-    /// As [`Lens::render`], first drawing ahead, clearing the layer and drawing into it,
-    /// for each of its shapes, its kind's quads for that range of instances.
+    /// Write `uniforms` and draw `shot` into `frame`, without waiting for the
+    /// GPU: first what is drawn ahead, then the layer, cleared, each of its
+    /// shapes its kind's quads for that range of instances.
     pub fn render_shot(
         &self,
         gpu: &Graphics,

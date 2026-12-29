@@ -1343,6 +1343,7 @@ impl Porthole {
                     ("fs_bake_waves", [0, 512, 256, 256]),
                     ("fs_bake_moon", [256, 512, 128, 128]),
                     ("fs_bake_galaxy", [0, 768, 1024, 512]),
+                    ("fs_bake_mist", [512, 512, 256, 256]),
                 ],
                 // The waves, less the copies round their edge.
                 tile: Some((1, [1, 513, 254, 254])),
@@ -1460,10 +1461,11 @@ impl Porthole {
                 params.bake[0] = -drift;
                 params.strip[0] = 0.0;
                 if self.baked.is_none() {
-                    // The wave tile, the moon's face and the Milky Way,
-                    // which never change, the first time.
+                    // The wave tile, the moon's face, the mist's billows and
+                    // the Milky Way, which never change, the first time.
                     self.lens.bake(gpu, bytemuck::bytes_of(params), 1);
                     self.lens.bake(gpu, bytemuck::bytes_of(params), 2);
+                    self.lens.bake(gpu, bytemuck::bytes_of(params), 4);
                     // The Milky Way is dear to bake, so kept on disk.
                     self.lens.bake_kept(
                         gpu,
@@ -1660,13 +1662,14 @@ impl Porthole {
                 Self::mist_colour(&light),
                 smooth(0.0, 0.6 * MIST_OUT, into),
             );
-            // The edge, a little ragged, from past the rim to the middle.
-            let edge = 1.3 * (1.0 - smooth(0.5, MIST_OUT, into));
+            // The edge, billowing, from past the rim to nothing.
+            let edge = 1.75 - 2.15 * smooth(0.0, MIST_OUT, into);
             (1.0, edge, colour)
         } else {
             (0.0, 0.0, [0.0; 3])
         };
-        let misted = mist_level > 0.0 && mist_edge > 0.0;
+        let misted = mist_level > 0.0 && mist_edge > -0.4;
+        let veiled = if mist_edge > 2.0 { mist_level } else { 0.0 };
         // The stars fade out before the mist comes and in after it has gone.
         let stars_through_mist =
             smooth(MIST_IN, MIST_IN + 3.0, left).min(smooth(MIST_OUT, MIST_OUT + 3.0, into));
@@ -1846,8 +1849,9 @@ impl Porthole {
             // it; its rounded trains are gentler than their heights, so
             // half as steep again.
             waves: [
-                4.0 * swell / long,
-                4.0 * chop / short,
+                // Smoothed over as the mist comes, which hides what is small.
+                4.0 * swell / long * (1.0 - 0.75 * veiled),
+                4.0 * chop / short * (1.0 - 0.9 * veiled),
                 1.0 / (long * 3.0),
                 1.0 / (short * 3.0),
             ],
@@ -1885,7 +1889,7 @@ impl Porthole {
                 band[1],
                 // Within this it is solid, its ragged edge too.
                 if mist_level > 0.998 {
-                    mist_edge - 0.36
+                    mist_edge - 0.72
                 } else {
                     0.0
                 },
