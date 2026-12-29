@@ -334,7 +334,8 @@ fn distant_vertex(v: ModelIn, p: vec3<f32>, given: ModelOut) -> ModelOut {
         return out;
     } else if (part == 19) {
         let terrace = abs(v.normal.z) > 0.7;
-        out.tone = atan2(v.position.y, v.position.x) * select(f32(BASE_HAB_RADIUS), r, terrace);
+        // Round from where `fs_habitat` counts it, so their mullions meet.
+        out.tone = atan2(p.y, p.x) * select(f32(BASE_HAB_RADIUS), r, terrace);
         out.size = select(0.0, 1.0, terrace);
         return out;
     } else if (part == 17) {
@@ -358,6 +359,19 @@ fn distant_vertex(v: ModelIn, p: vec3<f32>, given: ModelOut) -> ModelOut {
     return out;
 }
 
+// The windows of a wall far off, `h` up it, floors `floor_h` high: how much
+// of it they take up here (`size` of each floor; none on the plant floors,
+// as `hab_facade` has them), and how bright this floor's are, some more lit
+// than others until floors are finer than a pixel.
+fn distant_floors(h: f32, floor_h: f32, size: f32, id: f32, px: f32) -> vec2<f32> {
+    let g = h / floor_h;
+    let cell = floor(g);
+    let fw = px / floor_h;
+    let plant = step(cell - floor(cell / 18.0) * 18.0, 0.5) * step(3.0, cell);
+    let own = fract(cell * 0.618 + id * 0.37);
+    return vec2<f32>(orbit_band(g - cell, size, fw) * (1.0 - plant), mix(0.7 + 0.6 * own, 1.0, smoothstep01(0.5, 1.4, fw)));
+}
+
 @fragment
 fn fs_distant(in: ModelOut) -> @location(0) vec4<f32> {
     let part = i32(in.part + 0.5);
@@ -368,8 +382,8 @@ fn fs_distant(in: ModelOut) -> @location(0) vec4<f32> {
     var colour = in.turn.rgb * light + in.look.rgb;
     if (part == 16) {
         let h = in.tone;
-        let pane = orbit_band(fract(h / in.turn.w), in.look.w, ft / in.turn.w) * in.size;
-        colour = mix(in.turn.rgb * light * (0.55 + 0.45 * smoothstep01(0.0, 30.0, h)), in.look.rgb, pane);
+        let floors = distant_floors(h, in.turn.w, in.look.w, in.ao * 255.0, ft);
+        colour = mix(in.turn.rgb * light * (0.55 + 0.45 * smoothstep01(0.0, 30.0, h)), in.look.rgb * floors.y, floors.x * in.size);
         // Its shopfronts.
         colour = mix(vec3<f32>(0.9, 0.7, 0.45), colour, select(1.0, 0.45, h < 4.6));
     } else if (part == 18) {
@@ -399,9 +413,9 @@ fn fs_distant(in: ModelOut) -> @location(0) vec4<f32> {
         let size = select(a.size, b.size, ring);
         let glassy = select(a.glassy, b.glassy, ring);
         let warm = select(a.warm * (a.lit_share + 0.1), b.warm * (b.lit_share + 0.1), ring) * 1.1;
-        let pane = orbit_band(fract(in.tone / floor_h), size.y, ft / floor_h) * size.x;
+        let floors = distant_floors(in.tone, floor_h, size.y, 0.0, ft);
         let share = select(a.lit_share, b.lit_share, ring) * 0.85 + 0.085;
-        colour = mix(select(a.albedo, b.albedo, ring) * light, hab_glass(light, 0.1, glassy) * (1.0 - share) + warm, pane);
+        colour = mix(select(a.albedo, b.albedo, ring) * light, (hab_glass(light, 0.1, glassy) * (1.0 - share) + warm) * floors.y, floors.x * size.x);
     }
     return vec4<f32>(base_haze(colour, length(in.toward)), 1.0);
 }
