@@ -599,6 +599,10 @@ fn sea_over(s: Sea, reflected: vec3<f32>) -> vec3<f32> {
 // bevel on it, and darkening into the thick glass towards it; `r` from
 // the middle.
 fn porthole_edge(inside: vec3<f32>, r: f32) -> vec3<f32> {
+    // None of it reaches further in.
+    if (r < 0.86) {
+        return inside;
+    }
     let pixel = u.frame.w;
     let shown = 1.0 - smoothstep(1.0 - 2.5 * pixel, 1.0, r);
     let thick = smoothstep(0.86, 1.0, r);
