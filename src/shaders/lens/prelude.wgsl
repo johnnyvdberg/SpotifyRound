@@ -48,6 +48,12 @@ fn vs_full(@builtin(vertex_index) index: u32) -> Varying {
     return out;
 }
 
+// The corner of a quad its vertex `index` is, each way 0 or 1: two triangles,
+// for what is drawn as instances of six vertices.
+fn quad_corner(index: u32) -> vec2<f32> {
+    return vec2<f32>(f32(index == 1u || index == 2u || index == 4u), f32(index == 2u || index == 4u || index == 5u));
+}
+
 // Pseudo-random in 0..1 for a cell. Keep `p` within a few hundred: past that
 // single floats lose the fraction this lives on.
 fn hash21(p: vec2<f32>) -> f32 {

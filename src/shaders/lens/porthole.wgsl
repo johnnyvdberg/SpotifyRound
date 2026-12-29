@@ -357,15 +357,17 @@ fn vs_flake(@builtin(vertex_index) index: u32, @builtin(instance_index) instance
     let soft = size * (0.9 - 0.25 * depth);
     // Drawn out a little along the way it falls, the nearest most.
     let reach = (size + soft) * vec2<f32>(1.7, 1.45);
-    let side = vec2<f32>(f32(index == 1u || index == 2u || index == 4u), f32(index == 2u || index == 4u || index == 5u));
+    let side = quad_corner(index);
     var out: Flake;
     out.off = (side * 2.0 - 1.0) * reach;
     out.look = vec4<f32>(size - soft, size + soft, 0.6 - 0.15 * depth, 0.7 + 0.1 * depth);
     // Off the level, onto the glass.
     let q = (at + out.off - fall) / scale;
     let p = vec2<f32>(u.view.x * q.x - u.view.y * q.y, u.view.x * q.y + u.view.y * q.x);
-    // Nothing of a cell without one.
-    out.position = select(vec4<f32>(0.0), vec4<f32>(p * u.frame.z / u.frame.xy, 0.0, 1.0), h.x >= 0.3);
+    // Nothing of a cell without one, nor of one all past the rim, where it
+    // would only be painted over.
+    let shown = h.x >= 0.3 && length((at - fall) / scale) < 1.06 + length(reach) / scale;
+    out.position = select(vec4<f32>(0.0), vec4<f32>(p * u.frame.z / u.frame.xy, 0.0, 1.0), shown);
     return out;
 }
 
@@ -1021,7 +1023,7 @@ struct DropVarying {
 @vertex
 fn vs_drop(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> DropVarying {
     let drop = u.drops[i];
-    let side = vec2<f32>(f32(index == 1u || index == 2u || index == 4u), f32(index == 2u || index == 4u || index == 5u));
+    let side = quad_corner(index);
     let low = drop.xy - drop.z - u.frame.w;
     let high = drop.xy + vec2<f32>(drop.z, drop.z + drop.w) + u.frame.w;
     let at = mix(low, high, side) * u.frame.z / u.frame.xy;

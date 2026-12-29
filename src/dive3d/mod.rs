@@ -898,8 +898,6 @@ struct Through {
 }
 
 impl Through {
-    const WHOLE: [f32; 4] = [-1.0, -1.0, 1.0, 1.0];
-
     fn new(pose: &Pose, shows: Option<[f32; 4]>) -> Self {
         let [right, up, out] = pose.basis;
         let [left, low, far, high] = shows.unwrap_or_default().map(|v| v * pose.view);
@@ -921,7 +919,7 @@ impl Through {
 
     /// Whether it all shows, as anywhere but in the salon.
     fn whole(&self) -> bool {
-        self.shows == Some(Self::WHOLE)
+        self.shows == Some(world::salon::WHOLE_VIEW)
     }
 
     /// Whether any of a ball at `p` may show.
@@ -3424,12 +3422,12 @@ impl Nautilus {
         let mut rebuilt = false;
         // From the salon, only what shows between the shutters.
         let shows = if self.skips(part::WHOLE_SEA) {
-            Some([-1.0, -1.0, 1.0, 1.0])
+            Some(world::salon::WHOLE_VIEW)
         } else {
             world::salon::sea_shows(&pose)
         };
         let through = Through::new(&pose, shows);
-        let mut tiles = if outside {
+        let around = if outside {
             self.terrain.update(&world, |slot, points| {
                 let at = slot as usize * terrain::VERTICES * std::mem::size_of::<terrain::Point>();
                 gpu.queue
@@ -3439,6 +3437,9 @@ impl Nautilus {
         } else {
             Vec::new()
         };
+        // Those drawn; the light map takes them all, as what stands on a tile
+        // out of view may itself be in it.
+        let mut tiles = around.clone();
         if !through.whole() {
             self.terrain.seen(&mut tiles, |p, r| through.sees(p, r));
         }
@@ -3460,7 +3461,7 @@ impl Nautilus {
                     (world.pose.pos[1] - c[1]).hypot(world.pose.pos[2] - c[2]) < world::TUNNEL * 0.7
                 });
         // The seabed's light map, drawn only while a light reaches the
-        // seabed drawn: with none, `vs_terrain` reads nothing and the map's
+        // seabed and any of the sea shows: with none, `vs_terrain` reads nothing and the map's
         // passes are left out. Without it the models take every light
         // through their loop (`Frame::model_lights`).
         let middle = FloorLight::middle(world.pose.pos);
@@ -3471,7 +3472,8 @@ impl Nautilus {
                 .upload(&gpu.queue, middle, &self.frame.lights)
         };
         let light_map = floor_lights > 0
-            && !tiles.is_empty()
+            && !around.is_empty()
+            && through.shows.is_some()
             && !self.skips(part::SEA)
             && !self.skips(part::TERRAIN);
         let mut uniforms = globals(&world, &self.frame, light_map);
@@ -3488,7 +3490,7 @@ impl Nautilus {
             self.floor_light.rebuilt();
         }
         let redraw_floor = light_map && {
-            let under = self.terrain.within(&tiles, middle, FLOOR_MAP_HALF);
+            let under = self.terrain.within(&around, middle, FLOOR_MAP_HALF);
             self.floor_light.floor(middle, under)
         };
         if !light_map {

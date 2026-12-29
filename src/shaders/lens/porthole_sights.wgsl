@@ -16,9 +16,7 @@ struct SightVarying {
 @vertex
 fn vs_sight(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> SightVarying {
     let r = u.shapes[i].area;
-    let high_x = v == 1u || v == 2u || v == 4u;
-    let high_y = v == 2u || v == 4u || v == 5u;
-    let corner = vec2<f32>(select(r.x, r.z, high_x), select(r.y, r.w, high_y));
+    let corner = mix(r.xy, r.zw, quad_corner(v));
     var out: SightVarying;
     out.position = vec4<f32>(corner * u.frame.z / u.frame.x, 0.0, 1.0);
     out.index = i;
@@ -49,9 +47,7 @@ struct BitVarying {
 
 // The corner of a quad vertex `v` is, each way -1 or 1.
 fn corner(v: u32) -> vec2<f32> {
-    let high_x = v == 1u || v == 2u || v == 4u;
-    let high_y = v == 2u || v == 4u || v == 5u;
-    return vec2<f32>(select(-1.0, 1.0, high_x), select(-1.0, 1.0, high_y));
+    return quad_corner(v) * 2.0 - 1.0;
 }
 
 fn on_glass(q: vec2<f32>) -> vec4<f32> {

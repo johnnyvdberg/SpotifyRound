@@ -365,15 +365,17 @@ fn windows(r: &Room, f: &mut Frame, [port, bow, stern]: [f32; 3]) {
     }
 }
 
+/// All of the view, as [`sea_shows`] gives it.
+pub const WHOLE_VIEW: [f32; 4] = [-1.0, -1.0, 1.0, 1.0];
+
 /// The part of the frame anything outside the salon can show in, as [left,
 /// bottom, right, top] of the view's -1 to 1: all of it at the glass; in the
 /// salon, a box round what its windows' openings leave between their
 /// shutters, or nothing. The walls hide the rest of the sea, so none of it
 /// need be drawn.
 pub fn sea_shows(pose: &Pose) -> Option<[f32; 4]> {
-    const WHOLE: [f32; 4] = [-1.0, -1.0, 1.0, 1.0];
     if !pose.indoors {
-        return Some(WHOLE);
+        return Some(WHOLE_VIEW);
     }
     let r = &Room::of(pose);
     let [port, bow, stern] = pose.shutters;
@@ -395,7 +397,7 @@ pub fn sea_shows(pose: &Pose) -> Option<[f32; 4]> {
             .sum::<f32>()
             * inward;
         if from < 0.08 {
-            return Some(WHOLE);
+            return Some(WHOLE_VIEW);
         }
         // Through the carved surround's opening (`porthole`), and between
         // the leaves outside it (`shutters`).

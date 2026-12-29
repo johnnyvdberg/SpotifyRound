@@ -122,7 +122,7 @@ struct Star {
 
 // A corner of the square from `low` to `high` on the sky, on the panel.
 fn on_glass(index: u32, low: vec2<f32>, high: vec2<f32>) -> vec4<f32> {
-    let side = vec2<f32>(f32(index == 1u || index == 2u || index == 4u), f32(index == 2u || index == 4u || index == 5u));
+    let side = quad_corner(index);
     let p0 = mix(low, high, side) - u.view.xy;
     return vec4<f32>(p0 * u.frame.z / u.frame.xy, 0.0, 1.0);
 }
