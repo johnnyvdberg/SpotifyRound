@@ -111,7 +111,8 @@ While the benchmark runs, and only then, the app profiles itself (`src/profiling
   tracy-capture -o bench.tracy -a 127.0.0.1   # on the Pi, then start the benchmark
   ```
 
-  The Tracy viewer's version must match the client's protocol, Tracy 0.12 (`tracy-client` 0.19).
+  The Tracy viewer's version must match the client's protocol, Tracy 0.15 (`tracy-client-sys` 0.31;
+  the 0.12 in `Cargo.toml` is `tracing-tracy`'s own version).
   Tracy's own sampling and context switches need root or `kernel.perf_event_paranoid` lowered;
   without them the zones still work.
 
