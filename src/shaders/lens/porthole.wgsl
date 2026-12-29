@@ -361,7 +361,7 @@ fn vs_flake(@builtin(vertex_index) index: u32, @builtin(instance_index) instance
 fn fs_flake(in: Flake) -> @location(0) vec4<f32> {
     let r = length(vec2<f32>(in.off.x * 0.9 + in.off.y * 0.35, in.off.y * in.look.w));
     let cover = (1.0 - smoothstep(in.look.x, in.look.y, r)) * in.look.z;
-    return vec4<f32>(encode(u.cloud_lit.rgb * 1.15).rgb, cover);
+    return vec4<f32>(encode(u.cloud_lit.rgb * 1.15).rgb, cover * inside(in.position.xy));
 }
 
 // The sky without what is sharp or quick in it, drawn ahead (`fs_heavens`):
@@ -399,7 +399,7 @@ fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
         col += light * far.a;
     }
     if (lightning_shown() && (EVENTS & 1u) != 0u) {
-        col += lightning(az, d.y) * far.a;
+        col += lightning(az, d.y, lights) * far.a;
     }
     if (fog()) {
         col += beacon(az, d.y);
@@ -491,10 +491,20 @@ fn beacon(az: f32, e: f32) -> vec3<f32> {
 
 // The lightning at bearing `az` and elevation (its sine) `e`: the bolt,
 // and the flash lighting the cloud round it, but for how much of it there is.
-fn lightning(az: f32, e: f32) -> vec3<f32> {
+// Its jags are lost in the sea's waves: there (`traced` false) it is a line
+// from its top to its foot.
+fn lightning(az: f32, e: f32, traced: bool) -> vec3<f32> {
     let towards = exp(-abs(az - 0.5 * (u.flash.z + u.flash.w)) * 3.0);
     var light = u.flash.y * towards;
-    if (az > u.flash.z - 0.03 && az < u.flash.w + 0.03) {
+    if (!traced) {
+        let last = u32(u.green.w);
+        let pair = u.bolt[last / 2u];
+        let foot = select(pair.xy, pair.zw, (last & 1u) == 1u);
+        let top = u.bolt[0].xy;
+        let k = clamp((top.y - e) / max(top.y - foot.y, 1e-4), 0.0, 1.0);
+        let near = abs(az - mix(top.x, foot.x, k));
+        light += u.flash.x * (exp(-near / 0.0022) * 3.0 + exp(-near / 0.012) * 0.4);
+    } else if (az > u.flash.z - 0.03 && az < u.flash.w + 0.03) {
         var near = 1e3;
         let at = vec2<f32>(az, e);
         // Its points are evenly spaced down to the sea: only the segments
@@ -645,6 +655,12 @@ fn ring(index: u32, i: u32, inner: f32, outer: f32) -> vec2<f32> {
     return vec2<f32>(cos(a), sin(a)) * mix(inner, outer / cos(half), side.y);
 }
 
+// Whether a pixel is on the glass, or under the ring round it: 1 or 0.
+fn inside(position: vec2<f32>) -> f32 {
+    let p = field_position(position, u.frame);
+    return step(dot(p, p), 1.05);
+}
+
 fn round_glass(p: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(p * u.frame.z / u.frame.xy, 0.0, 1.0);
 }
@@ -656,7 +672,13 @@ fn round_glass(p: vec2<f32>) -> vec4<f32> {
 fn part(index: u32, i: u32, sea: bool) -> vec4<f32> {
     var q = level(ring(index, i, max(u.mist_edge.w - 0.02, 0.0), 1.003));
     let horizon = -u.view.w / (u.view.z * u.optics.x);
-    q.y = select(max(q.y, horizon), min(q.y, horizon + 2.0 * u.frame.w), sea);
+    let line = horizon + select(0.0, 2.0 * u.frame.w, sea);
+    if ((q.y > line) == sea) {
+        // To where its circle meets the horizon, so the two parts leave no
+        // gap between them at the rim.
+        let reach = sqrt(max(dot(q, q) - line * line, 0.0));
+        q = vec2<f32>(select(-reach, reach, q.x > 0.0), line);
+    }
     return round_glass(unlevel(q));
 }
 
@@ -1017,7 +1039,7 @@ fn vs_rain(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
 @fragment
 fn fs_rain(in: Streak) -> @location(0) vec4<f32> {
     let across = 1.0 - abs(in.across);
-    return vec4<f32>(encode(u.cloud_lit.rgb * 1.3).rgb, 0.2 * across * across);
+    return vec4<f32>(encode(u.cloud_lit.rgb * 1.3).rgb, 0.2 * across * across * inside(in.position.xy));
 }
 
 // The sea and the sky as field point `bent` shows them, in linear light:
@@ -1068,7 +1090,7 @@ fn vs_drop(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -
 @fragment
 fn fs_drop(in: DropVarying) -> @location(0) vec4<f32> {
     let drop = drop_at(field_position(in.position.xy, u.frame), in.drop);
-    if (drop.shade == 0.0) {
+    if (drop.shade == 0.0 || inside(in.position.xy) == 0.0) {
         discard;
     }
     return glass(field_position(in.position.xy, u.frame), drop, EITHER);

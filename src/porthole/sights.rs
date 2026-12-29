@@ -39,7 +39,10 @@ pub enum Kind {
     Halo,
     Bow,
     Flash,
+    Glow,
+    Ash,
     Volcano,
+    Ember,
     Scenery,
     Town,
     Shine,
@@ -65,7 +68,7 @@ pub enum Kind {
 }
 
 /// Each kind's vertex and fragment entry points, in [`Kind`]'s order.
-pub const KINDS: [(&str, &str); 30] = [
+pub const KINDS: [(&str, &str); 33] = [
     ("vs_sight", "fs_sight_comet"),
     ("vs_sight", "fs_sight_eclipse"),
     ("vs_sight", "fs_sight_fireball"),
@@ -73,7 +76,10 @@ pub const KINDS: [(&str, &str); 30] = [
     ("vs_sight", "fs_sight_halo"),
     ("vs_sight", "fs_sight_bow"),
     ("vs_sight", "fs_sight_flash"),
+    ("vs_sight", "fs_sight_glow"),
+    ("vs_sight", "fs_sight_ash"),
     ("vs_sight", "fs_sight_volcano"),
+    ("vs_sight", "fs_sight_ember"),
     ("vs_sight", "fs_sight_scenery"),
     ("vs_sight", "fs_sight_town"),
     ("vs_sight", "fs_sight_shine"),
@@ -1009,22 +1015,42 @@ fn volcano(t: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let bearing = dice.range(0.1, 0.25) * dice.sign();
     let half = dice.range(0.3, 0.36);
     let height = dice.range(0.13, 0.17);
-    let (Some(foot), Some(top), Some(low)) = (
-        eye.toward(bearing, 0.0),
-        eye.toward(bearing, 0.56),
-        eye.toward(bearing, -0.2),
-    ) else {
-        return;
+    let seed = dice.range(0.0, 100.0);
+    // Lightning in the ash, now and then: how bright, and how high.
+    let strike = (t * 1.7).floor();
+    let mut bolt = Dice::new(u64::from(strike.to_bits()) ^ (u64::from(seed.to_bits()) << 32));
+    let flash = if bolt.next() > 0.8 {
+        (-(t * 1.7 - strike) * 5.0).exp()
+    } else {
+        0.0
     };
-    let middle = [foot[0], (top[1] + low[1]) * 0.5];
-    if let Some(shape) = eye.shape(
-        middle,
-        [half * 1.12 / LENS, (top[1] - low[1]) * 0.5],
-        [bearing, half, height, t % 1000.0],
-        [dice.range(0.0, 100.0), 0.0, 0.0, 0.0],
-        [0.0; 4],
-    ) {
-        out.push((Kind::Volcano, shape));
+    let a = [bearing, half, height, t % 1000.0];
+    let b = [seed, 0.0, 0.0, 0.0];
+    let c = [flash, 0.10 + 0.1 * bolt.next(), 0.0, 0.0];
+    let vent = height * 0.84;
+    // Each from and to: radians from the crater, the sine of an elevation.
+    for (kind, [x0, x1], [e0, e1]) in [
+        (Kind::Glow, [-0.31, 0.31], [0.0, vent + 0.38]),
+        (Kind::Ash, [-0.12, 0.5], [vent - 0.02, vent + 0.43]),
+        (Kind::Volcano, [-half, half], [0.0, height]),
+        (Kind::Ember, [-0.27, 0.27], [-0.2, 0.0]),
+    ] {
+        let mut low = [f32::MAX; 2];
+        let mut high = [f32::MIN; 2];
+        for (x, e) in [(x0, e0), (x0, e1), (x1, e0), (x1, e1), (0.0, e0), (0.0, e1)] {
+            let Some(at) = eye.toward(bearing + x, e) else {
+                return;
+            };
+            for k in 0..2 {
+                low[k] = low[k].min(at[k] - 0.004);
+                high[k] = high[k].max(at[k] + 0.004);
+            }
+        }
+        let middle = [(low[0] + high[0]) * 0.5, (low[1] + high[1]) * 0.5];
+        let size = [(high[0] - low[0]) * 0.5, (high[1] - low[1]) * 0.5];
+        if let Some(shape) = eye.shape(middle, size, a, b, c) {
+            out.push((kind, shape));
+        }
     }
 }
 
