@@ -2020,7 +2020,7 @@ fn fs_model(in: ModelOut) -> @location(0) vec4<f32> {
         }
     } else if (MODEL >= 6) {
         // A starbase's meshes have entry points of their own (`fs_base`,
-        // `fs_plating`).
+        // `fs_plating`, `fs_habitat`).
         colour = in.lit.rgb;
     } else {
         // Debris: torn plates of hull, the derelict's grey or a fleet's own

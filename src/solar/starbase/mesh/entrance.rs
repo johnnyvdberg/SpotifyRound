@@ -1,26 +1,32 @@
 //! The entrance: from the mouth, a kilometre across the middle, a pit
-//! stepped down a kilometre to the tunnel's bore, built for ships far
+//! stepped down a kilometre to the airlock's doors, built for ships far
 //! larger than this one. Each step's riser is a ring of lit floors and its
 //! tread a landing with lamps along its edge; lines of lamps run down it to
-//! the bore. Round the rim a hazard ring on a broad apron, and eight
+//! the doors. Round the rim a hazard ring on a broad apron, and eight
 //! pylons standing over it, a beacon on each.
 
 use glam::Vec3;
 use std::f32::consts::TAU;
 
 use super::super::super::models::part;
-use super::super::super::tour::starbase::{BORE, FUNNEL, FUNNEL_TOP};
-use super::tunnel::{DECK, DIVISIONS, deck, division_angle};
+use super::super::super::tour::starbase::{FUNNEL, FUNNEL_TOP, THROAT};
 use super::{Builder, neon, parts, round};
 
 /// Steps down the pit.
 const STEPS: usize = 9;
+/// Divisions round it.
+const DIVISIONS: usize = 64;
+
+fn division_angle(i: usize) -> f32 {
+    i as f32 * TAU / DIVISIONS as f32
+}
+
 /// How far out the apron reaches, where the city's floor begins.
 pub const APRON: f32 = FUNNEL_TOP as f32 + 260.0;
 
 pub(super) fn entrance(b: &mut Builder) {
     let depth = FUNNEL as f32;
-    let (top, bore) = (FUNNEL_TOP as f32, BORE as f32);
+    let (top, bore) = (FUNNEL_TOP as f32, THROAT as f32);
     let radius = |k: usize| bore + (top - bore) * (1.0 - k as f32 / STEPS as f32).powf(1.5);
     let level = |k: usize| depth * k as f32 / STEPS as f32;
     for k in 0..STEPS {
@@ -107,25 +113,6 @@ pub(super) fn entrance(b: &mut Builder) {
                 parts::LIGHT,
             );
         }
-    }
-    // The end of the tunnel's deck, closing the bore below it.
-    b.tone = 255;
-    let (floor, _) = deck();
-    for i in DECK.0..DECK.1 {
-        let (p0, p1) = (
-            round(bore, division_angle(i), depth),
-            round(bore, division_angle(i + 1), depth),
-        );
-        b.flat(
-            [
-                p0,
-                p1,
-                Vec3::new(p1.x, floor, depth),
-                Vec3::new(p0.x, floor, depth),
-            ],
-            -Vec3::Z,
-            part::ACCENT,
-        );
     }
     // The rim's hazard ring and the apron round it, facing out of the mouth.
     b.tone = 255;

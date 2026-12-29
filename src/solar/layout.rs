@@ -39,15 +39,31 @@ pub const EV_HIT: usize = 11;
 /// A battle's ships this frame, two rows each.
 pub const EV_FLEET: usize = 12;
 /// A starbase (`starbase::scene`), four rows: whether it is drawn (0 not,
-/// 1 over the world it stands on, 2 alone, 3 alone with the ship's own bow
-/// in the frame), seconds into the visit, its maps' seed and the green of
-/// the dock's lights once serviced; the entrance's depth, the tunnel's
-/// length, its bend and its bore; a segment's length, the first segment
-/// with panes drawn, how many, and where the port begins; the way to the
-/// star in the base's frame, and how far its depth resolves well.
+/// 1 over the world it stands on, 2 alone), seconds into the visit, its
+/// seed and the green of the bay's lights once serviced; where the arc
+/// light is and how bright; one unused; the way to the star in the base's
+/// frame, and how far its depth resolves well.
 pub const EV_BASE: usize = EV_FLEET + 2 * BATTLE_SHIPS;
 /// Every row.
 pub const EV_ROWS: usize = EV_BASE + 4;
+
+/// A starbase below its entrance, metres in from the mouth: its outer and
+/// inner doors, where the habitat begins and ends; how far the airlock's
+/// walls stand from the axis, the habitat's radius and the bay's; the city's
+/// blocks round and along and their streets' widths; half a light trough's
+/// width.
+pub const BASE_DOOR: i64 = 1000;
+pub const BASE_LOCK: i64 = 1600;
+pub const BASE_THROAT: i64 = 220;
+pub const BASE_HAB_START: i64 = 1750;
+pub const BASE_HAB_END: i64 = 7750;
+pub const BASE_HAB_RADIUS: i64 = 1400;
+pub const BASE_BAY_RADIUS: i64 = 300;
+pub const BASE_BLOCK_ROUND: i64 = 110;
+pub const BASE_BLOCK_ALONG: i64 = 125;
+pub const BASE_STREET_ROUND: i64 = 16;
+pub const BASE_STREET_ALONG: i64 = 20;
+pub const BASE_TROUGH: i64 = 100;
 
 /// Sides of the star's glare polygon (`vs_glare`).
 pub const GLARE_SIDES: u32 = 32;
@@ -109,6 +125,18 @@ pub const WESL: &[(&str, i64)] = &[
     ("GATE_SIDES", GATE_SIDES as i64),
     ("HIT_SIDES", HIT_SIDES as i64),
     ("COARSE", COARSE as i64),
+    ("BASE_DOOR", BASE_DOOR),
+    ("BASE_LOCK", BASE_LOCK),
+    ("BASE_THROAT", BASE_THROAT),
+    ("BASE_HAB_START", BASE_HAB_START),
+    ("BASE_HAB_END", BASE_HAB_END),
+    ("BASE_HAB_RADIUS", BASE_HAB_RADIUS),
+    ("BASE_BAY_RADIUS", BASE_BAY_RADIUS),
+    ("BASE_BLOCK_ROUND", BASE_BLOCK_ROUND),
+    ("BASE_BLOCK_ALONG", BASE_BLOCK_ALONG),
+    ("BASE_STREET_ROUND", BASE_STREET_ROUND),
+    ("BASE_STREET_ALONG", BASE_STREET_ALONG),
+    ("BASE_TROUGH", BASE_TROUGH),
 ];
 
 #[cfg(test)]

@@ -96,8 +96,8 @@ forces one; `cargo test --release solar::tests::encounters -- --ignored` shoots 
 ## Starbases
 
 About one system in four has a starbase, visited in place of an orbit (`src/solar/tour/starbase.rs`
-times the visit; `src/solar/starbase/` draws it; the plan it grew from is
-[starbase-plan.md](starbase-plan.md), the city generator [starbase-city-algorithm.md](starbase-city-algorithm.md)).
+times the visit; `src/solar/starbase/` draws it; [starbase-plan.md](starbase-plan.md) is the plan it
+grew from).
 A giant's largest moon is made a living world, 900 to 1,600 km in radius, its cities grown into
 megacities; the base is a megastructure standing thirty kilometres over it: a dish sixty kilometres
 across with the mouth at its middle, a rim of lit floors, an underside drawn in to a stem down to the
@@ -114,16 +114,17 @@ has priority (a medical frigate with casualties aboard, an ore hauler with its r
 a colony ark too big to wait…): the clearance says to hold, a HOLD step keeps the ship circling in
 its orbit, and the other ship's engines are seen going in first.
 
-Then down the stepped entrance into the airlock, and along a tunnel whose windows look out on the
-world inside the base, a cylinder kilometres across with its towns, roads and traffic on its inner
-face (`fs_pane` traces it; `starbase/world.rs`, `city.rs` and `roads.rs` place what stands in it);
-into the port at the tunnel's end, out in the open of that world, where ships lie moored along
-catwalks. The ship settles into its cradle, the clamps close with a jolt, and arms reach over the
-nose: a welder's arc throwing sparks, a fuel coupling, a scanner's line, while the SERVICE panel
-ticks through hull plating, coolant, reaction mass, the drive's coil and nav sync (and puts right
-what went wrong aboard earlier in the visit). Then it undocks and crosses the whole world along its
-axis to a second airlock in the far wall, and leaves from the far side of the base, climbing back
-into orbit; the tour goes on from there.
+Then down the stepped entrance to the doors, which open ahead of the ship, through an airlock of lit
+frames, and into the habitat: a cylinder six kilometres long and nearly three across with a city on
+its inner wall, all the way round (`starbase/mesh/habitat.rs`). The buildings are real geometry, in
+blocks between streets, in three bands with a trough of light between each; `fs_habitat`
+(`starbase/habitat.wesl`) draws their windows, shopfronts, street lamps and cars. A band of city is
+one of four meshes, each with a plainer one for far off. The ship flies low over it to the bay in the
+far end wall and settles into its cradle; the clamps close with a jolt, and arms reach over the nose:
+a welder's arc throwing sparks, a fuel coupling, a scanner's line, while the SERVICE panel ticks
+through hull plating, coolant, reaction mass, the drive's coil and nav sync (and puts right what went
+wrong aboard earlier in the visit). Then it backs out, turns about, rolls over the second band of city
+on its way back to the airlock, and climbs out of the mouth into orbit; the tour goes on from there.
 
 `SOLAR_STARBASE=1` puts a starbase in every system with a giant (`hold`: traffic always has priority;
 `clear`: never); `cargo test --release solar::tests::starbase -- --ignored` shoots a visit, and

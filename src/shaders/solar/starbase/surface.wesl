@@ -1,68 +1,45 @@
 // The starbase's surfaces (`starbase::mesh`), family 6 of the models: what
 // lights each place in it, and each part's look.
 
+import package::solar::noise::{PI, TAU};
 import package::solar::frame::{hash_cell, params, smoothstep01};
 import package::solar::encounter::{MODEL, ModelOut, ev_ship, ev_t, quat_rotate};
-import package::solar::starbase::common::{base_bend, base_fog, base_haze};
-import package::solar::starbase::pane::{city_map, city_sampler};
-import package::solar::starbase::world::{METAL_LAYER, SURFACE_LAYER, SURFACE_SIDE};
-import package::solar::starbase::pane::WORLD_HAZE;
-import constants::EV_BASE;
+import package::solar::starbase::common::{base_fog, base_haze};
+import package::solar::starbase::habitat::hab_light;
+import package::solar::starbase::maps::{
+    METAL_LAYER, SURFACE_LAYER, SURFACE_SIDE, base_maps, base_sampler,
+};
+import constants::{BASE_BAY_RADIUS, BASE_DOOR, BASE_HAB_END, BASE_HAB_START, BASE_THROAT, EV_BASE};
 
 // The light at `p` facing `n`, worked out at the meshes' vertices
-// (`vs_model`): its colour, and how far the tunnel's ribs pool it (0 not
-// at all, 1 wholly: `base_lit` does that part per pixel, as a segment's
-// wall has vertices only at its ends). Above the mouth, the star and the
-// sky's little; down the entrance, its rings of lights; in the tunnel the
-// lit rings at each rib; outside the tunnel's wall, in the hollow, the
-// city's glow, cyan and magenta by turns, and its lamps overhead; in the
-// port its ceiling's panels, greener round the ship's dock once it is
-// serviced.
+// (`vs_model`). Above the mouth, the star and the sky's little; down the
+// entrance, its rings of lights; in the airlock, its frames' all round; in
+// the habitat, its troughs' (`hab_light`); in the bay its ceiling's panels,
+// greener once the ship is serviced; and the welder's arc where it is
+// struck.
 fn base_light(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
-    let row = params.ev[EV_BASE + 1];
-    let segs = params.ev[EV_BASE + 2];
+    let r = length(p.xy);
+    let toward = -vec3<f32>(p.xy, 0.0) / max(r, 1.0);
     if (p.z < 0.0) {
         let sun = params.ev[EV_BASE + 3].xyz;
         return vec4<f32>(vec3<f32>(1.0, 0.96, 0.9) * max(dot(n, sun), 0.0) + vec3<f32>(0.035, 0.045, 0.07), 0.0);
     }
-    if (p.z < row.x) {
-        let r = vec3<f32>(p.x, p.y, 0.0);
-        let toward = -r / max(length(r), 1.0);
+    if (p.z < f32(BASE_DOOR) - 1.0) {
         return vec4<f32>(vec3<f32>(0.72, 0.8, 0.95) * (0.2 + 0.4 * max(dot(n, toward), 0.0) + 0.25 * max(-n.z, 0.0)), 0.0);
     }
-    // The world's own towers, far out from the axis: the strip suns' light
-    // from the axis' side, so their roofs and the faces turned to it are
-    // bright and the rest in shade.
-    let out = vec3<f32>(p.x - 200.0, p.y, 0.0);
-    if (dot(out, out) > 4e6) {
-        return vec4<f32>(WORLD_HAZE * 0.6 + vec3<f32>(0.95, 0.94, 0.9) * (0.28 + 0.6 * max(-dot(n, normalize(out)), 0.0)), 0.0);
+    if (p.z < f32(BASE_HAB_START) + 1.0 && (r < f32(BASE_THROAT) * 1.1 || p.z < f32(BASE_HAB_START) - 1.0)) {
+        return vec4<f32>(vec3<f32>(0.75, 0.8, 0.9) * (0.25 + 0.6 * max(dot(n, toward), 0.0) + 0.3 * max(-n.z, 0.0)), 0.0);
     }
-    if (p.z < segs.w) {
-        let r = vec3<f32>(p.x - base_bend(p.z), p.y, 0.0);
-        let far = length(r);
-        let toward = -r / max(far, 1.0);
-        if (far < row.w + 14.0) {
-            return vec4<f32>(vec3<f32>(0.85, 0.9, 1.0) * (0.3 + 0.5 * max(dot(n, toward), 0.0)), 1.0);
-        }
-        return vec4<f32>(WORLD_HAZE + vec3<f32>(0.9, 0.92, 1.0) * (0.25 + 0.25 * max(-dot(n, toward), 0.0) + 0.2 * abs(n.y)), 0.0);
+    if (p.z < f32(BASE_HAB_END) - 1.0 || (p.z < f32(BASE_HAB_END) + 1.0 && r > f32(BASE_BAY_RADIUS) + 1.0)) {
+        return vec4<f32>(hab_light(p, n), 0.0);
     }
-    // The port, out in the open: the strip suns' light from all round.
-    let green = params.ev[EV_BASE].w * exp(-length(p - vec3<f32>(row.z, 0.0, segs.w + 520.0)) / 300.0);
-    let sky = mix(vec3<f32>(0.95, 0.96, 1.0), vec3<f32>(0.55, 1.0, 0.7), green * 0.5);
-    return vec4<f32>(WORLD_HAZE + sky * (0.3 + 0.3 * abs(n.y) + 0.2 * abs(n.x)), 0.0);
-}
-
-// The light on a pixel at `p` facing `n`, from its vertices' (`lit`): the
-// tunnel's pooled round its ribs.
-fn base_lit(lit: vec4<f32>, p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    let rib = abs(fract((p.z - params.ev[EV_BASE + 1].x) / params.ev[EV_BASE + 2].x) - 0.5) * 2.0;
-    let light = lit.rgb * (1.0 - lit.w * 0.6 * (1.0 - rib * rib));
-    return light;
-}
-
-// A neon's colour: cyan, magenta or amber.
-fn neon(k: f32) -> vec3<f32> {
-    return select(select(vec3<f32>(1.0, 0.25, 0.85), vec3<f32>(0.2, 0.9, 1.0), k < 1.0), vec3<f32>(1.0, 0.6, 0.15), k >= 2.0);
+    let panel = mix(vec3<f32>(0.85, 0.88, 0.95), vec3<f32>(0.6, 1.0, 0.75), params.ev[EV_BASE].w * 0.4);
+    var light = panel * (0.12 + 0.45 * max(n.y, 0.0) + 0.2 * max(dot(n, toward), 0.0));
+    let arc = params.ev[EV_BASE + 1];
+    let d = arc.xyz - p;
+    let near = dot(d, d);
+    light += vec3<f32>(0.6, 0.75, 1.0) * arc.w * max(dot(n, d * inverseSqrt(near + 1e-4)), 0.0) * 600.0 / (near + 300.0);
+    return vec4<f32>(light, 0.0);
 }
 
 // Lights in cells `g`, a `share` of them lit, finer than a pixel their
@@ -84,7 +61,7 @@ const LAMPLIGHT: vec3<f32> = vec3<f32>(1.0, 0.84, 0.6);
 @fragment
 fn fs_plating(in: ModelOut) -> @location(0) vec4<f32> {
     let q = in.local.xy * in.size;
-    let surface = textureSample(city_map, city_sampler, q / SURFACE_SIDE + 0.5, SURFACE_LAYER);
+    let surface = textureSample(base_maps, base_sampler, q / SURFACE_SIDE + 0.5, SURFACE_LAYER);
     let colour = surface.rgb * 2.0 * in.lit.rgb + vec3<f32>(0.7, 0.85, 1.0) * surface.a * 1.3;
     return vec4<f32>(base_fog(colour, length(in.toward), ev_ship() - in.toward), 1.0);
 }
@@ -126,14 +103,12 @@ fn base_outside(q: vec3<f32>, n: vec3<f32>, part: i32, p: vec3<f32>, tone: f32, 
     return albedo * light + glow;
 }
 
-// A structure of the starbase or a craft in it (`models::BASE`), by part:
-// plating in panels, darker frames, lamps lit by themselves, hazard
-// stripes, neon in its colour (`tone`: a colour, the tunnel's guide
-// flowing in, a red beacon, or a berth's status from `look.x`), ships'
-// windows and engines (lit when `look.x` says they are under way). `q` is
-// the surface in its own frame, metres; `look.yzw` tints a craft's hull.
+// The airlock, the bay and its arms, and the craft in its berths
+// (`models::BASE`), by part: plating in panels, darker frames, lamps lit by
+// themselves, hazard stripes, windows, ships' engines (lit when `look.x`
+// says they are under way). `q` is the surface in its own frame, metres;
+// `look.yzw` tints a craft's hull.
 fn base_structure(q: vec3<f32>, n: vec3<f32>, part: i32, p: vec3<f32>, tone: f32, look: vec4<f32>, light: vec3<f32>, metal: f32) -> vec3<f32> {
-    let t = ev_t();
     var albedo = vec3<f32>(0.0);
     var glow = vec3<f32>(0.0);
     if (part < 2) {
@@ -142,30 +117,19 @@ fn base_structure(q: vec3<f32>, n: vec3<f32>, part: i32, p: vec3<f32>, tone: f32
         albedo = plating * metal;
     } else if (part == 2) {
         albedo = vec3<f32>(0.05, 0.05, 0.06);
-    } else if (part == 15) {
-        if (tone > 0.99) {
-            // A berth's status: amber, green or red.
-            glow = select(select(vec3<f32>(1.5, 0.75, 0.1), vec3<f32>(0.2, 1.5, 0.4), look.x > 0.5), vec3<f32>(1.6, 0.12, 0.08), look.x > 1.5);
-        } else if (tone > 0.9) {
-            // Red: a tail light, or a beacon blinking.
-            glow = vec3<f32>(1.6, 0.13, 0.08) * select(1.0, step(fract(t * 0.9 + p.x * 0.013), 0.3), tone > 0.96);
-        } else if (tone > 0.77) {
-            // The guide along the tunnel's deck: cyan, pulses flowing in.
-            let pulse = 1.0 - fract(t * 1.6 - p.z / 375.0);
-            glow = vec3<f32>(0.2, 0.8, 1.0) * (0.5 + 1.2 * pulse * pulse * pulse);
-        } else {
-            glow = neon(floor(tone * 4.0)) * 1.2;
-        }
     } else if (part == 11) {
         glow = vec3<f32>(1.1, 1.15, 1.25);
+        if (p.y < 2.0 - f32(BASE_THROAT) && p.z < f32(BASE_HAB_START)) {
+            // The guide along the airlock's floor: cyan, pulses flowing in.
+            let pulse = 1.0 - fract(ev_t() * 1.6 - p.z / 375.0);
+            glow = vec3<f32>(0.2, 0.8, 1.0) * (0.5 + 1.2 * pulse * pulse * pulse);
+        }
     } else if (part == 12) {
         albedo = mix(vec3<f32>(0.03), vec3<f32>(0.8, 0.6, 0.05), step(0.5, fract((q.x + q.y + q.z) * 0.25)));
     } else if (part == 7) {
-        // Windows in a row: a ship's, a cabin's, or a tower's (dimmer by
-        // its tone, for a town far off; brighter in a city's core, its
-        // `look.x` negative).
+        // Windows in a row: a ship's, or the bay's control room's.
         let pane = step(0.2, fract(q.y * 0.2)) * step(0.25, fract((q.z + q.x) * 0.13));
-        glow = vec3<f32>(1.0, 0.82, 0.55) * (0.12 + 0.7 * pane) * tone * (1.0 - 1.2 * min(look.x, 0.0));
+        glow = vec3<f32>(1.0, 0.82, 0.55) * (0.12 + 0.7 * pane) * tone;
         albedo = vec3<f32>(0.02);
     } else {
         // A ship's engines and lamps: dim at rest, bright under way.
@@ -193,7 +157,7 @@ fn base_metal(q: vec3<f32>, n: vec3<f32>, part: i32, span: f32) -> f32 {
     let deck = part == 0 && a.y > 0.7;
     let tile = select(select(span, span * 0.6, part == 1), span * 0.35, deck);
     // The layer holds each photograph four times across and twice down.
-    let metal = textureSample(city_map, city_sampler, uv / tile * vec2<f32>(0.25, 0.5), METAL_LAYER).rgb;
+    let metal = textureSample(base_maps, base_sampler, uv / tile * vec2<f32>(0.25, 0.5), METAL_LAYER).rgb;
     // Each one's own mean brought to 1.
     return select(select(metal.r * 3.6, metal.g * 9.5, part == 1), metal.b * 6.3, deck);
 }
@@ -317,7 +281,6 @@ fn fs_base(in: ModelOut) -> @location(0) vec4<f32> {
         return vec4<f32>(base_fog(colour, length(in.toward), at), 1.0);
     }
     let metal = base_metal(q, n, part, 14.0);
-    let colour = base_structure(q, n, part, at, in.ao, in.look, base_lit(in.lit, at, n), metal);
-    // What is not within the tunnel's wall stands out in the world.
-    return vec4<f32>(base_haze(colour, length(in.toward), at, 1.0 - in.lit.w), 1.0);
+    let colour = base_structure(q, n, part, at, in.ao, in.look, in.lit.rgb, metal);
+    return vec4<f32>(base_haze(colour, length(in.toward)), 1.0);
 }

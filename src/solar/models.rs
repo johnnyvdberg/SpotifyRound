@@ -33,7 +33,7 @@ use glam::Vec3;
 use super::system::Rng;
 
 /// Bumped whenever a model's shape changes, so stale caches are rebuilt.
-pub const GENERATOR: u32 = 20;
+pub const GENERATOR: u32 = 21;
 /// Variants of each ship design and role.
 pub const VARIANTS: u32 = 3;
 /// Ship designs: as `voyage::FACTIONS`.
@@ -85,9 +85,9 @@ pub struct Instance {
 
 /// The families of models, each with a pipeline of its own (`MODEL` in
 /// `encounter.wesl`): rocks, star gates, hive cubes, ring
-/// stations, debris and a starbase's four.
-pub const FAMILIES: [&str; 9] = [
-    "rock", "gate", "hive", "ring", "debris", "base", "surface", "plating", "orbit",
+/// stations, debris and a starbase's five.
+pub const FAMILIES: [&str; 10] = [
+    "rock", "gate", "hive", "ring", "debris", "base", "surface", "plating", "orbit", "habitat",
 ];
 /// The families a starbase's meshes are drawn as, a shader each small
 /// enough for the Pi (`base_surface`): its structures and every craft in
@@ -100,6 +100,8 @@ pub const BASE_PLATING: u32 = 8;
 /// by the star, a shader of its own, which in the base's cost that one the
 /// Pi's four threads.
 pub const BASE_ORBIT: u32 = 9;
+/// Its habitat: the city in it and its end walls.
+pub const BASE_HABITAT: u32 = 10;
 
 impl Key {
     /// Its family's number (from 1, as `MODEL`); ships have their own
@@ -115,6 +117,7 @@ impl Key {
             Key::Base { piece } if super::starbase::mesh::orbiting(piece) => BASE_ORBIT,
             Key::Base { piece } if piece == super::starbase::mesh::piece::PLATING => BASE_PLATING,
             Key::Base { piece } if super::starbase::mesh::outside(piece) => BASE_SURFACE,
+            Key::Base { piece } if super::starbase::mesh::habitat(piece) => BASE_HABITAT,
             Key::Base { .. } => BASE,
         }
     }

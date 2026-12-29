@@ -5,8 +5,8 @@
 use super::super::super::system::{KM, Rng, Stop};
 use super::super::{Manoeuvre, Phase, Tour, add, clock, length, scale, sub, thousands};
 use super::{
-    BAY_SPEED, BERTH, Base, BaseStage, CONTACT, FLIP, HOLD, LOCK, METRE, SERVICE, Step, TUNNEL,
-    WORLD_LENGTH, doors, ease, far_wall, lock_depth, tunnel_end,
+    BERTH, Base, BaseStage, CONTACT, HAB_RADIUS, HOLD, LOCK, METRE, SERVICE, Step, dip, hab_end,
+    inbound_z, outbound_z,
 };
 
 impl Tour {
@@ -178,16 +178,10 @@ impl Tour {
         let (name, bay, corridor) = (&base.name, base.bay, base.corridor);
         match stage {
             BaseStage::Approach => self.approach_panel(base, local, t),
-            BaseStage::Airlock => coast(
-                "AIRLOCK",
-                format!(
-                    "Down the entrance into {name}'s lock: the outer door shut behind, the inner opened ahead."
-                ),
-            ),
             BaseStage::Tunnel => coast(
-                "TRANSIT TUNNEL",
+                "TRANSIT",
                 format!(
-                    "Down corridor {corridor} into {name}, the city's lights through the windows either side."
+                    "Through airlock {corridor} into {name}'s habitat, its city all round, to the bay at the far end."
                 ),
             ),
             BaseStage::Berth => coast(
@@ -198,26 +192,19 @@ impl Tour {
             BaseStage::Undock => coast(
                 "UNDOCKING",
                 format!(
-                    "Clamps released: lifting out of bay {bay} on thrusters, cleared on through."
+                    "Clamps released: backing out of bay {bay} on thrusters and turning about."
                 ),
             ),
-            BaseStage::Crossing => coast(
-                "CROSSING",
+            BaseStage::Outbound => coast(
+                "OUTBOUND",
                 format!(
-                    "On along the axis of {name}'s world, all {} km of it, to the lock in its far wall.",
-                    thousands(WORLD_LENGTH / 1000.0)
-                ),
-            ),
-            BaseStage::Egress => coast(
-                "FAR AIRLOCK",
-                format!(
-                    "Through the far wall's lock and up its entrance, out of the far side of {name}."
+                    "Back across the habitat to airlock {corridor}, cleared out by {name} control."
                 ),
             ),
             BaseStage::Climb => coast(
                 "DEPARTURE",
                 format!(
-                    "Out of {name}'s far side, climbing round it into orbit for {}.",
+                    "Out of {name}, climbing back into orbit for {}.",
                     self.after_base(stop)
                 ),
             ),
@@ -296,38 +283,20 @@ impl Tour {
                     ],
                 )
             }
-            BaseStage::Airlock => {
-                let [outer, inner] = doors(stage, local);
-                let door = |open: f64| {
-                    if open >= 1.0 {
-                        "open"
-                    } else if open <= 0.0 {
-                        "sealed"
-                    } else {
-                        "cycling"
-                    }
+            BaseStage::Tunnel => {
+                let z = inbound_z(local);
+                let place = if z < LOCK {
+                    "airlock".to_string()
+                } else if z < hab_end() {
+                    format!("habitat · {} m up", thousands(HAB_RADIUS - dip(z)))
+                } else {
+                    "bay".to_string()
                 };
                 (
-                    "AIRLOCK".into(),
+                    "TRANSIT".into(),
                     vec![
                         name,
-                        (
-                            "Depth".into(),
-                            format!("{} m", thousands(lock_depth(local))),
-                        ),
-                        ("Outer door".into(), door(outer).into()),
-                        ("Inner door".into(), door(inner).into()),
-                        ("Berth".into(), bay),
-                    ],
-                )
-            }
-            BaseStage::Tunnel => {
-                let z = ease(LOCK, 0.0, tunnel_end(), BAY_SPEED, TUNNEL, local);
-                (
-                    "TRANSIT TUNNEL".into(),
-                    vec![
-                        name,
-                        ("Depth".into(), format!("{} m", thousands(z))),
+                        ("Depth".into(), format!("{} m · {place}", thousands(z))),
                         ("Speed".into(), speed()),
                         ("Berth".into(), bay),
                         ("Docking in".into(), clock(left + BERTH)),
@@ -370,55 +339,14 @@ impl Tour {
                     ("Cleared by".into(), format!("{} control", base.name)),
                 ],
             ),
-            BaseStage::Crossing => {
-                let scene = self.base_view(stop, stage, local, t).scene;
-                let (ship, fold) = (scene.ship, scene.fold);
+            BaseStage::Outbound => {
+                let z = outbound_z(local);
                 (
-                    "CROSSING".into(),
+                    "OUTBOUND".into(),
                     vec![
                         name,
-                        (
-                            "Far wall in".into(),
-                            format!(
-                                "{} km",
-                                thousands((far_wall() - ship[2] - fold).max(0.0) / 1000.0)
-                            ),
-                        ),
+                        ("Mouth in".into(), format!("{} m", thousands(z.max(0.0)))),
                         ("Speed".into(), speed()),
-                        (
-                            "Corridor".into(),
-                            format!("axis · {corridor} cleared", corridor = base.corridor),
-                        ),
-                    ],
-                )
-            }
-            BaseStage::Egress => {
-                let [outer, inner] = doors(stage, local);
-                let door = |open: f64| {
-                    if open >= 1.0 {
-                        "open"
-                    } else if open <= 0.0 {
-                        "sealed"
-                    } else {
-                        "cycling"
-                    }
-                };
-                // Still in the lock as the scene turns: no speed to show.
-                let speed = if (local - FLIP).abs() < 0.3 {
-                    "0 m/s".into()
-                } else {
-                    speed()
-                };
-                (
-                    "FAR AIRLOCK".into(),
-                    vec![
-                        name,
-                        (
-                            "Door behind".into(),
-                            door(if local < FLIP { inner } else { 0.0 }).into(),
-                        ),
-                        ("Door ahead".into(), door(outer).into()),
-                        ("Speed".into(), speed),
                     ],
                 )
             }

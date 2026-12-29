@@ -624,16 +624,17 @@ impl Solar {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        // Inside a starbase, a flat placeholder for its
-                        // tunnel and bay: a dim steel blue.
+                        // Inside a starbase, its air.
                         load: wgpu::LoadOp::Clear(if inside {
-                            // The interior's fog (`base_fog`), linear.
-                            wgpu::Color {
-                                r: 0.012,
-                                g: 0.014,
-                                b: 0.024,
-                                a: 1.0,
-                            }
+                            // `base_fog` down the entrance, `base_haze` in
+                            // the habitat, linear.
+                            let deep = base.is_some_and(|b| b.ship[2] > tour::starbase::LOCK);
+                            let [r, g, b] = if deep {
+                                [0.045, 0.05, 0.068]
+                            } else {
+                                [0.012, 0.014, 0.024]
+                            };
+                            wgpu::Color { r, g, b, a: 1.0 }
                         } else {
                             wgpu::Color::BLACK
                         }),
@@ -904,8 +905,8 @@ impl Solar {
                 }
             }
             // A starbase: its meshes (nearest first; from outside, the city
-            // round its mouth, in front of the base itself), the tunnel's
-            // panes with the hollow behind them, then its lights and sparks.
+            // round its mouth, in front of the base itself), then its lights
+            // and sparks.
             if let Some(b) = base.as_ref() {
                 if let Some(meshes) = self.models.as_ref().filter(|_| !model_draws.is_empty()) {
                     pass.set_bind_group(2, &self.craters.1, &[]);
@@ -924,7 +925,7 @@ impl Solar {
                             pass.set_pipeline(&self.pipe(Pipe::Model(*family)).1);
                             // A starbase's own families read its maps.
                             let maps = if *family >= models::BASE {
-                                &self.city.1
+                                &self.base_maps.1
                             } else {
                                 &self.craters.1
                             };
@@ -934,26 +935,6 @@ impl Solar {
                         pass.draw_indexed(*first..*first + *count, *at, instances.clone());
                     }
                     pass.set_index_buffer(self.grid.slice(..), wgpu::IndexFormat::Uint16);
-                }
-                let (_, panes) = starbase::segments(b);
-                if panes > 0 {
-                    let (label, pipeline) = self.pipe(Pipe::BasePanes);
-                    pass.set_pipeline(pipeline);
-                    pass.set_bind_group(2, &self.city.1, &[]);
-                    let quads = panes * starbase::PANES;
-                    crate::gpu::counted_draw(
-                        &mut pass,
-                        label,
-                        0,
-                        0..starbase::PANE_VERTICES,
-                        0..quads,
-                    );
-                }
-                if starbase::world_shown(b) {
-                    let (label, pipeline) = self.pipe(Pipe::BaseShell);
-                    pass.set_pipeline(pipeline);
-                    pass.set_bind_group(2, &self.city.1, &[]);
-                    crate::gpu::counted_draw(&mut pass, label, 0, 0..18, 0..1);
                 }
                 if !fx_draws.is_empty() {
                     pass.set_vertex_buffer(0, self.effects.slice(..));
