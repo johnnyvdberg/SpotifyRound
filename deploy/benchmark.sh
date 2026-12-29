@@ -163,7 +163,7 @@ while [[ $(systemctl is-active "$KIOSK") =~ ^(active|activating|deactivating)$ ]
         break
     fi
     # The scene it is at, as it gets there.
-    scene=$(journalctl -u "$KIOSK" --since "@$started" -o cat --no-pager 2> /dev/null |
+    scene=$(journalctl -t cage --since "@$started" -o cat --no-pager 2> /dev/null |
         sed 's/\x1b\[[0-9;]*m//g' | grep -oE 'benchmark step scene=[A-Za-z]+' | tail -1 | cut -d= -f2 || true)
     if [[ -n $scene && $scene != "$last" ]]; then
         say "$scene ($c °C)"
@@ -179,7 +179,7 @@ home=$(getent passwd "${user:-$USER}" | cut -d: -f6)
 dir=${SPOTIFY_ROUND_CONFIG_DIR:-$home/.config/spotify-round}/diagnostics
 report=$(find "$dir" -name 'bench-*.json' -newermt "@$started" 2> /dev/null | sort | tail -1)
 if [[ -z $report ]]; then
-    journalctl -u "$KIOSK" --since "@$started" -o cat --no-pager | tail -15 >&2
+    journalctl -t cage --since "@$started" -o cat --no-pager | tail -15 >&2
     die "it wrote no report; the last of its log is above"
 fi
 say "done; at most $hottest °C, throttling flags $after"

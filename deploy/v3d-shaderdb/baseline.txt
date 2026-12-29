@@ -667,24 +667,12 @@ Solar mip chain #2               vs_main        VS-bin    33   4     0   23     
 Solar mip chain #3               fs_main        FS        11   4     0    2     3        0:0    0    0
 Solar mip chain #3               vs_main        VS        38   4     0   26     6        0:0    0    1
 Solar mip chain #3               vs_main        VS-bin    33   4     0   23     7        0:0    0    0
-Solar city #0                    fs_bake_city   FS      2256   2    11  616    64        2:2    5   69
-Solar city #0                    vs_bake_craters VS        34   4     0   22     6        0:0    0    1
-Solar city #0                    vs_bake_craters VS-bin    33   4     0   23     7        0:0    0    0
-Solar city #1                    fs_bake_city   FS       158   4     1   44    32        0:0    0    7
-Solar city #1                    vs_bake_craters VS        34   4     0   22     6        0:0    0    1
-Solar city #1                    vs_bake_craters VS-bin    33   4     0   23     7        0:0    0    0
-Solar city #2                    fs_bake_city   FS       111   4     1   36    27        0:0    0    5
-Solar city #2                    vs_bake_craters VS        34   4     0   22     6        0:0    0    1
-Solar city #2                    vs_bake_craters VS-bin    33   4     0   23     7        0:0    0    0
-Solar city #3                    fs_bake_city   FS       150   4     0   59    18        0:0    0    2
-Solar city #3                    vs_bake_craters VS        34   4     0   22     6        0:0    0    1
-Solar city #3                    vs_bake_craters VS-bin    33   4     0   23     7        0:0    0    0
-Solar city #4                    fs_bake_city   FS       696   4     4  168    32        0:0    4   23
-Solar city #4                    vs_bake_craters VS        34   4     0   22     6        0:0    0    1
-Solar city #4                    vs_bake_craters VS-bin    33   4     0   23     7        0:0    0    0
-Solar city #5                    fs_bake_city   FS         6   4     0    1     0        0:0    0    1
-Solar city #5                    vs_bake_craters VS        34   4     0   22     6        0:0    0    1
-Solar city #5                    vs_bake_craters VS-bin    33   4     0   23     7        0:0    0    0
+Solar base maps #0               fs_bake_base   FS       150   4     0   58    18        0:0    0    2
+Solar base maps #0               vs_bake_craters VS        34   4     0   22     6        0:0    0    1
+Solar base maps #0               vs_bake_craters VS-bin    33   4     0   23     7        0:0    0    0
+Solar base maps #1               fs_bake_base   FS         8   4     0    0     0        0:0    0    3
+Solar base maps #1               vs_bake_craters VS        34   4     0   22     6        0:0    0    1
+Solar base maps #1               vs_bake_craters VS-bin    33   4     0   23     7        0:0    0    0
 Solar mip chain #4               fs_main        FS        11   4     0    2     3        0:0    0    0
 Solar mip chain #4               vs_main        VS        38   4     0   26     6        0:0    0    1
 Solar mip chain #4               vs_main        VS-bin    33   4     0   23     7        0:0    0    0
@@ -1030,12 +1018,6 @@ Solar event plasma-storm #0      vs_background  VS-bin    32   4     0   23     
 Solar ships #0                   fs_ship        FS       508   4     0  178    32        0:0    1   32
 Solar ships #0                   vs_ship        VS       149   4     0   81    23        0:0    0    4
 Solar ships #0                   vs_ship        VS-bin   109   4     0   49    18        0:0    0    3
-Solar base panes #0              fs_pane        FS       185   4     0   61    27        0:0    0    4
-Solar base panes #0              vs_pane        VS       212   4     0   89    29        0:0    0    2
-Solar base panes #0              vs_pane        VS-bin   210   4     0   86    29        0:0    1    5
-Solar base shell #0              fs_shell       FS       150   4     0   47    22        0:0    0    4
-Solar base shell #0              vs_shell       VS       348   4     0  135    28        0:0    0   37
-Solar base shell #0              vs_shell       VS-bin   345   4     0  131    28        0:0    1   35
 Solar model rock #0              fs_model       FS       213   4     0   43    30        0:0    0    1
 Solar model rock #0              vs_model       VS       199   4     0   91    28        0:0    0   12
 Solar model rock #0              vs_model       VS-bin   114   4     0   60    18        0:0    0    0
@@ -1051,18 +1033,24 @@ Solar model ring #0              vs_model       VS-bin   114   4     0   60    1
 Solar model debris #0            fs_model       FS       195   4     0   74    23        0:0    0    4
 Solar model debris #0            vs_model       VS       150   4     0   85    26        0:0    0    3
 Solar model debris #0            vs_model       VS-bin   114   4     0   60    18        0:0    0    0
-Solar model base #0              fs_base        FS       436   4     0  132    32        0:0    0   47
-Solar model base #0              vs_model       VS       384   2     0  192    42        0:0    6   35
+Solar model base #0              fs_base        FS       312   4     0   80    26        0:0    1   39
+Solar model base #0              vs_model       VS       372   2     0  193    43        0:0    0   29
 Solar model base #0              vs_model       VS-bin   114   4     0   60    18        0:0    0    0
 Solar model surface #0           fs_base        FS       290   4     0   83    32        0:0    0   33
-Solar model surface #0           vs_model       VS       369   2     0  180    42        0:0    8   36
+Solar model surface #0           vs_model       VS       367   2     0  185    43        0:0    0   29
 Solar model surface #0           vs_model       VS-bin   114   4     0   60    18        0:0    0    0
-Solar model plating #0           fs_plating     FS        48   4     0   16    11        0:0    0    1
-Solar model plating #0           vs_model       VS       410   4     0  189    32        0:0    7   44
+Solar model plating #0           fs_plating     FS        48   4     0   15    11        0:0    0    2
+Solar model plating #0           vs_model       VS       353   2     0  176    42        0:0    0   28
 Solar model plating #0           vs_model       VS-bin   114   4     0   60    18        0:0    0    0
 Solar model orbit #0             fs_base        FS       553   2     0  151    61        0:0    0   28
 Solar model orbit #0             vs_model       VS       157   4     0   84    27        0:0    0    2
 Solar model orbit #0             vs_model       VS-bin   114   4     0   60    18        0:0    0    0
+Solar model habitat #0           fs_habitat     FS      1071   2     0  352    64        0:0    0   71
+Solar model habitat #0           vs_model       VS       472   4     1  240    31        0:0    4   48
+Solar model habitat #0           vs_model       VS-bin   114   4     0   60    18        0:0    0    0
+Solar model distant #0           fs_distant     FS       323   2     0  120    39        0:0    4   21
+Solar model distant #0           vs_model       VS       893   2     0  427    59        0:0    2   80
+Solar model distant #0           vs_model       VS-bin   114   4     0   60    18        0:0    0    0
 Solar battle effects beams #0    fs_fx_line     FS       240   4     0   50    27        0:0    1   31
 Solar battle effects beams #0    vs_fx_line     VS       316   4     0  166    32        0:0    1   16
 Solar battle effects beams #0    vs_fx_line     VS-bin   219   4     0   96    24        0:0    0    8
