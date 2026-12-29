@@ -3593,6 +3593,7 @@ impl Nautilus {
         #[cfg(not(test))]
         let hides = 0u64;
         let depth_first = self.skips(part::DEPTH_FIRST_DRAWS);
+        let salon_first = !self.skips(part::WHOLE_SEA);
         // The scenery elements a benchmark leaves out (`world::element`).
         #[cfg(test)]
         let elements = self.skip_elements
@@ -3716,7 +3717,6 @@ impl Nautilus {
                 }),
             }
         }
-        let salon_first = !self.skips(part::WHOLE_SEA);
         // Stable, so the translucent draws stay in the order they came.
         draws.sort_by(|a, b| {
             // The salon's before the sea's, which its walls hide.

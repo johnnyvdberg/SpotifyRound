@@ -60,8 +60,12 @@ fn organism(q: vec2<f32>, kind: f32, t: f32, hue: f32) -> Look {
     if (lives(0u) && kind < 0.5) {
         // Paramecium: a slipper with an oral groove, beating cilia, granular
         // cytoplasm and two contractile vacuoles filling and emptying.
-        let b = 0.3 * (1.0 - 0.2 * q.x);
-        var d = (length(vec2<f32>(q.x, q.y / b)) - 1.0) * b;
+        let b = 0.3 * (1.0 - 0.2 * clamp(q.x, -1.2, 1.2));
+        // As far from the outline off its tips as off its sides, so out of
+        // focus it blurs evenly rather than trailing off along itself.
+        let e = vec2<f32>(q.x, q.y / b);
+        let k = length(e);
+        var d = select(-0.7 * b, k * (k - 1.0) / max(length(vec2<f32>(e.x, e.y / b)), 1e-3), k > 0.3);
         d += select(0.0, 0.05 * exp(-pow((q.x + 0.05) / 0.2, 2.0)), q.y > 0.0);
         d += 0.0035 * sin(atan2(q.y, q.x) * 90.0 - t * 22.0);
         let pulse = 0.6 + 0.4 * sin(t * 1.4);

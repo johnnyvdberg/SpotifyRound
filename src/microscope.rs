@@ -179,7 +179,7 @@ impl Kind {
     /// that is measured in a squashed space.
     fn bounds(self) -> ([f32; 2], [f32; 2], [f32; 2]) {
         match self {
-            Kind::Paramecium => ([-1.03, -0.38], [1.03, 0.38], [5.0, 1.2]),
+            Kind::Paramecium => ([-1.03, -0.38], [1.03, 0.38], [1.3, 1.3]),
             Kind::Pennate => ([-1.0, -0.16], [1.0, 0.16], [1.0, 1.0]),
             Kind::Centric | Kind::Volvox => ([-1.0; 2], [1.0; 2], [1.0; 2]),
             Kind::Amoeba => ([-1.3; 2], [1.3; 2], [1.7; 2]),
