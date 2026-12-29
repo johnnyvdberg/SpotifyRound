@@ -50,7 +50,7 @@ frames and can be compared step by step.
 | Scene | Steps |
 | --- | --- |
 | Earth | six moments of its turn |
-| Nautilus | every sea of the circuit, halfway through its leg; then the salon: a leg from the bow window, one from the stern, and the first crossing as the shutters close and with them all shut |
+| Nautilus | every sea of the circuit, halfway through its leg; then the salon: a leg from the bow window, one from the stern, and the first crossing as the shutters close and with them all shut; and every other moment the shutters are partly shut, closing and opening, at each change of window (the voyage's slowest frames) |
 | Solar | every stretch of the first tour with a starbase; every stage of its visit (the long ones three times); both moments of every encounter; a high orbit of every kind of world any tour orbits, from the four systems that cover them |
 | Observatory | every target, settled |
 | Microscope | every slide, under both objectives |
