@@ -1928,7 +1928,7 @@ impl Porthole {
     ///   goes by its pipeline, and one can cost half as much again as another;
     /// - every sight, forced, as it shows;
     /// - a change of stop to each kind of cloud, whose strip is baked in one
-    ///   of the frames timed;
+    ///   of the frames timed, and the mist coming before it and clearing after;
     /// - the barometer open over an aurora.
     fn benchmark(&mut self, seed: u64) -> Vec<Moment> {
         let days = (DAY / HOLD) as i64 * 8;
@@ -2006,7 +2006,12 @@ impl Porthole {
             if let Some(k) = conditions[1..].iter().position(into) {
                 let (before, after) = (conditions[k].weather(), conditions[k + 1].weather());
                 let label = format!("{} · changing to {}", before.name, after.name);
-                out.push(moment(label, (k + 1) as f64 * HOLD - 0.5));
+                let change = (k + 1) as f64 * HOLD;
+                // The mist half come over the glass, and half gone from it:
+                // the view still drawn, through the beads.
+                out.push(moment(format!("{label} · misting"), change - 2.25));
+                out.push(moment(label.clone(), change - 0.5));
+                out.push(moment(format!("{label} · clearing"), change + 2.5));
             }
         }
         if let Some(at) = aurora {

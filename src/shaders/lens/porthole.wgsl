@@ -863,6 +863,12 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
         bead = wave_tile(p * 5.0 + 0.3);
         let r = radius + 0.12 * (bead.w - 0.5);
         mist = u.mist.w * (1.0 - smoothstep(u.mist_edge.x - 0.3, u.mist_edge.x, r));
+        if (mist > 0.998) {
+            // Nothing shows through it: at a change of stop that is all of
+            // the glass, and the view behind it twice as dear as a clear
+            // one, the beads scattering what it samples.
+            return encode(porthole_edge(u.mist.rgb, radius));
+        }
         bent += bead.xy * 0.25 * mist;
     }
     var drop = Drop(vec2<f32>(0.0), 1.0, 0.0);
