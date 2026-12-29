@@ -54,9 +54,10 @@ const LOGBOOK: usize = 40;
 /// The sun's angular radius as drawn (`sun.w` in the shader): larger than
 /// life, as the moon is.
 const SUN_RADIUS: f32 = 0.02;
-/// The baked texture: the cloud strip over 512 rows, the tiles below
-/// (`BAKE_SIZE` in the shader).
-const BAKE: [u32; 2] = [1024, 768];
+/// The baked texture: the cloud strip over 512 rows, the wave tile and
+/// the moon's face below, the Milky Way below them (`BAKE_SIZE` in the
+/// shader).
+const BAKE: [u32; 2] = [1024, 1280];
 /// The cloud strip's span in azimuth, radians, wider than the view's 60°
 /// so the clouds can drift a while before it is baked again.
 const STRIP: f32 = 1.9;
@@ -429,6 +430,10 @@ enum Condition {
     MoonlitNight,
     HighLatitude,
     Landfall,
+    Doldrums,
+    StarryNight,
+    Snow,
+    Thunderhead,
 }
 
 /// What a condition is like.
@@ -472,7 +477,7 @@ struct Weather {
     slant: f32,
 }
 
-const WEATHERS: [Weather; 8] = [
+const WEATHERS: [Weather; 12] = [
     Weather {
         condition: Condition::CalmDawn,
         name: "Calm dawn",
@@ -665,7 +670,122 @@ const WEATHERS: [Weather; 8] = [
         rain: 0.0,
         slant: 0.0,
     },
+    Weather {
+        condition: Condition::Doldrums,
+        name: "Doldrums",
+        what: "Not a breath of wind",
+        when: MIDDAY | AFTERNOON,
+        cover: 0.4,
+        cloud_scale: 2.6,
+        cloud_kind: 0.0,
+        overcast: 0.0,
+        force: 0,
+        wind: "Calm",
+        sea: "Glassy",
+        visibility: 24_000.0,
+        roll: 0.4,
+        period: 13.0,
+        pressure: 1011.0,
+        water: [0.008, 0.035, 0.07],
+        haze: [1.02, 1.0, 0.94],
+        waves: [0.3, 0.01, 80.0, 5.0],
+        smooth: 2600.0,
+        breaking: 9.0,
+        rain: 0.0,
+        slant: 0.0,
+    },
+    Weather {
+        condition: Condition::StarryNight,
+        name: "Starry night",
+        what: "No moon; the Milky Way overhead",
+        when: NIGHT,
+        cover: 0.06,
+        cloud_scale: 2.6,
+        cloud_kind: 1.0,
+        overcast: 0.0,
+        force: 2,
+        wind: "SE",
+        sea: "Smooth",
+        visibility: 50_000.0,
+        roll: 1.2,
+        period: 10.0,
+        pressure: 1021.0,
+        water: [0.004, 0.012, 0.025],
+        haze: [1.0, 1.0, 1.0],
+        waves: [0.8, 0.12, 50.0, 6.0],
+        smooth: 900.0,
+        breaking: 9.0,
+        rain: 0.0,
+        slant: 0.0,
+    },
+    Weather {
+        condition: Condition::Snow,
+        name: "Snow showers",
+        what: "Snow driving past the glass",
+        when: MORNING | MIDDAY | AFTERNOON,
+        cover: 0.95,
+        cloud_scale: 1.0,
+        cloud_kind: 0.0,
+        overcast: 0.7,
+        force: 6,
+        wind: "NNE",
+        sea: "Moderate",
+        visibility: 4_000.0,
+        roll: 2.8,
+        period: 8.0,
+        pressure: 999.0,
+        water: [0.008, 0.02, 0.03],
+        haze: [0.92, 0.95, 1.0],
+        waves: [1.6, 0.3, 32.0, 6.0],
+        smooth: 400.0,
+        breaking: 0.8,
+        rain: 0.0,
+        slant: 0.0,
+    },
+    Weather {
+        condition: Condition::Thunderhead,
+        name: "Thunderhead",
+        what: "A storm towering far off",
+        when: AFTERNOON | DUSK,
+        cover: 0.22,
+        cloud_scale: 2.4,
+        cloud_kind: 3.0,
+        overcast: 0.0,
+        force: 3,
+        wind: "SW",
+        sea: "Slight",
+        visibility: 40_000.0,
+        roll: 1.8,
+        period: 8.5,
+        pressure: 1011.0,
+        water: [0.006, 0.028, 0.07],
+        haze: [1.0, 1.0, 1.0],
+        waves: [1.1, 0.25, 36.0, 6.5],
+        smooth: 600.0,
+        breaking: 0.85,
+        rain: 0.0,
+        slant: 0.0,
+    },
 ];
+
+/// Where the baked Milky Way is kept: a file named for the shader it was
+/// baked with, so a changed shader bakes it again; none if the cache is
+/// off (`SPOTIFY_ROUND_BAKE_CACHE=0`) or there is nowhere to keep it.
+fn galaxy_file() -> Option<std::path::PathBuf> {
+    if std::env::var("SPOTIFY_ROUND_BAKE_CACHE").as_deref() == Ok("0") {
+        return None;
+    }
+    // FNV-1a over the shader's source.
+    let hash = SHADER.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let dirs = directories::ProjectDirs::from("", "", "spotify-round")?;
+    Some(
+        dirs.cache_dir()
+            .join("bakes")
+            .join(format!("porthole-galaxy-{hash:016x}.bin")),
+    )
+}
 
 /// A pipeline: the condition it draws, what of the sky is in view (the
 /// sun's disc, the moon, the stars), whether drops are on the glass and,
@@ -754,7 +874,7 @@ impl Pipeline {
     fn sky(condition: Condition, f: f32) -> (bool, bool, bool) {
         if matches!(
             condition,
-            Condition::Squall | Condition::Gale | Condition::Fog
+            Condition::Squall | Condition::Gale | Condition::Fog | Condition::Snow
         ) {
             return (false, false, false);
         }
@@ -762,7 +882,9 @@ impl Pipeline {
             (-0.03..0.85).contains(&elevation) && bearing.abs() < 0.75
         };
         let night = sun_at(f).1 < -0.04;
-        (!night && in_view(sun_at(f)), in_view(moon_at(f)), night)
+        // A starry night is a moonless one.
+        let moon = condition != Condition::StarryNight && in_view(moon_at(f));
+        (!night && in_view(sun_at(f)), moon, night)
     }
 
     /// The pipeline of `pipelines` to draw `wanted` with: itself, or the
@@ -1001,6 +1123,7 @@ impl Porthole {
                     ("fs_bake_clouds", [0, 0, BAKE[0], 512]),
                     ("fs_bake_waves", [0, 512, 256, 256]),
                     ("fs_bake_moon", [256, 512, 128, 128]),
+                    ("fs_bake_galaxy", [0, 768, 1024, 512]),
                 ],
             }),
             Some(crate::lens::Layering {
@@ -1106,10 +1229,17 @@ impl Porthole {
                 params.bake[0] = -drift;
                 params.strip[0] = 0.0;
                 if self.baked.is_none() {
-                    // The wave tile and the moon's face, which never change,
-                    // the first time.
+                    // The wave tile, the moon's face and the Milky Way,
+                    // which never change, the first time.
                     self.lens.bake(gpu, bytemuck::bytes_of(params), 1);
                     self.lens.bake(gpu, bytemuck::bytes_of(params), 2);
+                    // The Milky Way is dear to bake, so kept on disk.
+                    self.lens.bake_kept(
+                        gpu,
+                        bytemuck::bytes_of(params),
+                        3,
+                        galaxy_file().as_deref(),
+                    );
                 }
                 self.lens.bake(gpu, bytemuck::bytes_of(params), 0);
                 self.baked = Some((seed, self.stop, drift));
@@ -1159,6 +1289,12 @@ impl Porthole {
 
         let (sun_bearing, sun_elevation) = sun_at(f);
         let (moon_bearing, moon_elevation) = moon_at(f);
+        // A starry night has no moon: down, lighting nothing.
+        let moon_elevation = if condition == Condition::StarryNight {
+            -0.5
+        } else {
+            moon_elevation
+        };
         let sun = direction(sun_bearing, sun_elevation);
         let moon = direction(moon_bearing, moon_elevation);
         // A squall comes in over the stop: the cloud closing, the rain
@@ -1197,6 +1333,14 @@ impl Porthole {
         if condition == Condition::TradeWinds {
             cover += dice.range(-0.08, 0.06);
         }
+        // The thunderhead's bearing in the clouds' strip (whose bearings
+        // are the view's less the drift): it drifts on with them from
+        // where it stood at the stop's start.
+        let tower = if condition == Condition::Thunderhead {
+            dice.range(-0.45, 0.45) - drift + (into as f64 * drift_speed) as f32
+        } else {
+            0.0
+        };
 
         let water = scale3(weather.water, 0.04 + 0.96 * light.day);
         let water = mix3(water, scale3(light.horizon, 0.08), 0.3);
@@ -1305,7 +1449,7 @@ impl Porthole {
                 }
                 scenery.push([dice.range(-0.4, 0.4) - into * 0.003, 0.022, 0.0045, 2.0]);
             }
-            Condition::HighLatitude => {
+            Condition::HighLatitude | Condition::Snow => {
                 for _ in 0..2 + (dice.next() * 2.5) as usize {
                     scenery.push([
                         dice.range(-0.55, 0.55) + by,
@@ -1430,7 +1574,7 @@ impl Porthole {
             light: [lamp[0], lamp[1], lamp[2], lamp_strength],
             strip: [drift, 1.0 / STRIP, 1.0 / STRIP_TOP, 0.0],
             bake: [drift, cover, weather.cloud_scale, weather.cloud_kind],
-            bake_seed: [cloud_seed[0], cloud_seed[1], 0.0, 0.0],
+            bake_seed: [cloud_seed[0], cloud_seed[1], tower, 0.0],
             // The tile's slopes are an eighth of its height's over its side,
             // and it holds about three crests: a wave's length is a third of
             // it; its rounded trains are gentler than their heights, so
@@ -1803,7 +1947,8 @@ mod tests {
         let mut seen = vec![false; pipelines.len()];
         let gpu = crate::gpu::headless().expect("a GPU adapter");
         let mut scene = Porthole::new(&gpu).expect("a porthole");
-        for seed in 0..3 {
+        // Enough voyages for every condition to come at every hour it can.
+        for seed in 0..8 {
             let start = scene.seconds_for(0.0, seed);
             for k in 0..(3.0 * DAY) as usize * 4 {
                 scene.params(start + k as f64 * 0.25, seed);

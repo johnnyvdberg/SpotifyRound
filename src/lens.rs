@@ -14,6 +14,8 @@
 //! samples. Both shaders start with `shaders/lens/prelude.wgsl`: the
 //! polygon, hashes and value noise, the field stop and the encode.
 
+use std::path::Path;
+
 use anyhow::Result;
 use slint::wgpu_30::wgpu;
 
@@ -72,6 +74,7 @@ struct Layer {
 
 /// A texture a scene bakes into and its frames sample.
 struct Bake {
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
     /// Each part's pipeline and rectangle.
     parts: Vec<(wgpu::RenderPipeline, [u32; 4])>,
@@ -284,12 +287,25 @@ impl Lens {
             })
         };
         let bake = bake.map(|baking| {
-            let view = texture(
-                label,
-                baking.size,
-                BAKE_FORMAT,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            );
+            // Copied to and from, for a part baked once and kept on disk.
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: baking.size[0],
+                    height: baking.size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: BAKE_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let parts = baking
                 .parts
                 .iter()
@@ -308,6 +324,7 @@ impl Lens {
             Bake {
                 parts,
                 group: group(&stand_in, &stand_in),
+                texture,
                 view,
             }
         });
@@ -413,6 +430,91 @@ impl Lens {
             pass.draw(0..3, 0..1);
         });
         gpu.submit(encoder.finish());
+    }
+
+    /// Bake part `part` for good: read from `file` if it holds it, else
+    /// drawn, waited for and kept there, for a part too dear to draw at
+    /// every start. Without a file it is only drawn.
+    pub fn bake_kept(&self, gpu: &Graphics, uniforms: &[u8], part: usize, file: Option<&Path>) {
+        let Some(bake) = &self.bake else {
+            return;
+        };
+        let [x, y, width, height] = bake.parts[part].1;
+        // Half floats, four to a texel.
+        let row = width * 8;
+        let at = wgpu::TexelCopyTextureInfo {
+            texture: &bake.texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x, y, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        };
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let kept = file
+            .and_then(|f| std::fs::read(f).ok())
+            .filter(|bytes| bytes.len() == (row * height) as usize);
+        if let Some(bytes) = kept {
+            let layout = wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: Some(height),
+            };
+            gpu.queue.write_texture(at, &bytes, layout, size);
+            return;
+        }
+        self.bake(gpu, uniforms, part);
+        let Some(file) = file else {
+            return;
+        };
+        let padded =
+            row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(self.label),
+            size: u64::from(padded * height),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some(self.label),
+            });
+        encoder.copy_texture_to_buffer(
+            at,
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            size,
+        );
+        gpu.queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        let Ok(data) = slice.get_mapped_range() else {
+            return;
+        };
+        let mut bytes = Vec::with_capacity((row * height) as usize);
+        for r in 0..height as usize {
+            let start = r * padded as usize;
+            bytes.extend_from_slice(&data[start..start + row as usize]);
+        }
+        drop(data);
+        buffer.unmap();
+        let saved = file
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(file, bytes));
+        if let Err(error) = saved {
+            tracing::warn!(%error, file = %file.display(), "could not keep a bake");
+        }
     }
 
     /// Write `uniforms` and draw them into `frame` with the pipeline of
