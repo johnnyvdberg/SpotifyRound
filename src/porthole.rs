@@ -23,7 +23,7 @@ use crate::gpu::Graphics;
 use crate::lens::{Dice, Lens, smooth};
 use crate::profiling::Phase;
 use crate::solar::Hud;
-use crate::visuals::Visual;
+use crate::visuals::{Barometer, Visual, WeatherRow};
 
 pub use crate::lens::SIZE;
 
@@ -47,6 +47,10 @@ const FIELD: f32 = 520.0;
 const LENS: f32 = 0.577;
 /// The eye's height over the sea, in metres.
 const EYE: f32 = 4.0;
+/// How many stops ahead the barometer looks for each weather: three days.
+const AHEAD: i64 = 54;
+/// How many entries the logbook keeps.
+const LOGBOOK: usize = 40;
 /// The sun's angular radius as drawn (`sun.w` in the shader): larger than
 /// life, as the moon is.
 const SUN_RADIUS: f32 = 0.02;
@@ -956,6 +960,11 @@ pub struct Porthole {
     drawn: Vec<(usize, std::ops::Range<u32>)>,
     log: Vec<(String, String)>,
     logged: Vec<(i64, usize)>,
+    /// What a long press shows: when each weather next comes, and the
+    /// logbook of the stops and the sights; how many stops ahead each
+    /// weather is (none past [`AHEAD`]).
+    barometer: Barometer,
+    ahead: Vec<Option<i64>>,
 
     /// The visit's seed, and what to add to the app's clock for the
     /// voyage's (where its day starts, and the swipes' jumps).
@@ -1009,6 +1018,8 @@ impl Porthole {
             drawn: Vec::new(),
             log: Vec::new(),
             logged: Vec::new(),
+            barometer: Barometer::default(),
+            ahead: Vec::new(),
             pipelines,
             seed: None,
             shift: 0.0,
@@ -1476,7 +1487,9 @@ impl Porthole {
             if self.planned_for.is_none_or(|(was, _)| was != seed) {
                 self.log.clear();
                 self.logged.clear();
+                self.barometer.log.clear();
             }
+            self.chart(seed, stop, f);
             self.planned_for = Some((seed, stop));
             self.planned = match self.forced {
                 Some(sight) => vec![Planned {
@@ -1513,11 +1526,65 @@ impl Porthole {
                 if self.log.len() > 3 {
                     self.log.remove(0);
                 }
+                Self::write_log(&mut self.barometer.log, ship_time(f), planned.words());
             }
         }
         let (shapes, drawn) = sights::sorted(shapes);
         self.drawn = drawn;
         (shapes, surge)
+    }
+
+    /// At the start of `stop` (at `f` through the day): into the logbook
+    /// with its weather and position, and when each weather comes next.
+    fn chart(&mut self, seed: u64, stop: i64, f: f32) {
+        let weather = self.condition.weather();
+        let entry = format!("{} · {}", weather.name, self.position());
+        Self::write_log(&mut self.barometer.log, ship_time(f), entry);
+        let coming: Vec<Condition> = (1..=AHEAD)
+            .map(|k| Self::condition_of(seed, stop + k))
+            .collect();
+        self.ahead = WEATHERS
+            .iter()
+            .map(|w| {
+                if w.condition == self.condition {
+                    return Some(0);
+                }
+                let k = coming.iter().position(|&c| c == w.condition)? as i64 + 1;
+                Some(k)
+            })
+            .collect();
+        self.barometer.here = WEATHERS
+            .iter()
+            .position(|w| w.condition == self.condition)
+            .unwrap_or(0);
+        self.barometer.weathers = WEATHERS
+            .iter()
+            .zip(&self.ahead)
+            .map(|(w, ahead)| {
+                let when = match *ahead {
+                    Some(0) => "Here now".to_string(),
+                    Some(k) => {
+                        let hours = (k as f64 * HOLD / DAY * 24.0).round() as i64;
+                        let at = ((stop + k) as f64 * HOLD / DAY).rem_euclid(1.0) as f32;
+                        format!("In about {hours} h · at {}", ship_time(at))
+                    }
+                    None => "Not in the days ahead".to_string(),
+                };
+                WeatherRow {
+                    name: w.name.to_string(),
+                    when,
+                    ahead: *ahead,
+                }
+            })
+            .collect();
+    }
+
+    /// An entry at `time` into `log`, which keeps the last [`LOGBOOK`].
+    fn write_log(log: &mut Vec<(String, String)>, time: String, entry: String) {
+        log.push((time, entry));
+        if log.len() > LOGBOOK {
+            log.remove(0);
+        }
     }
 
     /// The mist's colour under `light`: the glass lit from outside, the
@@ -1598,6 +1665,28 @@ impl Visual for Porthole {
         Some(self.condition.weather().name.to_string())
     }
 
+    fn barometer(&self) -> Option<&Barometer> {
+        (!self.barometer.weathers.is_empty()).then_some(&self.barometer)
+    }
+
+    /// From the barometer: on to the next stop with the weather of row
+    /// `code`.
+    fn order(&mut self, page: i32, code: i32) {
+        if page != 0 {
+            return;
+        }
+        if let Some(&Some(legs)) = self.ahead.get(code as usize)
+            && legs > 0
+        {
+            tracing::info!(
+                weather = WEATHERS[code as usize].name,
+                legs,
+                "sailing into the weather"
+            );
+            self.pending = legs as i32;
+        }
+    }
+
     /// Every condition in turn, at an hour that suits it, a quarter of a
     /// minute into its stop.
     fn diagnose(&mut self, step: usize) -> Option<(String, Option<f64>)> {
@@ -1640,6 +1729,23 @@ impl Visual for Porthole {
     }
 }
 
+/// A frame `seconds` into the visit with `seed`, its HUD, and its barometer
+/// and logbook, filled as the voyage to it would have filled them: for the
+/// UI's previews.
+#[cfg(test)]
+pub(crate) fn render_once(seed: u64, seconds: f64) -> (Vec<u8>, Hud, Barometer) {
+    let gpu = crate::gpu::headless().expect("a GPU adapter");
+    let mut scene = Porthole::new(&gpu).expect("a porthole");
+    let mut t = 0.0;
+    while t < seconds {
+        scene.params(t, seed);
+        t += 0.5;
+    }
+    let pixels = scene.frame_at(&gpu, seconds, seed);
+    let hud = scene.hud().expect("a HUD");
+    (pixels, hud, scene.barometer.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1653,6 +1759,41 @@ mod tests {
         for (i, w) in WEATHERS.iter().enumerate() {
             assert_eq!(w.condition.index(), i);
         }
+    }
+
+    /// The barometer names every weather, the one the ship is in among
+    /// them, and an order on it brings the next stop with that weather; the
+    /// logbook has the stop in it.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn the_barometer_sails_into_its_weather() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let mut scene = Porthole::new(&gpu).expect("a porthole");
+        let seed = 9;
+        scene.params(10.0, seed);
+        let barometer = scene.barometer().expect("a barometer").clone();
+        assert_eq!(barometer.weathers.len(), WEATHERS.len());
+        assert_eq!(barometer.weathers[barometer.here].ahead, Some(0));
+        assert!(
+            barometer
+                .log
+                .last()
+                .unwrap()
+                .1
+                .starts_with(scene.condition.weather().name)
+        );
+        let (row, legs) = barometer
+            .weathers
+            .iter()
+            .enumerate()
+            .find_map(|(i, w)| w.ahead.filter(|&k| k > 1).map(|k| (i, k)))
+            .expect("a weather a few stops ahead");
+        let from = scene.stop;
+        scene.order(0, row as i32);
+        scene.params(11.0, seed);
+        assert_eq!(scene.stop, from + legs);
+        assert_eq!(scene.condition, WEATHERS[row].condition);
+        assert_eq!(scene.barometer.here, row);
     }
 
     #[test]

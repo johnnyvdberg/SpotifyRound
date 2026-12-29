@@ -104,6 +104,25 @@ impl Takes {
     }
 }
 
+/// The porthole's barometer and logbook: each weather in turn, the one the
+/// ship is in, and the log, a `(ship's time, entry)` a line, oldest first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Barometer {
+    pub weathers: Vec<WeatherRow>,
+    pub here: usize,
+    pub log: Vec<(String, String)>,
+}
+
+/// A weather on the barometer: its name, when it next comes in words, and
+/// in how many stops (0 the one the ship is in; none if not in the days
+/// ahead).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeatherRow {
+    pub name: String,
+    pub when: String,
+    pub ahead: Option<i64>,
+}
+
 /// One visualisation that can take over the idle screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scene {
@@ -268,6 +287,13 @@ pub(crate) trait Visual: Send {
     /// An order from that terminal: the page it was given on and the code
     /// of the row chosen.
     fn order(&mut self, _page: i32, _code: i32) {}
+
+    /// What the barometer and logbook a long press opens show, for scenes
+    /// with them (the porthole). An order on page 0 sails into the weather
+    /// of that row.
+    fn barometer(&self) -> Option<&Barometer> {
+        None
+    }
 
     /// A diagnostic run (`crate::diagnostics`): make ready step `step` of a
     /// way through everything the scene shows, and say what it is and the
@@ -444,6 +470,7 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
             let mut shown_hud = Hud::default();
             let mut shown_labels: Vec<BodyLabel> = Vec::new();
             let mut shown_console: Option<Console> = None;
+            let mut shown_barometer: Option<Barometer> = None;
             // Until when a diagnostic run's result holds the HUD.
             let mut notice: Option<Instant> = None;
 
@@ -533,6 +560,13 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
                     shown_hud = Hud::default();
                     shown_labels.clear();
                     shown_console = None;
+                    shown_barometer = None;
+                    if ui
+                        .upgrade_in_event_loop(|ui| ui.set_barometer(None))
+                        .is_err()
+                    {
+                        return;
+                    }
                     // Orders given to another visit are dropped.
                     orders.lock().unwrap_or_else(|e| e.into_inner()).clear();
                     if ui
@@ -620,6 +654,17 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
                     shown_console = console.clone();
                     if ui
                         .upgrade_in_event_loop(move |ui| ui.set_console(console.as_ref()))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                let barometer = renderer.barometer();
+                if barometer != shown_barometer.as_ref() {
+                    shown_barometer = barometer.cloned();
+                    let barometer = shown_barometer.clone();
+                    if ui
+                        .upgrade_in_event_loop(move |ui| ui.set_barometer(barometer.as_ref()))
                         .is_err()
                     {
                         return;

@@ -242,6 +242,8 @@ pub trait WindowExt: Sized {
     /// What the ship's terminal shows; none for a scene without one, which
     /// also closes it.
     fn set_console(&self, console: Option<&crate::solar::console::Console>);
+    /// The porthole's barometer and logbook; none for other scenes.
+    fn set_barometer(&self, barometer: Option<&crate::visuals::Barometer>);
     /// The labels a scene lays on the worlds in its frame; none hides them.
     fn set_idle_labels(&self, labels: &[crate::solar::labels::BodyLabel]);
     fn tick(&self, frame: &Frame);
@@ -423,6 +425,34 @@ impl WindowExt for AppWindow {
         let names: Vec<slint::SharedString> = names.iter().map(|&n| n.into()).collect();
         idle.set_seas(slint::ModelRc::new(VecModel::from(names)));
         idle.set_sea(here as i32);
+    }
+
+    fn set_barometer(&self, barometer: Option<&crate::visuals::Barometer>) {
+        let idle = self.global::<Idle>();
+        let lines = |rows: &[(String, String)]| -> ModelRc<HudLine> {
+            let lines: Vec<HudLine> = rows
+                .iter()
+                .map(|(label, value)| HudLine {
+                    label: label.as_str().into(),
+                    value: value.as_str().into(),
+                })
+                .collect();
+            ModelRc::from(Rc::new(VecModel::from(lines)))
+        };
+        let empty = crate::visuals::Barometer::default();
+        let barometer = barometer.unwrap_or(&empty);
+        let weathers: Vec<WeatherMark> = barometer
+            .weathers
+            .iter()
+            .map(|w| WeatherMark {
+                name: w.name.as_str().into(),
+                when: w.when.as_str().into(),
+                ahead: w.ahead.map_or(-1, |k| k as i32),
+            })
+            .collect();
+        idle.set_weathers(ModelRc::from(Rc::new(VecModel::from(weathers))));
+        idle.set_weather(barometer.here as i32);
+        idle.set_logbook(lines(&barometer.log));
     }
 
     fn set_console(&self, console: Option<&crate::solar::console::Console>) {
@@ -1181,6 +1211,29 @@ mod preview {
         window.global::<Idle>().set_charting(true);
         save(&window, &soft, "13-sea-chart");
         window.global::<Idle>().set_charting(false);
+
+        // ---- the porthole, its barometer and logbook ----
+        let (pixels, hud, barometer) = crate::porthole::render_once(3, 900.0);
+        window.set_idle_scene(5, crate::porthole::SIZE as f32);
+        window.set_idle(true, 1.0);
+        window.set_idle_hud(&hud);
+        window.set_barometer(Some(&barometer));
+        window.set_idle_frame(slint::Image::from_rgba8(
+            slint::SharedPixelBuffer::clone_from_slice(
+                &pixels,
+                crate::porthole::SIZE,
+                crate::porthole::SIZE,
+            ),
+        ));
+        save(&window, &soft, "13-porthole");
+        window.global::<Idle>().set_charting(true);
+        save(&window, &soft, "13-porthole-barometer");
+        window.global::<Idle>().set_barometer_page(1);
+        save(&window, &soft, "13-porthole-logbook");
+        window.global::<Idle>().set_barometer_page(0);
+        window.global::<Idle>().set_charting(false);
+        window.set_barometer(None);
+        window.set_idle_hud(&crate::solar::Hud::default());
 
         // The screensaver chooser a swipe down on the player opens.
         window.set_idle(false, 0.0);

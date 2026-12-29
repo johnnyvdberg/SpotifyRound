@@ -47,6 +47,14 @@ log, in the ship's time, when it is first seen.
 A rainbow stands opposite the sun, and the window always faces it, so the halo and sun dogs, which
 stand round it, take its place.
 
+## The barometer and the logbook
+
+A long press on the porthole opens a brass barometer, the weathers round its dial and its needle on
+the one the ship is in. A swipe turns the dial; under the weather at the top it says when that
+weather next comes (looking three days ahead), and a tap on the face sails on to that stop, through
+the mist as a swipe would. Its second page, the logbook, holds the voyage's last forty entries: each
+stop's weather and position, and each sight as it was first seen. A tap outside the dial closes it.
+
 ## How it is drawn
 
 - **The sky.** The gradient, the sun or the moon (its face baked once, lit for its phase) and

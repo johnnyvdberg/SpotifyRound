@@ -1,0 +1,469 @@
+import { Pointer, Theme } from "../theme.slint";
+import { Idle } from "../state.slint";
+
+// The porthole's barometer and logbook, which a long press on the porthole
+// opens. The barometer: a brass dial with a cream face, the weathers round
+// it and its needle on the one the ship is in. A swipe turns the dial a
+// weather at a time; a tap on the face sails into the weather at the top,
+// on to the next stop that has it. The logbook: the ship's stops and the
+// sights seen, the latest at the foot of the page. The tabs under the dial
+// change page; a tap outside the dial closes it.
+export component Barometer inherits Rectangle {
+    width: 1080px;
+    height: 1080px;
+    background: transparent;
+    visible: Idle.charting && Idle.scene == 5 && Idle.weathers.length > 0;
+
+    private property <int> count: Idle.weathers.length;
+    // The weather at the top of the dial, counted on round it without
+    // wrapping, so the dial turns the short way past the last.
+    private property <int> pick: 0;
+    private property <int> shown: Math.mod(Math.mod(root.pick, max(1, root.count)) + root.count, max(1, root.count));
+    private property <int> ahead: Idle.weathers[root.shown].ahead;
+
+    // The finger's pull on the dial while it is down, and how far a weather
+    // is.
+    private property <length> pull: 0;
+    private property <length> notch: 150px;
+    private property <float> turn: root.pick - root.pull / root.notch;
+    animate turn { duration: 220ms; easing: ease-out; }
+
+    private property <length> start-x: 0;
+    private property <length> start-y: 0;
+    private property <bool> tracking: false;
+    private property <length> slop: 14px;
+
+    in property <bool> open: Idle.charting;
+    changed open => {
+        root.pick = Idle.weather;
+        root.pull = 0;
+        Idle.barometer-page = 0;
+    }
+
+    private property <length> cx: 540px;
+    private property <length> cy: 520px;
+    private property <length> face-r: 330px;
+    private property <length> marks-r: 292px;
+    // The tabs' row, under the dial.
+    private property <length> tabs-y: 930px;
+
+    private property <color> brass: #c9a35a;
+    private property <color> brass-light: #f0d79a;
+    private property <color> brass-dark: #6b4a1c;
+    private property <color> paper: #efe4c8;
+    private property <color> paper-dark: #d9c9a0;
+    private property <color> ink: #2b2116;
+    private property <color> ink-soft: #6e5a40;
+    private property <color> needle: #1d1a17;
+
+    // The cabin's dimness behind the dial.
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #0b0805f2;
+    }
+
+    // ---- the barometer ----
+    Rectangle {
+        visible: Idle.barometer-page == 0;
+        width: 100%;
+        height: 100%;
+
+        // The bezel, brass, lit from the middle out.
+        Rectangle {
+            x: root.cx - 380px;
+            y: root.cy - 380px;
+            width: 760px;
+            height: 760px;
+            border-radius: 380px;
+            background: root.brass-dark;
+            border-width: 3px;
+            border-color: #00000070;
+        }
+
+        Rectangle {
+            x: root.cx - 380px;
+            y: root.cy - 380px;
+            width: 760px;
+            height: 760px;
+            background: @radial-gradient(circle, root.brass-light 0%, root.brass 58%, root.brass-dark 66%, root.brass-dark.with-alpha(0) 69%);
+        }
+
+        // Its screws.
+        for i in 4 : Rectangle {
+            x: root.cx + 356px * Math.sin(i * 90deg + 45deg) - 9px;
+            y: root.cy - 356px * Math.cos(i * 90deg + 45deg) - 9px;
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            background: root.brass;
+            border-width: 1px;
+            border-color: #00000080;
+
+            Rectangle {
+                width: 12px;
+                height: 2px;
+                background: #00000090;
+            }
+        }
+
+        // The face, cream, a little darker to its rim.
+        Rectangle {
+            x: root.cx - root.face-r;
+            y: root.cy - root.face-r;
+            width: root.face-r * 2;
+            height: root.face-r * 2;
+            border-radius: root.face-r;
+            background: root.paper;
+            border-width: 4px;
+            border-color: root.brass-dark;
+        }
+
+        Rectangle {
+            x: root.cx - root.face-r;
+            y: root.cy - root.face-r;
+            width: root.face-r * 2;
+            height: root.face-r * 2;
+            background: @radial-gradient(circle, root.paper.with-alpha(0) 0%, root.paper.with-alpha(0) 45%, root.paper-dark 66%, root.paper-dark.with-alpha(0) 69%);
+        }
+
+        // The scale: fine ticks round the face.
+        for i in 48 : Rectangle {
+            private property <angle> at: i * 7.5deg - (root.turn * 360deg / max(1, root.count));
+            private property <length> long: Math.mod(i, 6) == 0 ? 22px : 10px;
+            x: root.cx + (root.face-r - 14px - self.long / 2) * Math.sin(self.at) - 1px;
+            y: root.cy - (root.face-r - 14px - self.long / 2) * Math.cos(self.at) - self.long / 2;
+            width: 2px;
+            height: self.long;
+            background: root.ink.with-alpha(0.55);
+        }
+
+        // The lubber's mark at the top of the bezel, over the weather it
+        // points at.
+        Rectangle {
+            x: root.cx - 9px;
+            y: root.cy - 380px + 8px;
+            width: 18px;
+            height: 34px;
+            border-radius: 4px;
+            background: #2a1a06;
+            border-width: 2px;
+            border-color: root.brass-light;
+        }
+
+        // A mark for each weather, the one at the top the largest, the one
+        // the ship is in filled.
+        for mark[k] in Idle.weathers : Rectangle {
+            private property <float> step: k - root.turn
+                - root.count * Math.round((k - root.turn) / max(1, root.count));
+            private property <angle> at: self.step * 360deg / max(1, root.count);
+            private property <bool> top: k == root.shown;
+            private property <bool> here: k == Idle.weather;
+            private property <length> size: self.top ? 26px : (self.here ? 20px : 13px);
+            x: root.cx + root.marks-r * Math.sin(self.at) - self.size / 2;
+            y: root.cy - root.marks-r * Math.cos(self.at) - self.size / 2;
+            width: self.size;
+            height: self.size;
+            border-radius: self.size / 2;
+            background: self.here ? root.needle : (mark.ahead < 0 ? root.paper : root.brass);
+            border-width: self.top ? 3px : 2px;
+            border-color: self.here ? root.brass : root.ink.with-alpha(mark.ahead < 0 ? 0.35 : 0.7);
+        }
+
+        // The needle's tip, near the rim on the weather the ship is in,
+        // turning with the dial; the rest of it lies under the face's
+        // lettering, unseen.
+        Rectangle {
+            private property <float> step: Idle.weather - root.turn
+                - root.count * Math.round((Idle.weather - root.turn) / max(1, root.count));
+            private property <angle> at: self.step * 360deg / max(1, root.count);
+            x: root.cx - 3px;
+            y: root.cy - 272px;
+            width: 6px;
+            height: 272px;
+            transform-origin: { x: 3px, y: 272px };
+            transform-rotation: self.at;
+
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: 6px;
+                height: 70px;
+                border-radius: 3px;
+                background: @linear-gradient(0deg, root.needle.with-alpha(0) 0%, root.needle 45%, root.needle 100%);
+            }
+        }
+
+        Text {
+            x: root.cx - 260px;
+            y: root.cy - 200px;
+            width: 520px;
+            height: 30px;
+            text: root.ahead == 0 ? "THE SHIP IS IN" : (root.ahead < 0 ? "NOT FORECAST" : "SAIL INTO");
+            color: root.ink-soft;
+            font-family: Theme.font;
+            font-size: 19px;
+            font-weight: 600;
+            letter-spacing: 6px;
+            horizontal-alignment: center;
+        }
+
+        // The name.
+        Rectangle {
+            x: root.cx - 250px;
+            y: root.cy - 150px;
+            width: 500px;
+            height: 110px;
+
+            Text {
+                width: 100%;
+                height: 100%;
+                text: Idle.weathers[root.shown].name;
+                color: root.ink;
+                font-family: Theme.font;
+                font-size: 56px;
+                font-weight: 300;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+
+        Rectangle {
+            x: root.cx - 230px;
+            y: root.cy + 50px;
+            width: 460px;
+            height: 96px;
+
+            // A brass rule over the forecast.
+            Rectangle {
+                x: (parent.width - 180px) / 2;
+                y: 6px;
+                width: 180px;
+                height: 2px;
+                background: @linear-gradient(90deg, root.brass.with-alpha(0) 0%, root.brass-dark 50%, root.brass.with-alpha(0) 100%);
+            }
+
+            Text {
+                y: 18px;
+                width: 100%;
+                height: 30px;
+                text: Idle.weathers[root.shown].when;
+                color: root.ahead == 0 ? root.ink : root.ink-soft;
+                font-family: Theme.font;
+                font-size: 22px;
+                horizontal-alignment: center;
+            }
+
+            Text {
+                y: 58px;
+                width: 100%;
+                height: 26px;
+                text: root.ahead > 0 ? "Tap the face to sail · swipe to turn the dial" : "Swipe to turn the dial · tap outside to close";
+                color: root.ink-soft.with-alpha(0.8);
+                font-family: Theme.font;
+                font-size: 16px;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    // ---- the logbook ----
+    Rectangle {
+        visible: Idle.barometer-page == 1;
+        width: 100%;
+        height: 100%;
+
+        // The page, ruled, with a red margin.
+        Rectangle {
+            x: 190px;
+            y: 150px;
+            width: 700px;
+            height: 720px;
+            border-radius: 6px;
+            background: root.paper;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: #00000090;
+
+            Text {
+                y: 26px;
+                width: 100%;
+                height: 40px;
+                text: "SHIP'S LOG";
+                color: root.ink;
+                font-family: Theme.font;
+                font-size: 26px;
+                font-weight: 600;
+                letter-spacing: 8px;
+                horizontal-alignment: center;
+            }
+
+            Rectangle {
+                x: 40px;
+                y: 76px;
+                width: parent.width - 80px;
+                height: 2px;
+                background: root.ink.with-alpha(0.6);
+            }
+
+            for i in 13 : Rectangle {
+                x: 40px;
+                y: 130px + i * 44px;
+                width: parent.width - 80px;
+                height: 1px;
+                background: #5b7fa055;
+            }
+
+            Rectangle {
+                x: 128px;
+                y: 84px;
+                width: 1px;
+                height: parent.height - 110px;
+                background: #b0303060;
+            }
+
+            // The last thirteen entries, the latest at the foot.
+            private property <int> first: max(0, Idle.logbook.length - 13);
+            for line[i] in Idle.logbook : Rectangle {
+                visible: i >= parent.first;
+                x: 40px;
+                y: 96px + (i - parent.first) * 44px;
+                width: parent.width - 80px;
+                height: 34px;
+
+                Text {
+                    x: 0;
+                    width: 80px;
+                    height: 100%;
+                    text: line.label;
+                    color: root.ink-soft;
+                    font-family: Theme.font;
+                    font-size: 19px;
+                    vertical-alignment: bottom;
+                }
+
+                Text {
+                    x: 100px;
+                    width: parent.width - 100px;
+                    height: 100%;
+                    text: line.value;
+                    color: root.ink;
+                    font-family: Theme.font;
+                    font-size: 21px;
+                    font-italic: true;
+                    vertical-alignment: bottom;
+                    overflow: elide;
+                }
+            }
+
+            if Idle.logbook.length == 0 : Text {
+                y: 300px;
+                width: 100%;
+                height: 40px;
+                text: "Nothing written yet";
+                color: root.ink-soft;
+                font-family: Theme.font;
+                font-size: 22px;
+                font-italic: true;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    // The tabs.
+    Text {
+        x: root.cx - 280px;
+        y: root.tabs-y;
+        width: 260px;
+        height: 40px;
+        text: "BAROMETER";
+        color: Idle.barometer-page == 0 ? root.brass-light : root.brass.with-alpha(0.5);
+        font-family: Theme.font;
+        font-size: 20px;
+        font-weight: 600;
+        letter-spacing: 5px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+
+    Rectangle {
+        x: root.cx - 3px;
+        y: root.tabs-y + 17px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: root.brass.with-alpha(0.6);
+    }
+
+    Text {
+        x: root.cx + 20px;
+        y: root.tabs-y;
+        width: 260px;
+        height: 40px;
+        text: "LOGBOOK";
+        color: Idle.barometer-page == 1 ? root.brass-light : root.brass.with-alpha(0.5);
+        font-family: Theme.font;
+        font-size: 20px;
+        font-weight: 600;
+        letter-spacing: 5px;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+    }
+
+    // Swipes turn the dial; a tap on a tab changes page, one on the face
+    // sails, one on the page does nothing, one elsewhere closes.
+    TouchArea {
+        mouse-cursor: Pointer.plain;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                if (event.button != PointerEventButton.left) { return; }
+                root.start-x = self.mouse-x;
+                root.start-y = self.mouse-y;
+                root.tracking = true;
+            } else if (event.kind == PointerEventKind.up) {
+                if (!root.tracking) { return; }
+                root.tracking = false;
+                let dx = self.mouse-x - root.start-x;
+                let dy = self.mouse-y - root.start-y;
+                root.pull = 0;
+                if (Math.abs(dx) > root.slop || Math.abs(dy) > root.slop) {
+                    // A weather for every notch pulled, and at least one.
+                    let steps = Math.max(1, Math.round(Math.abs(dx) / root.notch));
+                    if (Idle.barometer-page == 0 && Math.abs(dx) > Math.abs(dy)) {
+                        root.pick += dx < 0 ? steps : -steps;
+                    }
+                    return;
+                }
+                if (self.mouse-y > root.tabs-y - 20px && self.mouse-y < root.tabs-y + 60px
+                    && Math.abs(self.mouse-x - root.cx) < 300px) {
+                    Idle.barometer-page = self.mouse-x < root.cx ? 0 : 1;
+                    return;
+                }
+                if (Idle.barometer-page == 1) {
+                    if (self.mouse-x > 190px && self.mouse-x < 890px && self.mouse-y > 150px && self.mouse-y < 870px) {
+                        return;
+                    }
+                } else {
+                    let rx = self.mouse-x - root.cx;
+                    let ry = self.mouse-y - root.cy;
+                    if (rx * rx + ry * ry < root.face-r * root.face-r) {
+                        if (root.ahead > 0) {
+                            Idle.order(0, root.shown);
+                        } else {
+                            return;
+                        }
+                    }
+                }
+                Idle.charting = false;
+            } else if (event.kind == PointerEventKind.cancel) {
+                root.tracking = false;
+                root.pull = 0;
+            }
+        }
+        moved => {
+            if (root.tracking && Idle.barometer-page == 0) {
+                root.pull = self.mouse-x - root.start-x;
+            }
+        }
+    }
+}
