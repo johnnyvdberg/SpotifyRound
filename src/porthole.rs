@@ -21,6 +21,7 @@ use slint::wgpu_30::wgpu;
 
 use crate::gpu::Graphics;
 use crate::lens::{Dice, Lens, smooth};
+use crate::profiling::Phase;
 use crate::solar::Hud;
 use crate::visuals::Visual;
 
@@ -1090,6 +1091,7 @@ impl Porthole {
                 at
             }
             _ => {
+                let _bake = tracing::trace_span!("porthole bake").entered();
                 params.bake[0] = -drift;
                 params.strip[0] = 0.0;
                 if self.baked.is_none() {
@@ -1366,7 +1368,10 @@ impl Porthole {
             sun,
             scenery: &scenery,
         };
-        let (shapes, surge) = self.sights(seed, stop, into, f, &eye, &look);
+        let (shapes, surge) = {
+            let _sights = tracing::trace_span!("porthole sights").entered();
+            self.sights(seed, stop, into, f, &eye, &look)
+        };
         let aurora = aurora * (1.0 + 1.5 * surge);
         Params {
             frame: [SIZE as f32 * 0.5, SIZE as f32 * 0.5, FIELD, 1.0 / FIELD],
@@ -1575,7 +1580,9 @@ impl Porthole {
 
 impl Visual for Porthole {
     fn render(&mut self, gpu: &Graphics, seconds: f64, seed: u64, frame: usize) -> Result<()> {
+        let mut phase = Phase::new(tracing::trace_span!("porthole params"));
         let mut params = self.params(seconds, seed);
+        phase.next(tracing::trace_span!("porthole draw"));
         self.draw(gpu, &mut params, frame)
     }
 

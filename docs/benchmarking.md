@@ -62,7 +62,7 @@ one at a time, each waited for on the GPU before the next begins. Frames are the
 without overlap: the figures are each frame's full cost, not the throughput of a pipelined 60 Hz
 loop. Recorded per frame: the thread's time recording it, the time from submission until the GPU is
 done (on the Pi this includes the handover to the UI thread, which submits), and the whole. Per
-step: the V3D's binning and render engine busy time per frame (`gpu_stats`; on a desktop with `SPOTIFY_ROUND_PROFILE=1`, timer queries, for the Nautilus only), frames over 16.7 ms and over 33.3 ms, the load time, and the SoC's temperature, CPU,
+step: the V3D's binning and render engine busy time per frame (`gpu_stats`; on a desktop with `SPOTIFY_ROUND_PROFILE=1`, timer queries: the Nautilus' pass, a lens scene's layer and frame), frames over 16.7 ms and over 33.3 ms, the load time, and the SoC's temperature, CPU,
 V3D and core clocks and throttling flags (`vcgencmd`, if installed). Per run: an idle baseline of
 the GPU's busy time a second with nothing drawn (the UI's own share), the build, and the CPU
 governor.
@@ -95,6 +95,8 @@ While the benchmark runs, and only then, the app profiles itself (`src/profiling
   - the Nautilus' build, terrain, order, sort, stage, upload, encode and submit, and every world
     placer by name;
   - the solar tour's catch-up, streaming, drawing and HUD;
+  - the porthole's uniforms, its sights (planning them and placing their shapes), its bake and
+    its drawing;
   - the model libraries, artwork decoding, Spotify calls, and the UI thread's tick and ring.
 
   Tracy's client starts with the first benchmark and sends nothing until a viewer connects. Either

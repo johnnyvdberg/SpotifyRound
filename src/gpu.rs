@@ -174,8 +174,9 @@ impl Graphics {
         }
     }
 
-    /// The last Nautilus pass's GPU time in milliseconds, when timer queries
-    /// are available. The V3D has none; [`GpuLoad`] reads its engine counters.
+    /// The last profiled submission's GPU time in milliseconds (its
+    /// [`Graphics::profiled`] scopes together), when timer queries are
+    /// available. The V3D has none; [`GpuLoad`] reads its engine counters.
     pub fn gpu_ms(&self) -> Option<f32> {
         self.profiler.as_ref()?;
         *self
@@ -579,21 +580,15 @@ fn pipeline_cache_file(adapter: &wgpu::Adapter) -> Option<PathBuf> {
     Some(dirs.cache_dir().join("pipelines").join(key))
 }
 
-/// The Nautilus scope's GPU time from one finished profiler frame, in
-/// milliseconds. The visualizer opens exactly that scope, so a recursive walk
-/// finds it even if the profiler nests it.
+/// The GPU time of one finished profiler frame, in milliseconds: its
+/// top-level scopes together (the Nautilus' one; a lens scene's layer and
+/// frame, or its bake).
 fn profile_ms(frame: &[wgpu_profiler::GpuTimerQueryResult]) -> Option<f32> {
-    for query in frame {
-        if query.label == "Nautilus"
-            && let Some(time) = &query.time
-        {
-            return Some(((time.end - time.start) * 1e3) as f32);
-        }
-        if let Some(ms) = profile_ms(&query.nested_queries) {
-            return Some(ms);
-        }
-    }
-    None
+    frame
+        .iter()
+        .filter_map(|query| query.time.as_ref())
+        .map(|time| ((time.end - time.start) * 1e3) as f32)
+        .reduce(|a, b| a + b)
 }
 
 /// The Raspberry Pi's V3D busy counters, read from

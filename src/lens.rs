@@ -88,6 +88,8 @@ struct Frame {
 /// One full-screen shader and the frames it draws into.
 pub struct Lens {
     label: &'static str,
+    /// The GPU profiler's scopes: the bake, the layer, the frame.
+    scopes: [String; 3],
     /// One a variant, as `new` was given them.
     pipelines: Vec<wgpu::RenderPipeline>,
     uniforms: wgpu::Buffer,
@@ -364,6 +366,7 @@ impl Lens {
             .collect();
         Self {
             label,
+            scopes: ["bake", "layer", "frame"].map(|part| format!("{label} {part}")),
             pipelines,
             uniforms,
             bind_group,
@@ -387,7 +390,7 @@ impl Lens {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some(self.label),
             });
-        {
+        gpu.profiled(&self.scopes[0], &mut encoder, |encoder| {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(self.label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -408,7 +411,7 @@ impl Lens {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bake.group, &[]);
             pass.draw(0..3, 0..1);
-        }
+        });
         gpu.submit(encoder.finish());
     }
 
@@ -446,29 +449,31 @@ impl Lens {
             .filter(|l| !(shapes.is_empty() && l.clear.get()))
         {
             layer.clear.set(shapes.is_empty());
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(self.label),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &layer.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+            gpu.profiled(&self.scopes[1], &mut encoder, |encoder| {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(self.label),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &layer.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &layer.group, &[]);
+                for (kind, instances) in shapes {
+                    pass.set_pipeline(&layer.pipelines[*kind]);
+                    pass.draw(0..6, instances.clone());
+                }
             });
-            pass.set_bind_group(0, &layer.group, &[]);
-            for (kind, instances) in shapes {
-                pass.set_pipeline(&layer.pipelines[*kind]);
-                pass.draw(0..6, instances.clone());
-            }
         }
-        {
+        gpu.profiled(&self.scopes[2], &mut encoder, |encoder| {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(self.label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -490,7 +495,7 @@ impl Lens {
             pass.set_pipeline(&self.pipelines[variant]);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..SIDES * 3, 0..1);
-        }
+        });
         gpu.submit(encoder.finish());
         Ok(())
     }
