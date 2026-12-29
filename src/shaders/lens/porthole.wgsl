@@ -160,6 +160,17 @@ fn overcast() -> bool {
     return rain_shown() || CONDITION == 10;
 }
 
+// Weathers whose cloud is so thick that neither the sun nor the moon has a
+// glow in it or an edge on it; under a thunderstorm's or a hurricane's
+// (`pathless`) there is no path of light on the sea either.
+fn sunless() -> bool {
+    return lightning_shown();
+}
+
+fn pathless() -> bool {
+    return CONDITION == 12 || CONDITION == 13;
+}
+
 fn moonlit() -> bool {
     return CONDITION == 5;
 }
@@ -230,6 +241,9 @@ fn gradient(d: vec3<f32>) -> vec3<f32> {
     let h = 1.0 - e;
     let towards = h * h * h * h;
     var col = mix(u.zenith.rgb, u.horizon.rgb, towards);
+    if (sunless()) {
+        return col;
+    }
     let mu = max(dot(d, u.sun.xyz), 0.0);
     // A wide glow and a tighter one round the sun, low ones spread along
     // the horizon.
@@ -400,8 +414,10 @@ fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
         let lit = facing * (1.0 - 0.6 * c.y);
         var cloud = mix(u.cloud_shade.rgb, u.cloud_lit.rgb, lit);
         // A silver edge round the sun or the moon, where the cloud is thin.
-        let mu = max(dot(d, u.light.xyz), 0.0);
-        cloud += u.cloud_lit.rgb * pow(mu, 24.0) * (1.0 - c.y) * u.light.w;
+        if (!sunless()) {
+            let mu = max(dot(d, u.light.xyz), 0.0);
+            cloud += u.cloud_lit.rgb * pow(mu, 24.0) * (1.0 - c.y) * u.light.w;
+        }
         // Low clouds sink into the haze.
         cloud = mix(u.horizon.rgb, cloud, smoothstep(0.0, 0.12, d.y));
         col = mix(col, cloud, c.x);
@@ -476,8 +492,8 @@ fn lightning(az: f32, e: f32, cover: f32) -> vec3<f32> {
         let first = u.bolt[0].y;
         let last = u32(u.green.w);
         let k = clamp((first - e) / max(first - u.bolt[7].w, 1e-4), 0.0, 1.0) * u.green.w;
-        let from_k = u32(max(k - 2.0, 0.0));
-        for (var i = from_k; i < min(from_k + 5u, last); i++) {
+        let from_k = u32(max(k - 1.0, 0.0));
+        for (var i = from_k; i < min(from_k + 3u, last); i++) {
             let pair = u.bolt[i / 2u];
             let next = u.bolt[(i + 1u) / 2u];
             let a = select(pair.xy, pair.zw, (i & 1u) == 1u);
@@ -540,9 +556,12 @@ fn sea(d: vec3<f32>) -> Sea {
     out.body = u.water.rgb * (0.5 + 0.6 * cos_v + 0.9 * big.w * far_big);
     // Glitter: the light's highlight, rougher further off, where the sea's
     // many small slopes blur it into a path.
-    let h = normalize(u.light.xyz - d);
-    let smooth_by = u.glint.w / (1.0 + reach * 0.01);
-    out.over = u.glint.rgb * pow(max(dot(n, h), 0.0), smooth_by) * sqrt(smooth_by) * 0.08;
+    out.over = vec3<f32>(0.0);
+    if (!pathless()) {
+        let h = normalize(u.light.xyz - d);
+        let smooth_by = u.glint.w / (1.0 + reach * 0.01);
+        out.over = u.glint.rgb * pow(max(dot(n, h), 0.0), smooth_by) * sqrt(smooth_by) * 0.08;
+    }
     // Whitecaps where the swell and the chop pile up past breaking.
     let crest = big.w * far_big + small.w * far_small * 0.6;
     var foam = smoothstep(u.foam.w, u.foam.w + 0.12, crest) * (0.4 + 0.6 * small.z);
@@ -982,6 +1001,10 @@ fn glass(position: vec2<f32>, drop: Drop) -> vec4<f32> {
     }
     // The bevel bends the view a little outwards at the edge.
     let radius = sqrt(r2);
+    if (radius >= 1.0) {
+        // Past the glass: only its lip.
+        return encode(porthole_edge(vec3<f32>(0.0), radius));
+    }
     var bent = p * (1.0 + 0.05 * smoothstep(0.88, 1.0, radius));
     // The mist: fine beads of condensation, bending the view as frosted
     // glass does, inside its ragged edge.
