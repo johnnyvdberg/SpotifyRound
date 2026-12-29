@@ -149,6 +149,18 @@ const MAX_TUNNEL_VERTICES: usize = 16_384;
 const MAX_TUNNEL_INDICES: usize = 98_304;
 /// The scene's shader, linked from `shaders/scene.wesl` by `build.rs`.
 pub(crate) const SCENE_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/scene.wgsl"));
+
+/// [`SCENE_SHADER`], or in a test the file `DIVE3D_SHADER` names, so a change
+/// to it can be timed on the Pi without a build.
+fn scene_shader() -> std::borrow::Cow<'static, str> {
+    #[cfg(test)]
+    if let Ok(path) = std::env::var("DIVE3D_SHADER") {
+        return std::fs::read_to_string(path)
+            .expect("the shader to try")
+            .into();
+    }
+    SCENE_SHADER.into()
+}
 const COLOUR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -2389,7 +2401,11 @@ fn compile(
                     pipeline(
                         &format!("{} salon", model_label(label, material, 0.0, 0)),
                         "vs_model",
-                        "fs_model",
+                        if fading == 0.0 && blend.is_none() {
+                            "fs_salon"
+                        } else {
+                            "fs_model"
+                        },
                         &model_buffers,
                         blend,
                         write_depth,
@@ -3059,7 +3075,7 @@ impl Nautilus {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Dive3d shader"),
-            source: wgpu::ShaderSource::Wgsl(SCENE_SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(scene_shader()),
         });
         let floor_light = FloorLight::new(device, &shader, &layout, &globals);
         let bindings = Bindings {
@@ -4638,7 +4654,9 @@ fn level_of(lods: &[Lod], i: &Instance, pose: &Pose, sea: f32, haze: f32, bias: 
     if near <= NEAR {
         return 0;
     }
-    let unit = (sea * 0.5) / (pose.view * near);
+    // The salon's things are close and lit: at the detail of the sea's view.
+    let view = if in_salon(i) { world::VIEW } else { pose.view };
+    let unit = (sea * 0.5) / (view * near);
     let pixels = scale * unit;
     // Each of the instance's own axes, for the levels' strays along them.
     let axes = [0, 1, 2].map(|c| {

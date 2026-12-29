@@ -1328,6 +1328,18 @@ fn vs_model(v: Model, i: Instance) -> Lit {
         if (SALON) {
             light = salon_light(world, light_n);
             out.fog = vec4<f32>(out.fog.rgb, 0.0);
+            // For `fs_salon`: the tile's address, its level but for the
+            // distance, the glow, the way to the eye, and how far the
+            // relief's tilts turn it to the light (see `fs_model`).
+            let fine = MATERIAL == RELIEF;
+            out.vault = vec4<f32>(
+                out.local.xz * i.surface.y,
+                select(log2(3.0), log2(i.surface.y * (PIXEL_SPAN * FINE_SIZE)) + 0.5, fine),
+                out.glow,
+            );
+            out.halfway = g.camera.xyz - world;
+            let key = normalize(vec3<f32>(0.0, 1.6, 0.0) - g.out.xyz);
+            out.local_normal = vec3<f32>(key.x, -key.z, 0.0) * RELIEF_GAIN;
         } else if (switched(4u)) {
             let sun = g.sun.w * exp(-max(g.levels.x - world.y, 0.0) * 0.22);
             light = g.tint.rgb * (
@@ -1989,6 +2001,40 @@ fn fs_model(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     // The sea texture is opaquely composited by Slint; the fade lives in the
     // colour, never in the alpha.
     return vec4<f32>(shaded, select(coverage, 1.0, FADE_OPAQUE));
+}
+
+// The salon's solid things: `fs_model` with all that is the same across a
+// face, or runs evenly over it, worked out at the vertices. The room fills
+// the window as the eye crosses it, with the sea still to draw beyond.
+@fragment
+fn fs_salon(
+    @location(1) normal: vec3<f32>,
+    @location(2) lit: vec3<f32>,
+    @location(6) tilt: vec3<f32>,
+    @location(7) @interpolate(flat) surface: vec4<f32>,
+    @location(13) tile: vec4<f32>,
+    @location(14) eye: vec3<f32>,
+) -> @location(0) vec4<f32> {
+    let layer = i32(surface.x + 0.5);
+    let level = 0.5 * log2(dot(eye, eye)) + tile.z;
+    var tone = vec3<f32>(0.6);
+    if (!PLAIN_TEXTURES) {
+        if (MATERIAL == RELIEF) {
+            let lod = clamp(level, 0.0, 9.0);
+            let bent = textureSampleLevel(fine_normals, surface_sampler, tile.xy, layer, lod).xy * 2.0 - 1.0;
+            tone = textureSampleLevel(fine_surfaces, surface_sampler, tile.xy, layer, lod).rgb
+                * (TEXTURE_RANGE * clamp(1.0 + dot(bent, tilt.xy), 0.6, 1.4));
+        } else {
+            tone = textureSampleLevel(surfaces, surface_sampler, tile.xy, layer, clamp(level, 0.0, 8.0)).rgb
+                * TEXTURE_RANGE;
+        }
+    }
+    var colour = lit * (tone + tile.w);
+    if (MATERIAL == 2) {
+        let h = normalize(normalize(eye) - g.lamp.xyz);
+        colour += vec3<f32>(1.0, 0.75, 0.45) * pow(max(dot(normalize(normal), h), 0.0), 24.0) * (0.3 + g.lamp.w);
+    }
+    return vec4<f32>(colour, 1.0);
 }
 
 // A painting's canvas (`world::material::CANVAS`): layer `surface.x` of the
