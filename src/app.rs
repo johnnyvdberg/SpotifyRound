@@ -266,7 +266,8 @@ struct IdleState {
     stopped_since: Option<Instant>,
     /// Opened by the downward swipe.
     manual: bool,
-    /// The scene picked after that swipe, until the visualizer takes it up.
+    /// The scene picked after that swipe, or at start-up for the first time
+    /// it shows, until the visualizer takes it up.
     chosen: Option<Scene>,
     /// Closed by a tap; sticks until playback resumes.
     dismissed: bool,
@@ -986,6 +987,13 @@ impl Shared {
             }
         };
 
+        // The first screensaver's scene, drawn now: it is then built first and
+        // there when wanted. Drawn when the screensaver comes up, seconds after
+        // start-up, it would be whichever scene was built by then: the globe.
+        let first = Scene::random(0);
+        let mut model = Model::new();
+        model.idle.chosen = Some(first);
+
         Ok(Self {
             ui,
             settings,
@@ -993,7 +1001,7 @@ impl Shared {
             source,
             auth,
             artwork: Artwork::new()?,
-            state: Mutex::new(Model::new()),
+            state: Mutex::new(model),
             motion: Mutex::new(Motion::new()),
             last_tick: Mutex::new(Instant::now()),
             poke: Notify::new(),
@@ -1002,7 +1010,7 @@ impl Shared {
             visualizer_active: Arc::new(AtomicBool::new(false)),
             asleep: AtomicBool::new(false),
             awake: tokio::sync::watch::Sender::new(true),
-            idle_scene: Arc::new(AtomicUsize::new(0)),
+            idle_scene: Arc::new(AtomicUsize::new(first.index())),
             idle_scenes: Arc::new(AtomicU64::new(0)),
             idle_travel: Arc::new(AtomicI64::new(0)),
             idle_orders: Arc::new(std::sync::Mutex::new(Vec::new())),
