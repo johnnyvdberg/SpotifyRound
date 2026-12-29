@@ -98,9 +98,6 @@ pub(crate) struct Params {
     foam: [f32; 4],
     rain: [f32; 4],
     drops: [[f32; 4]; DROPS],
-    /// For each of the panel's [`TILES`]² squares, row by row, which drops
-    /// (a bit each, two words) reach into it: a pixel looks at those alone.
-    tiles: [[u32; 4]; TILES * TILES / 2],
     green: [f32; 4],
     flash: [f32; 4],
     bolt: [[f32; 4]; 8],
@@ -196,36 +193,6 @@ impl Gale {
 
 /// Drops on the glass, at most.
 const DROPS: usize = 64;
-/// The panel is split into this many squares a side for [`Params::tiles`].
-const TILES: usize = 8;
-
-/// Which drops reach into each of the panel's squares: each drop's bead
-/// and the trail above it, a box round them.
-fn tiles(drops: &[[f32; 4]]) -> [[u32; 4]; TILES * TILES / 2] {
-    let mut masks = [[0u32; 4]; TILES * TILES / 2];
-    let c = SIZE as f32 * 0.5;
-    let side = SIZE as f32 / TILES as f32;
-    for (i, &[x, y, r, trail]) in drops.iter().enumerate() {
-        // Its box in pixels, a pixel round it.
-        let x0 = c + (x - r) * FIELD - 2.0;
-        let x1 = c + (x + r) * FIELD + 2.0;
-        let y0 = c - (y + trail + r) * FIELD - 2.0;
-        let y1 = c - (y - r) * FIELD + 2.0;
-        let span = |a: f32, b: f32| {
-            let lo = (a / side).floor().max(0.0) as usize;
-            let hi = ((b / side).floor() as usize).min(TILES - 1);
-            lo..=hi
-        };
-        for ty in span(y0, y1) {
-            for tx in span(x0, x1) {
-                let slot = ty * TILES + tx;
-                masks[slot / 2][(slot % 2) * 2 + i / 32] |= 1 << (i % 32);
-            }
-        }
-    }
-    masks
-}
-
 /// A drop on the glass, field units.
 #[derive(Clone, Copy, Debug)]
 struct Drop {
@@ -873,6 +840,15 @@ struct Pipeline {
     aurora: bool,
 }
 
+/// The lens' pipelines a [`Pipeline`] is drawn with: the frame's, the
+/// outlook's if it has one, and the drops' if there are any.
+#[derive(Clone, Copy, Debug)]
+struct DrawnWith {
+    glass: usize,
+    outside: Option<usize>,
+    drops: Option<usize>,
+}
+
 impl Pipeline {
     /// The pipelines that come up: for each condition, what of the sky is
     /// in view at every moment of the stops it can hold (the sun's and the
@@ -1004,7 +980,43 @@ impl Pipeline {
         .collect()
     }
 
-    fn constants(self) -> [(&'static str, f64); 8] {
+    /// Whether the frame is drawn in two (`SPLIT` in the shader).
+    fn split(self) -> bool {
+        self.mist
+    }
+
+    /// What of it the outlook shows: all but what is on the glass, and the
+    /// green water, which `fs_main` lays over.
+    fn outside(self) -> Option<Pipeline> {
+        self.split().then(|| Pipeline {
+            drops: false,
+            events: self.events & 1,
+            mist: false,
+            ..self
+        })
+    }
+
+    /// What `fs_main` draws of it: all but the drops (`fs_drop`), and with
+    /// an outlook, only what that leaves.
+    fn glass(self) -> Pipeline {
+        if !self.split() {
+            return Pipeline {
+                drops: false,
+                ..self
+            };
+        }
+        Pipeline {
+            sun: false,
+            moon: false,
+            stars: false,
+            aurora: false,
+            drops: false,
+            events: self.events & 2,
+            ..self
+        }
+    }
+
+    fn constants(self) -> [(&'static str, f64); 9] {
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         [
             ("CONDITION", self.condition.index() as f64),
@@ -1015,6 +1027,7 @@ impl Pipeline {
             ("EVENTS", self.events as f64),
             ("MIST", flag(self.mist)),
             ("AURORA", flag(self.aurora)),
+            ("SPLIT", flag(self.split())),
         ]
     }
 }
@@ -1179,6 +1192,8 @@ pub struct Porthole {
     /// The pipelines `lens` was made with, and the one the frame is drawn
     /// with.
     pipelines: Vec<Pipeline>,
+    /// What the lens draws each with.
+    drawn_with: Vec<DrawnWith>,
     pipeline: usize,
     /// Frames that wanted a pipeline that was not made (drawn with the
     /// first instead).
@@ -1223,14 +1238,42 @@ pub struct Porthole {
 impl Porthole {
     pub fn new(gpu: &Graphics) -> Result<Self> {
         let pipelines = Pipeline::all();
-        let constants: Vec<[(&str, f64); 8]> = pipelines.iter().map(|p| p.constants()).collect();
-        let variants: Vec<&[(&str, f64)]> = constants.iter().map(|c| &c[..]).collect();
+        // Each kind of glass and each outlook once, however many share it.
+        let mut glasses: Vec<Pipeline> = Vec::new();
+        let mut outlooks: Vec<Pipeline> = Vec::new();
+        let mut overlays: Vec<Pipeline> = Vec::new();
+        let once = |list: &mut Vec<Pipeline>, p: Pipeline| {
+            list.iter().position(|&q| q == p).unwrap_or_else(|| {
+                list.push(p);
+                list.len() - 1
+            })
+        };
+        let drawn_with: Vec<DrawnWith> = pipelines
+            .iter()
+            .map(|p| {
+                let wet = Pipeline {
+                    drops: true,
+                    ..p.glass()
+                };
+                DrawnWith {
+                    glass: once(&mut glasses, p.glass()),
+                    outside: p.outside().map(|o| once(&mut outlooks, o)),
+                    drops: p.drops.then(|| once(&mut overlays, wet)),
+                }
+            })
+            .collect();
+        let glasses: Vec<_> = glasses.iter().map(|p| p.constants()).collect();
+        let glasses: Vec<&[(&str, f64)]> = glasses.iter().map(|c| &c[..]).collect();
+        let outlooks: Vec<_> = outlooks.iter().map(|p| p.constants()).collect();
+        let outlooks: Vec<&[(&str, f64)]> = outlooks.iter().map(|c| &c[..]).collect();
+        let overlays: Vec<_> = overlays.iter().map(|p| p.constants()).collect();
+        let overlays: Vec<&[(&str, f64)]> = overlays.iter().map(|c| &c[..]).collect();
         let lens = Lens::new(
             gpu,
             "Porthole",
             SHADER,
             std::mem::size_of::<Params>() as u64,
-            &variants,
+            &glasses,
             Some(crate::lens::Baking {
                 size: BAKE,
                 parts: &[
@@ -1243,6 +1286,16 @@ impl Porthole {
             Some(crate::lens::Layering {
                 vertex: "vs_sight",
                 kinds: &sights::KINDS,
+            }),
+            Some(crate::lens::Outlook {
+                entry: "fs_outside",
+                variants: &outlooks,
+                side: crate::lens::SIZE,
+            }),
+            Some(crate::lens::Overlay {
+                vertex: "vs_drop",
+                entry: "fs_drop",
+                variants: &overlays,
             }),
         );
         Ok(Self {
@@ -1260,6 +1313,7 @@ impl Porthole {
             barometer: Barometer::default(),
             ahead: Vec::new(),
             pipelines,
+            drawn_with,
             seed: None,
             shift: 0.0,
             pending: 0,
@@ -1364,13 +1418,16 @@ impl Porthole {
         };
         params.bake[0] = -baked;
         params.strip[0] = drift - baked;
-        self.lens.render_layered(
-            gpu,
-            bytemuck::bytes_of(params),
-            frame,
-            self.pipeline,
-            &self.drawn,
-        )
+        let with = self.drawn_with[self.pipeline];
+        let drops = self.glass.drops.len().min(params.drops.len()) as u32;
+        let shot = crate::lens::Shot {
+            variant: with.glass,
+            shapes: &self.drawn,
+            outside: with.outside,
+            over: with.drops.map(|at| (at, drops)),
+        };
+        self.lens
+            .render_shot(gpu, bytemuck::bytes_of(params), frame, shot)
     }
 
     /// The uniforms for `seconds` into the visit with `seed`.
@@ -1711,7 +1768,6 @@ impl Porthole {
             foam: [foam[0], foam[1], foam[2], weather.breaking],
             rain: [rain, (clock % 1000.0) as f32, slant * 0.4, 0.0],
             drops,
-            tiles: tiles(&drops[..self.glass.drops.len()]),
             green: [
                 gale.green.0,
                 gale.green.1,

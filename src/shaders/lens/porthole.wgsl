@@ -62,9 +62,6 @@ struct Params {
     // Drops on the glass: middle, radius and the trail it has left above
     // it, field units.
     drops: array<vec4<f32>, 64>,
-    // For each of the panel's 8 x 8 squares, row by row, which drops (a
-    // bit each, two words) reach into it (`porthole::tiles`).
-    tiles: array<vec4<u32>, 32>,
     // Green water over the glass: its line's height (field units), how
     // long it has been over (seconds), seconds (wrapping), and the bolt's
     // segments; the lightning:
@@ -105,6 +102,9 @@ const SHAPES: u32 = 32u;
 @group(0) @binding(2) var baked_sampler: sampler;
 // The sights drawn this frame, premultiplied (`fs_sight_*`).
 @group(0) @binding(3) var sights: texture_2d<f32>;
+// The sea and the sky (`fs_outside`), for a pipeline that is
+// `SPLIT`.
+@group(0) @binding(4) var outlook: texture_2d<f32>;
 
 // Which condition this pipeline draws (`Condition` in porthole.rs): each
 // keeps only what it shows.
@@ -123,8 +123,16 @@ override EVENTS: u32 = 0u;
 override MIST: bool = false;
 // Whether there is an aurora (a high-latitude night), mist or none.
 override AURORA: bool = false;
+// Whether the frame is drawn in two: the sea and the sky first, by
+// `fs_outside`, and over them, by `fs_main`, what is on the glass. For the
+// mist, whose beads then bend one sample, not a whole view.
+override SPLIT: bool = false;
 
-// The strip's share of the baked texture's height, and the tiles' rows.
+// How far past the glass's edge the outlook reaches, for what the drops, the
+// beads and the bevel bend into view.
+const REACH: f32 = 1.06;
+
+// The strip's share of the baked texture's height.
 const STRIP_ROWS: f32 = 512.0;
 const BAKE_SIZE: vec2<f32> = vec2<f32>(1024.0, 1280.0);
 // The wave tile's side in texels, its first row and column a copy of its
@@ -760,50 +768,36 @@ fn thunderhead(az: f32, e: f32) -> f32 {
     return body * (0.84 + 0.14 * grain) * thin;
 }
 
-// A drop on the glass over `p`, if any: how far it bends the view (a bead
-// shows the scene behind it small and upside down), and how it shades and
-// catches the light: its rim darker, a highlight at its top left.
+// A drop on the glass at `p`: how far it bends the view (a bead shows the
+// scene behind it small and upside down), and how it shades and catches the
+// light: its rim darker, a highlight at its top left.
 struct Drop {
     bend: vec2<f32>,
     shade: f32,
     shine: f32,
 };
 
-fn drop_at(p: vec2<f32>, position: vec2<f32>) -> Drop {
-    var out = Drop(vec2<f32>(0.0), 1.0, 0.0);
-    let square = min(vec2<u32>(position / (u.frame.xy * 0.25)), vec2<u32>(7u));
-    let slot = square.y * 8u + square.x;
-    let words = u.tiles[slot / 2u];
-    var near = select(words.xy, words.zw, (slot & 1u) == 1u);
-    let pixel = u.frame.w;
-    for (var word = 0u; word < 2u; word++) {
-        var bits = near[word];
-        loop {
-            if (bits == 0u) {
-                break;
-            }
-            let i = word * 32u + firstTrailingBit(bits);
-            bits &= bits - 1u;
-            let drop = u.drops[i];
-            let q = p - drop.xy;
-            // A bead, and the thinning trail it has left above it.
-            let along = select(0.0, clamp(q.y / drop.w, 0.0, 1.0), drop.w > 1e-4);
-            let w = drop.z * (1.0 - 0.65 * along);
-            let off = q - vec2<f32>(0.0, along * drop.w);
-            let dist = length(off);
-            if (dist < w) {
-                let n = off / w;
-                let cover = smoothstep(w, w - 1.5 * pixel, dist);
-                let lens = mix(5.0, 1.5, along);
-                out.bend = -(n * w * lens + off) * cover;
-                let rim = smoothstep(0.55, 1.0, dot(n, n));
-                out.shade = 1.0 - 0.45 * rim * cover;
-                let spot = n - vec2<f32>(-0.35, 0.4);
-                out.shine = exp(-dot(spot, spot) * 25.0) * cover * (1.0 - along);
-            }
-        }
+// The drop `drop` (its middle, radius and the thinning trail it has left
+// above it) over `p`; no shade (0) outside it.
+fn drop_at(p: vec2<f32>, drop: vec4<f32>) -> Drop {
+    let q = p - drop.xy;
+    let along = clamp(q.y / max(drop.w, 1e-4), 0.0, 1.0) * step(1e-4, drop.w);
+    let w = drop.z * (1.0 - 0.65 * along);
+    let off = q - vec2<f32>(0.0, along * drop.w);
+    let dist = length(off);
+    if (dist >= w) {
+        return Drop(vec2<f32>(0.0), 0.0, 0.0);
     }
-    return out;
+    let n = off / w;
+    let cover = smoothstep(w, w - 1.5 * u.frame.w, dist);
+    let lens = mix(5.0, 1.5, along);
+    let rim = smoothstep(0.55, 1.0, dot(n, n));
+    let spot = n - vec2<f32>(-0.35, 0.4);
+    return Drop(
+        -(n * w * lens + off) * cover,
+        1.0 - 0.45 * rim * cover,
+        exp(-dot(spot, spot) * 25.0) * cover * (1.0 - along),
+    );
 }
 
 // Green water over the glass: below its frothing line the view is under
@@ -845,9 +839,65 @@ fn rain_streaks(p: vec2<f32>) -> f32 {
     return step(1.0 - 0.06 * u.rain.x, h) * across * across;
 }
 
+// The sea and the sky as field point `bent` shows them, in linear light.
+fn view_at(bent: vec2<f32>) -> vec3<f32> {
+    let d = ray(bent);
+    // The sky once a pixel: straight out, or as the sea reflects it.
+    let on_sea = d.y < 0.0;
+    var water: Sea;
+    var look = d;
+    if (on_sea) {
+        water = sea(d);
+        look = water.reflects;
+    }
+    var col = sky(look, !on_sea, bent);
+    if (on_sea) {
+        col = sea_over(water, col);
+    }
+    return col;
+}
+
+// The outlook: the view alone, a little past the glass's edge.
+@fragment
+fn fs_outside(in: Varying) -> @location(0) vec4<f32> {
+    let p = field_position(in.position.xy, u.frame) * REACH;
+    return vec4<f32>(view_at(p), 1.0);
+}
+
 @fragment
 fn fs_main(in: Varying) -> @location(0) vec4<f32> {
-    let p = field_position(in.position.xy, u.frame);
+    return glass(in.position.xy, Drop(vec2<f32>(0.0), 1.0, 0.0));
+}
+
+// A drop on the glass: a quad round it, drawn over the frame.
+struct DropVarying {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) drop: vec4<f32>,
+};
+
+@vertex
+fn vs_drop(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> DropVarying {
+    let drop = u.drops[i];
+    let side = vec2<f32>(f32(index == 1u || index == 2u || index == 4u), f32(index == 2u || index == 4u || index == 5u));
+    let low = drop.xy - drop.z - u.frame.w;
+    let high = drop.xy + vec2<f32>(drop.z, drop.z + drop.w) + u.frame.w;
+    let at = mix(low, high, side) * u.frame.z / u.frame.xy;
+    return DropVarying(vec4<f32>(at, 0.0, 1.0), drop);
+}
+
+// The frame again where the drop is, bent, shaded and shining.
+@fragment
+fn fs_drop(in: DropVarying) -> @location(0) vec4<f32> {
+    let drop = drop_at(field_position(in.position.xy, u.frame), in.drop);
+    if (drop.shade == 0.0) {
+        discard;
+    }
+    return glass(in.position.xy, drop);
+}
+
+// The frame at a pixel, seen through `drop`.
+fn glass(position: vec2<f32>, drop: Drop) -> vec4<f32> {
+    let p = field_position(position, u.frame);
     let r2 = dot(p, p);
     if (r2 > 1.1) {
         return encode(OUTSIDE);
@@ -873,23 +923,17 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
         }
         bent += bead.xy * 0.25 * mist;
     }
-    var drop = Drop(vec2<f32>(0.0), 1.0, 0.0);
     if (DROPS) {
-        drop = drop_at(p, in.position.xy);
         bent += drop.bend;
     }
-    let d = ray(bent);
-    // The sky once a pixel: straight out, or as the sea reflects it.
-    let on_sea = d.y < 0.0;
-    var water: Sea;
-    var look = d;
-    if (on_sea) {
-        water = sea(d);
-        look = water.reflects;
-    }
-    var col = sky(look, !on_sea, bent);
-    if (on_sea) {
-        col = sea_over(water, col);
+    var col: vec3<f32>;
+    if (SPLIT) {
+        // No further out than it was drawn.
+        let far = max(length(bent) / 1.09, 1.0);
+        let at = bent * vec2<f32>(1.0, -1.0) * (u.frame.z / (far * REACH)) + u.frame.xy;
+        col = textureSampleLevel(outlook, baked_sampler, at / (2.0 * u.frame.xy), 0.0).rgb;
+    } else {
+        col = view_at(bent);
     }
     // The sights, over the sea and the sky, seen through the glass (the
     // layer is kept clear while none is on it).

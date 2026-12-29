@@ -623,6 +623,8 @@ impl Observatory {
                 parts: &[("fs_bake_target", [0, 0, BAKE, BAKE])],
             }),
             None,
+            None,
+            None,
         );
         Ok(Self {
             lens,

@@ -573,6 +573,8 @@ impl Microscope {
                 .map(|c| &c[..]),
             None,
             None,
+            None,
+            None,
         );
         Ok(Self {
             lens,
