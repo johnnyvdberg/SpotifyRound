@@ -127,6 +127,7 @@ weeks as the run's artifact `spotify-round-pi`. On the Pi, with the GitHub CLI s
 ```bash
 deploy/fetch-pi-build.sh            # the build of HEAD, once CI has finished it
 deploy/fetch-pi-build.sh --latest   # or the newest successful build of the branch
+deploy/benchmark.sh                 # measure it, hands off (docs/benchmarking.md)
 ```
 
 Debug builds are usable too: `Cargo.toml` keeps the app at `opt-level = 1` with line tables but

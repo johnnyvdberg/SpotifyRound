@@ -833,6 +833,9 @@ fn run_diagnosis(
     sequences: &mut [usize],
 ) -> bool {
     use crate::diagnostics::{self as d, Baseline, Clocks, Machine, Report, Spread};
+    if request.done.is_some() {
+        std::thread::sleep(d::SETTLE);
+    }
     let begun = Instant::now();
     let seed = d::SEED;
     let mut report = Report {
@@ -1139,7 +1142,20 @@ fn run_diagnosis(
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect();
     report.summarise();
-    let (title, line) = match report.write(&request.dir) {
+    let written = report.write(&request.dir);
+    if let Some(done) = &request.done {
+        // Nobody watches: say how it went, and quit.
+        if let Err(err) = &written {
+            tracing::warn!(%err, "the benchmark report could not be written");
+        }
+        let _ = done.send(d::Outcome {
+            report: written.ok(),
+            aborted: report.aborted,
+        });
+        let _ = slint::quit_event_loop();
+        return false;
+    }
+    let (title, line) = match written {
         Ok(path) => {
             tracing::info!(path = %path.display(), steps = report.steps.len(), aborted = report.aborted, "benchmark written");
             let title = if report.aborted {

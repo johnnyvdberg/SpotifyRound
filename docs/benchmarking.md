@@ -33,7 +33,7 @@ driver, which is faster there because it has early-Z (see [architecture.md](arch
 | Did my shader change make anything slower on the Pi? | `deploy/v3d-shaderdb/check.sh` (no Pi needed) |
 | How long will a Nautilus or solar frame take on the Pi, and which draws cost most? | `deploy/pi-estimate.sh` (no Pi needed) |
 | How long does a frame really take on the Pi? | `deploy/live-pi.sh` (as the kiosk) |
-| How does every scene perform on this Pi, end to end? | **Run benchmark** in the screensaver chooser (below) |
+| How does every scene perform on this Pi, end to end? | `deploy/benchmark.sh` on the Pi, or **Run benchmark** in the screensaver chooser (below) |
 | Is the Nautilus slower than before, anywhere? | `deploy/bench-pi.sh run` / `compare` (`hotspots`) |
 | What does each Nautilus feature cost? | `deploy/bench-pi.sh features` (`feature_costs::features`) |
 | Where does a solar jump's time go? | `solar::tests::jump_costs` |
@@ -83,6 +83,25 @@ checks it is the same twice.
 For figures you can trust: run on the release build, with the Pi cool and on its own power supply
 (check `throttled` is `0x0` throughout, and that `temperature_c` does not climb past about 80 °C), and
 compare runs of the same `format`.
+
+### Hands off: `deploy/benchmark.sh`
+
+On the Pi, over SSH, `deploy/benchmark.sh --fetch` fetches CI's build of the checkout's commit, runs
+the benchmark on it and prints the figures beside the last run's; nobody has to touch the screen. It
+does what the paragraph above asks for. It refuses to start while the Pi throttles; stops the kiosk
+and waits until the Pi has cooled (50 °C) and nothing else keeps the CPU busy; holds the fan at full
+speed; runs the benchmark *as* the kiosk, in its session and compositor; stops if the Pi throttles or
+passes 80 °C; and puts the fan and the kiosk back however it ends. The kiosk's own installed build
+is not changed. `--installed` measures that build, `--against OLD.json` picks the report to compare
+with, `--help` has the rest. It takes about ten minutes and exits non-zero if the run failed or its
+figures are doubtful.
+
+`deploy/benchmark-report.py REPORT.json` prints the same figures for any report: each scene, every
+step below 60 fps as the kiosk shows it, and every step that changed.
+
+Underneath is `spotify-round benchmark`, which works on any machine: the app with nothing playing, no
+Spotify and no Home Assistant, that starts the benchmark once its scenes are built and have settled,
+does not stop for a tap, prints the report's path and quits (non-zero if there is no whole report).
 
 ### Profiling the benchmark: Tracy and a CPU flame graph
 

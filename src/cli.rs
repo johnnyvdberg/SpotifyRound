@@ -48,6 +48,13 @@ pub enum Command {
     /// Show the now-playing display (default)
     Run,
 
+    /// Run the benchmark on the display by itself, write its report and quit
+    ///
+    /// Everything "Run benchmark" in the screensaver chooser does, with no
+    /// Spotify, no Home Assistant and no tap needed. On the Pi,
+    /// deploy/benchmark.sh runs it as the kiosk with the machine made ready.
+    Benchmark,
+
     /// Authorize a Spotify account and store the refresh token
     Auth {
         /// Print the authorization URL instead of opening a browser

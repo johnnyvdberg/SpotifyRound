@@ -46,6 +46,7 @@ fn main() -> Result<()> {
     let settings = Settings::load(&cli)?;
     match cli.command() {
         Command::Run => app::run(settings),
+        Command::Benchmark => app::benchmark(settings),
         Command::Auth { no_browser } => authorize(settings, no_browser),
     }
 }

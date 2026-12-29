@@ -62,10 +62,25 @@ pub const SEED: u64 = 0x5eed_2026;
 /// The report's layout, raised when a field changes meaning.
 pub const FORMAT: u32 = 4;
 
-/// What started a run: where its report goes.
+/// How long a run nobody watches waits, the scenes built, before it begins:
+/// for what start-up left behind (shaders compiling, meshes loading, the
+/// window's fade) to be over.
+pub const SETTLE: Duration = Duration::from_secs(8);
+
+/// What started a run: where its report goes, and, for one from the command
+/// line (`spotify-round benchmark`), whom to tell how it ended.
 #[derive(Clone, Debug)]
 pub struct Request {
     pub dir: PathBuf,
+    pub done: Option<std::sync::mpsc::Sender<Outcome>>,
+}
+
+/// How a run ended: its report, if it could be written, and whether it was
+/// stopped before its end.
+#[derive(Clone, Debug)]
+pub struct Outcome {
+    pub report: Option<PathBuf>,
+    pub aborted: bool,
 }
 
 /// The diagnostics folder beside the config file at `config`.
