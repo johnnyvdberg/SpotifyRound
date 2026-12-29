@@ -75,10 +75,12 @@ struct Params {
     // A lighthouse on the horizon (in fog): its bearing, which way its
     // beam points (0 at the ship), and how bright it shows.
     beacon: vec4<f32>,
-    // Whether there is anything in the sight layer; the aurora's strength, how much ships' lamps show, seconds.
+    // Nothing; the aurora's strength, how much ships' lamps show, seconds.
     scene_look: vec4<f32>,
     // The mist over the glass at a change of stop: its colour and how
-    // thick; the radius it has cleared back to from the rim.
+    // thick; the radius it has cleared back to from the rim, then the band
+    // of the glass the sight layer's shapes are in: its middle and half its
+    // height (less than nothing when there are none).
     mist: vec4<f32>,
     mist_edge: vec4<f32>,
     // The shapes drawn into the sight layer (`porthole_sights.wgsl`).
@@ -458,21 +460,20 @@ fn aurora(az: f32, e: f32) -> vec3<f32> {
     let t = u.scene_look.w;
     let fold = az * 1.7 + 0.3 * sin(az * 3.0 + t * 0.07);
     let wave = sin(fold * 2.3 + t * 0.05);
-    let base = 0.16 + 0.07 * wave;
-    let above = e - base;
+    let above = e - 0.16 - 0.07 * wave;
     if (above < -0.02) {
         return vec3<f32>(0.0);
     }
     // Its rays: two sines of unrelated lengths, drifting apart.
     let rays = 0.65 + 0.2 * sin(fold * 41.0 + t * 0.3) + 0.15 * sin(fold * 97.0 - t * 0.23);
     let edge = smoothstep(-0.02, 0.01, above);
-    let fade = exp(-max(above, 0.0) * 6.0);
+    // e to the -6 times as high.
+    let fade = exp2(min(above * -8.65617, 0.0));
     // Brightest where the curtain hangs highest.
-    let curtain = 0.55 + 0.45 * wave;
-    let green = vec3<f32>(0.15, 0.9, 0.45) * edge * fade;
-    // Red above the green, where the green fades.
-    let red = vec3<f32>(0.6, 0.15, 0.4) * edge * fade * (1.0 - fade) * 2.0;
-    return (green + red) * rays * curtain * u.scene_look.y * 0.12;
+    let much = edge * fade * rays * (0.55 + 0.45 * wave) * u.scene_look.y;
+    // Green, (0.15, 0.9, 0.45), and over it, where the green fades, twice
+    // (0.6, 0.15, 0.4) of red; an eighth or so of both.
+    return (vec3<f32>(0.162, 0.144, 0.15) - vec3<f32>(0.144, 0.036, 0.096) * fade) * much;
 }
 
 // The lighthouse's beam in the fog: a shaft lit along it as it sweeps, its
@@ -971,9 +972,9 @@ fn view_along(d: vec3<f32>, bent: vec2<f32>) -> vec3<f32> {
 }
 
 // The sights over `col`, the sea and the sky, as field point `bent` shows
-// them (the layer is kept clear while none is on it).
+// them: only the band they are in is read.
 fn sighted(col: vec3<f32>, bent: vec2<f32>) -> vec3<f32> {
-    if (u.scene_look.x > 0.0) {
+    if (abs(bent.y - u.mist_edge.y) < u.mist_edge.z) {
         let pixel = vec2<f32>(u.frame.x + bent.x * u.frame.z, u.frame.y - bent.y * u.frame.z);
         let sight = textureSampleLevel(sights, baked_sampler, pixel / (2.0 * u.frame.xy), 0.0);
         return col * (1.0 - sight.a) + sight.rgb;

@@ -52,9 +52,11 @@ log, in the ship's time, when it is first seen.
 | Common | gulls wheeling and dropping to the water; flying fish gliding in skimming arcs; a barque, a steamer trailing smoke or a trawler, her lamps lit at night; lightning far off; shooting stars and the odd fireball; fish darting through the glowing wake on a dark night; a satellite crossing the stars; storm petrels fluttering over the crests; puffins whirring past in a string |
 | Uncommon | dolphins leaping alongside; a whale blowing, rolling and sounding, flukes raised; an albatross gliding on stiff wings; gannets folding into darts and plunging; a halo and sun dogs round a low sun; seals or penguins on a floe, one sliding off; a turtle coming up to breathe; a fishing fleet's lamps strung along the horizon; orcas passing, the bull's fin standing high; a shark's fin cutting slowly across |
 | Rare | a whale breaching; a waterspout lowering from a squall; the green flash at sunset or sunrise; the aurora flaring; an iceberg calving; a corked bottle drifting by; a meteor shower flying out from its radiant |
+| Great | a total eclipse of the sun, the whole scene darkening under it; a great comet; a fireball lighting the sea; a rocket going up; fireworks over a harbour; hundreds of sky lanterns; an airship; a volcano erupting on the horizon; the sun's shafts through a storm; a double rainbow; a towering iceberg with an arch worn through it; a lighthouse in a gale; the Flying Dutchman; the kraken |
 
-A rainbow stands opposite the sun, and the window always faces it, so the halo and sun dogs, which
-stand round it, take its place.
+A rainbow stands opposite the sun, and the window always faces it, so by rights none could be seen:
+the halo and sun dogs, which stand round it, are what a low sun shows. The double rainbow is a
+licence, taken only under storm cloud, where the sun is hidden.
 
 ## The barometer and the logbook
 
@@ -85,6 +87,9 @@ stop's weather and position, and each sight as it was first seen. A tap outside 
 - **The sights.** Before the view, the sights are drawn into a layer of their own: every moving
   part (a bird, a back, a splash, a ship, a streak) is a quad over the part of the glass it covers,
   posed on the CPU from simple curves of the clock, and drawn by its kind's own small pipeline.
+  A firework's sparks, the lanterns and the kraken's arms are many small quads each, placed by
+  vertex shaders of their own, so the empty glass between them costs nothing. What shines over the
+  sea lies on the same waves the view draws.
   The view reads the layer once, at the point the glass bends its pixel to, so drops refract the
   sights and the mist hides them. The landmarks on the horizon and their reflections are drawn
   this way too.

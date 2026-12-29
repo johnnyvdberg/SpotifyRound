@@ -284,6 +284,10 @@ const CLEAR: u16 = bits(&[
     Condition::Thunderhead,
 ]);
 
+/// The clear skies but the high latitudes', whose aurora is spectacle enough,
+/// and leaves the GPU no room for another that fills the sky.
+const CLEAR_SOUTH: u16 = CLEAR & !bits(&[Condition::HighLatitude]);
+
 /// Fair weather, where birds and whales are about.
 const FAIR: u16 = bits(&[
     Condition::CalmDawn,
@@ -332,7 +336,7 @@ const ABOUT: [About; 40] = [
     },
     About {
         sight: Sight::Airship,
-        conditions: CLEAR,
+        conditions: CLEAR_SOUTH,
         when: DAYLIGHT | NIGHT,
         weight: 0.5,
         length: Lasts::Between(60.0, 80.0),
@@ -340,7 +344,7 @@ const ABOUT: [About; 40] = [
     },
     About {
         sight: Sight::Rocket,
-        conditions: CLEAR,
+        conditions: CLEAR_SOUTH,
         when: DAWN | DUSK | NIGHT,
         weight: 0.5,
         length: Lasts::Between(45.0, 52.0),
@@ -364,11 +368,11 @@ const ABOUT: [About; 40] = [
     },
     About {
         sight: Sight::Fireball,
-        conditions: CLEAR,
+        conditions: CLEAR_SOUTH,
         when: NIGHT,
         weight: 0.7,
         length: Lasts::Between(9.0, 10.0),
-        big: false,
+        big: true,
     },
     // The great ones, that fill the glass.
     About {
@@ -410,7 +414,7 @@ const ABOUT: [About; 40] = [
     },
     About {
         sight: Sight::Comet,
-        conditions: CLEAR,
+        conditions: CLEAR_SOUTH,
         when: NIGHT,
         weight: 0.3,
         length: Lasts::Stop,
@@ -2478,6 +2482,27 @@ pub fn landmark(thing: [f32; 4], i: usize, eye: &Eye) -> Option<Shape> {
     )
 }
 
+/// The band of the glass the shapes `drawn` of `shapes` are in: its middle and
+/// half its height, field units, less than nothing when there are none. The
+/// frame reads their layer only there. Shapes of many quads place those past
+/// their own area, so theirs is all of it.
+pub fn band(shapes: &[Shape; SHAPES], drawn: &[(usize, std::ops::Range<u32>)]) -> [f32; 2] {
+    let (mut low, mut high) = (f32::MAX, f32::MIN);
+    for (kind, range) in drawn {
+        if range.start >= MANY || KINDS[*kind].0 != "vs_sight" {
+            return [0.0, 2.0];
+        }
+        for shape in &shapes[range.start as usize..range.end as usize] {
+            low = low.min(shape.area[1]);
+            high = high.max(shape.area[3]);
+        }
+    }
+    if low > high {
+        return [0.0, -1.0];
+    }
+    [(low + high) * 0.5, (high - low) * 0.5]
+}
+
 /// The first [`SHAPES`] of `shapes` (the scenery, then each sight in the
 /// order planned, so a sight is never cut for a later one), in their kinds'
 /// order, and the range of them each kind draws.
@@ -2562,18 +2587,18 @@ pub const PREVIEWS: [Preview; 42] = {
         p("eclipse", S::Eclipse, TradeWinds, super::AFTERNOON, K::Eclipse, 50.0, 0.0),
         p("eclipse-ending", S::Eclipse, TradeWinds, super::AFTERNOON, K::Eclipse, 63.0, 0.0),
         p("comet", S::Comet, StarryNight, NIGHT, K::Comet, 40.0, 0.0),
-        p("volcano", S::Volcano, MoonlitNight, NIGHT, K::Volcano, 40.0, 0.0),
-        p("sunbeams", S::Sunbeams, Squall, DAY, K::Beams, 50.0, 0.0),
-        p("rainbow", S::Rainbow, Squall, DAY, K::Bow, 50.0, 0.0),
+        p("volcano", S::Volcano, StarryNight, NIGHT, K::Volcano, 40.0, 0.0),
+        p("sunbeams", S::Sunbeams, Thunderstorm, DAY, K::Beams, 50.0, 0.0),
+        p("rainbow", S::Rainbow, Thunderstorm, DAY, K::Bow, 50.0, 0.0),
         p("ice-tower", S::IceTower, HighLatitude, DAY, K::Berg, 45.0, 0.0),
         p("flying-dutchman", S::GhostShip, Fog, NIGHT, K::Ghost, 45.0, 0.0),
-        p("fireworks", S::Fireworks, MoonlitNight, NIGHT, K::Burst, 89.0, 0.7),
+        p("fireworks", S::Fireworks, StarryNight, NIGHT, K::Burst, 89.0, 0.7),
         p("lanterns", S::Lanterns, StarryNight, NIGHT, K::Lanterns, 45.0, 0.0),
         p("airship", S::Airship, Landfall, DUSK, K::Airship, 45.0, 0.0),
         p("rocket", S::Rocket, StarryNight, NIGHT, K::Rocket, 62.0, 0.0),
-        p("lighthouse", S::Lighthouse, Gale, NIGHT, K::Lighthouse, 47.0, 0.0),
+        p("lighthouse", S::Lighthouse, Hurricane, NIGHT, K::Lighthouse, 47.0, 0.0),
         p("kraken", S::Kraken, Thunderstorm, super::AFTERNOON | DUSK, K::Arm, 40.0, 0.0),
-        p("fireball", S::Fireball, MoonlitNight, NIGHT, K::Fireball, 6.0, 2.6),
+        p("fireball", S::Fireball, StarryNight, NIGHT, K::Fireball, 6.0, 2.6),
     ];
     previews
 };
@@ -2601,6 +2626,24 @@ mod tests {
                 assert!(big.len() <= 1);
             }
         }
+    }
+
+    #[test]
+    fn the_band_holds_every_shape() {
+        let at = |low: f32, high: f32| Shape {
+            area: [-0.5, low, 0.5, high],
+            ..Shape::default()
+        };
+        let (none, drawn) = sorted(Vec::new());
+        assert!(band(&none, &drawn)[1] < 0.0);
+        let (some, drawn) = sorted(vec![
+            (Kind::Ship, at(-0.1, 0.2)),
+            (Kind::Bird, at(0.1, 0.6)),
+        ]);
+        let [middle, half] = band(&some, &drawn);
+        assert!((middle - half + 0.1).abs() < 1e-6 && (middle + half - 0.6).abs() < 1e-6);
+        let (many, drawn) = sorted(vec![(Kind::Burst, at(0.1, 0.2))]);
+        assert_eq!(band(&many, &drawn), [0.0, 2.0]);
     }
 
     #[test]

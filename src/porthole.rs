@@ -1464,7 +1464,6 @@ impl Porthole {
         };
         params.bake[0] = -baked;
         params.strip[0] = drift - baked;
-        params.scene_look[0] = f32::from(u8::from(!self.drawn.is_empty()));
         let with = self.drawn_with[self.pipeline];
         let drops = self.glass.drops.len().min(params.drops.len()) as u32;
         let shot = crate::lens::Shot {
@@ -1760,6 +1759,7 @@ impl Porthole {
             self.sights(stop, into, f, &eye, &look)
         };
         let aurora = aurora * (1.0 + 1.5 * surge);
+        let band = sights::band(&shapes, &self.drawn);
         Params {
             frame: [SIZE as f32 * 0.5, SIZE as f32 * 0.5, FIELD, 1.0 / FIELD],
             view,
@@ -1845,7 +1845,7 @@ impl Porthole {
                 (clock % 9000.0) as f32,
             ],
             mist: [mist_colour[0], mist_colour[1], mist_colour[2], mist_level],
-            mist_edge: [mist_edge, 0.0, 0.0, 0.0],
+            mist_edge: [mist_edge, band[0], band[1], 0.0],
         }
     }
 
