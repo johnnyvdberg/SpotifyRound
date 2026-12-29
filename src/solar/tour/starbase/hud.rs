@@ -20,9 +20,14 @@ impl Tour {
         length(sub(self.view(t).position, mouth)) / METRE
     }
 
-    /// How fast the camera moves at `t`, metres a second.
+    /// How fast the camera moves at `t`, metres a second, past the base
+    /// (which goes round its giant and that round its star).
     fn speed_at(&self, t: f64) -> f64 {
         let h = 0.05;
+        let ship = |t: f64| self.view(t).base.map(|b| b.ship);
+        if let (Some(a), Some(b)) = (ship(t - h), ship(t + h)) {
+            return length(sub(b, a)) / (2.0 * h);
+        }
         length(sub(self.view(t + h).position, self.view(t - h).position)) / (2.0 * h) / METRE
     }
 

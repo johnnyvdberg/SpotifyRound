@@ -626,9 +626,9 @@ impl Solar {
                     ops: wgpu::Operations {
                         // Inside a starbase, its air.
                         load: wgpu::LoadOp::Clear(if inside {
-                            // `base_fog` down the entrance, `base_haze` in
-                            // the habitat, linear.
-                            let deep = base.is_some_and(|b| b.ship[2] > tour::starbase::LOCK);
+                            // `base_fog` down the entrance, `base_haze` once
+                            // the habitat shows, linear.
+                            let deep = base.is_some_and(|b| b.doors[1] > 0.0);
                             let [r, g, b] = if deep {
                                 [0.045, 0.05, 0.068]
                             } else {

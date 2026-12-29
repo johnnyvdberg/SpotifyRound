@@ -121,8 +121,9 @@ fn moments(tour: &Tour) -> Vec<(String, f64)> {
                             ("bay", 0.08),
                             ("rolling", 0.3),
                             ("city", 0.5),
-                            ("airlock", 0.9),
-                            ("doors", 0.97),
+                            ("doors", 0.72),
+                            ("lock", 0.8),
+                            ("entrance", 0.86),
                         ],
                         _ => &[("out", 0.15), ("orbit", 0.8)],
                     };
