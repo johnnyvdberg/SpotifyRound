@@ -3627,7 +3627,7 @@ impl Nautilus {
         // In the salon only what is in view of it, and of the sea what shows
         // through its windows.
         let through = &through;
-        let view = Through::new(&pose, Some(Through::WHOLE));
+        let view = Through::new(&pose, Some(world::salon::WHOLE_VIEW));
         let in_sight = |model: usize, i: &Instance| {
             if !pose.indoors || through.whole() {
                 return true;
