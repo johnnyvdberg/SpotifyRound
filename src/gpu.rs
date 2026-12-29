@@ -117,6 +117,38 @@ impl Graphics {
         });
     }
 
+    /// Write `data` into `texture` on the UI thread, in order with what
+    /// [`Graphics::submit`] hands it: after the work submitted before, and
+    /// before the work submitted after.
+    ///
+    /// For any texture that submitted work may use. `Queue::write_texture`
+    /// locks the texture's state and then the device's; a submission that uses
+    /// the texture locks them the other way round. From two threads at once
+    /// each can wait for the other for good, and the UI freezes with them
+    /// (wgpu-core 30.0.1). A texture nothing submitted has used yet can be
+    /// written from any thread.
+    pub fn write_texture(
+        &self,
+        texture: &wgpu::Texture,
+        mip_level: u32,
+        origin: wgpu::Origin3d,
+        data: Vec<u8>,
+        layout: wgpu::TexelCopyBufferLayout,
+        size: wgpu::Extent3d,
+    ) {
+        let queue = self.queue.clone();
+        let texture = texture.clone();
+        self.on_ui_thread(move || {
+            let at = wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level,
+                origin,
+                aspect: wgpu::TextureAspect::All,
+            };
+            queue.write_texture(at, &data, layout, size);
+        });
+    }
+
     /// Call `done` with the time from submission once the GPU has finished
     /// everything submitted so far, including what [`Graphics::submit`] has
     /// handed the UI thread. Called from a later poll of the device.

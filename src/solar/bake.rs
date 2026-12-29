@@ -48,9 +48,12 @@ pub(super) fn paint_rings(gpu: &Graphics, texture: &wgpu::Texture, system: &Syst
             data[row * RING_TEXELS as usize + t] = (density * 255.0).round() as u8;
         }
     }
-    gpu.queue.write_texture(
-        texture.as_image_copy(),
-        &data,
+    // Frames still being submitted use it.
+    gpu.write_texture(
+        texture,
+        0,
+        wgpu::Origin3d::ZERO,
+        data,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(RING_TEXELS),
@@ -412,18 +415,16 @@ pub(super) fn write_metals(gpu: &Graphics, maps: &wgpu::Texture) {
         let (width, height) = ((CITY_WIDTH >> mip).max(1), (CITY_HEIGHT >> mip).max(1));
         let level =
             image::imageops::resize(&full, width, height, image::imageops::FilterType::Triangle);
-        gpu.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: maps,
-                mip_level: mip,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: 0,
-                    z: CITY_LAYERS - 1,
-                },
-                aspect: wgpu::TextureAspect::All,
+        // The bake of the other layers may still be being submitted.
+        gpu.write_texture(
+            maps,
+            mip,
+            wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: CITY_LAYERS - 1,
             },
-            &level,
+            level.into_raw(),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(4 * width),

@@ -15,11 +15,17 @@
 //! polygon, hashes and value noise, the field stop and the encode.
 
 use std::path::Path;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use slint::wgpu_30::wgpu;
 
 use crate::gpu::Graphics;
+
+/// How long to wait for a bake to be drawn and read back before giving up on
+/// keeping it.
+const READ_BACK: Duration = Duration::from_secs(10);
 
 /// Size of the rendered frame: the panel's, drawn 1:1.
 pub const SIZE: u32 = 1080;
@@ -455,14 +461,18 @@ impl Lens {
         };
         let kept = file
             .and_then(|f| std::fs::read(f).ok())
-            .filter(|bytes| bytes.len() == (row * height) as usize);
+            // A blank one was read back before it was drawn, as an earlier
+            // version could: draw it again.
+            .filter(|bytes| {
+                bytes.len() == (row * height) as usize && bytes.iter().any(|&b| b != 0)
+            });
         if let Some(bytes) = kept {
             let layout = wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(row),
                 rows_per_image: Some(height),
             };
-            gpu.queue.write_texture(at, &bytes, layout, size);
+            gpu.write_texture(&bake.texture, 0, at.origin, bytes, layout, size);
             return;
         }
         self.bake(gpu, uniforms, part);
@@ -494,10 +504,27 @@ impl Lens {
             },
             size,
         );
-        gpu.queue.submit([encoder.finish()]);
+        // After the bake, which the UI thread may not have submitted yet, and
+        // mapped only once it is done: a mapped buffer cannot be submitted.
+        gpu.submit(encoder.finish());
+        if gpu.wait(READ_BACK).is_none() {
+            tracing::warn!("a bake took too long to read back; not kept");
+            return;
+        }
         let slice = buffer.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        let (tell, told) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |mapped| {
+            tell.send(mapped.is_ok()).ok();
+        });
+        let until = Instant::now() + READ_BACK;
+        loop {
+            let _ = gpu.device.poll(wgpu::PollType::Poll);
+            match told.recv_timeout(Duration::from_millis(1)) {
+                Ok(true) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < until => {}
+                _ => return,
+            }
+        }
         let Ok(data) = slice.get_mapped_range() else {
             return;
         };

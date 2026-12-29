@@ -3292,14 +3292,12 @@ impl Nautilus {
         if stale {
             let origin = [camera[0] - ICE_BAKE_HALF, camera[1] - ICE_BAKE_HALF];
             let data = world::ice_bake(&world, origin, ICE_BAKE_SIZE, ICE_BAKE_RES);
-            gpu.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.ice_bake,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &data,
+            // Frames still being submitted use it.
+            gpu.write_texture(
+                &self.ice_bake,
+                0,
+                wgpu::Origin3d::ZERO,
+                data,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(ICE_BAKE_RES * 4),

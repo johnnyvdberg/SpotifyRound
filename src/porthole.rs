@@ -2019,6 +2019,28 @@ mod tests {
         assert_eq!(scene.barometer.here, row);
     }
 
+    /// The Milky Way is kept as it was drawn, and a blank one, read back
+    /// before it was, is drawn and kept again.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn the_milky_way_is_kept_as_drawn() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let scene = Porthole::new(&gpu).expect("a porthole");
+        let file = std::env::temp_dir().join(format!("porthole-galaxy-{}", std::process::id()));
+        let params: Params = bytemuck::Zeroable::zeroed();
+        let bake = || {
+            scene
+                .lens
+                .bake_kept(&gpu, bytemuck::bytes_of(&params), 3, Some(&file));
+            std::fs::read(&file).expect("a kept bake")
+        };
+        let drawn = bake();
+        assert!(drawn.iter().any(|&b| b != 0), "a blank Milky Way");
+        std::fs::write(&file, vec![0u8; drawn.len()]).expect("a blank file");
+        assert!(bake() == drawn, "the blank file was not replaced");
+        std::fs::remove_file(&file).ok();
+    }
+
     #[test]
     #[ignore = "needs a GPU adapter"]
     fn every_pipeline_comes_up() {
