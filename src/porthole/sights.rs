@@ -78,7 +78,7 @@ impl Eye {
     /// none if it is behind or off the glass.
     fn see(&self, at: [f32; 3]) -> Option<([f32; 2], f32)> {
         let (level, ahead) = on_level(at, self.view);
-        (ahead >= 0.5).then(|| (level, 1.0 / (ahead * LENS)))
+        (ahead >= 0.5).then_some((level, 1.0 / (ahead * LENS)))
     }
 
     /// Where the direction `bearing` (radians right of straight out) and

@@ -442,7 +442,7 @@ mod tests {
             gpu_bin_ms: None,
             gpu_render_ms: Some(3.0),
             gpu_timer_ms: None,
-            live_fps: (scene == "Solar").then(|| 600.0 / p95),
+            live_fps: (scene == "Solar").then_some(600.0 / p95),
             live_gpu_ms: None,
             over_budget: 1,
             over_double: 0,

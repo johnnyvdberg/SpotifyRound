@@ -64,7 +64,8 @@ commit=$(cat "$(dirname "$bin")/COMMIT" 2> /dev/null || true)
 
 command -v vcgencmd > /dev/null || die "this is not a Raspberry Pi (no vcgencmd)"
 systemctl cat "$KIOSK" > /dev/null 2>&1 || die "no service $KIOSK (set KIOSK=)"
-sudo -v || die "needs sudo"
+# (`sudo -v` asks for a password even of those who need none for commands.)
+sudo -n true 2> /dev/null || sudo -v || die "needs sudo"
 zone=/sys/class/thermal/thermal_zone0
 celsius() { echo $(($(< $zone/temp) / 1000)); }
 throttled() { vcgencmd get_throttled | cut -d= -f2; }
@@ -150,7 +151,7 @@ stopped=''
 last=''
 while [[ $(systemctl is-active "$KIOSK") =~ ^(active|activating|deactivating)$ ]]; do
     sleep 3
-    sudo -n -v # kept fresh, to put things back with
+    sudo -n true # kept fresh, to put things back with
     c=$(celsius)
     ((c > hottest)) && hottest=$c
     now=$(throttled)
