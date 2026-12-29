@@ -1744,11 +1744,10 @@ pub fn sorted(
     (out, ranges)
 }
 
-/// A forced sight for the previews: its name, the condition and parts of
-/// the day of a stop it suits, the kind of shape that shows it, from how
-/// far into the stop to look for that, and how long after it shows to
-/// take the frame.
-#[cfg(test)]
+/// A forced sight for the previews and the benchmark: its name, the
+/// condition and parts of the day of a stop it suits, the kind of shape that
+/// shows it, from how far into the stop to look for that, and how long after
+/// it shows to take the frame.
 pub struct Preview {
     pub name: &'static str,
     pub sight: Sight,
@@ -1759,7 +1758,6 @@ pub struct Preview {
     pub after: f64,
 }
 
-#[cfg(test)]
 pub const PREVIEWS: [Preview; 27] = {
     use Condition::*;
     use Kind as K;

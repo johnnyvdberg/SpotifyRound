@@ -244,6 +244,8 @@ pub trait WindowExt: Sized {
     fn set_console(&self, console: Option<&crate::solar::console::Console>);
     /// The porthole's barometer and logbook; none for other scenes.
     fn set_barometer(&self, barometer: Option<&crate::visuals::Barometer>);
+    /// Open or close what a long press on the scene opens (the benchmark).
+    fn set_charting(&self, open: bool);
     /// The labels a scene lays on the worlds in its frame; none hides them.
     fn set_idle_labels(&self, labels: &[crate::solar::labels::BodyLabel]);
     fn tick(&self, frame: &Frame);
@@ -453,6 +455,10 @@ impl WindowExt for AppWindow {
         idle.set_weathers(ModelRc::from(Rc::new(VecModel::from(weathers))));
         idle.set_weather(barometer.here as i32);
         idle.set_logbook(lines(&barometer.log));
+    }
+
+    fn set_charting(&self, open: bool) {
+        self.global::<Idle>().set_charting(open);
     }
 
     fn set_console(&self, console: Option<&crate::solar::console::Console>) {

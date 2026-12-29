@@ -20,6 +20,12 @@
 //!   its submission to the GPU being done (`gpu_done_ms`, which on the Pi
 //!   includes the queue's handover to the UI thread), and the two together
 //!   (`frame_ms`); every frame's raw figures are kept.
+//! - Then, if a frame took half the budget or more (below that there is room
+//!   for the UI, whatever it draws), the step is played as the app plays it:
+//!   the frames shown at the display's pace, two in flight, the HUD up and,
+//!   where the step asks, the panel a long press opens (`Visual::panel`). The
+//!   rate it keeps is `live_fps`, what the frame-rate readout would say, and
+//!   the GPU's time a frame, the UI's share in it, `live_gpu_ms`.
 //! - The V3D's own engine counters over the step (`gpu_stats`): binning
 //!   (geometry) and render (pixels) busy time a frame. Timer queries where
 //!   the adapter has them instead (`gpu_timer_ms`, with
@@ -44,6 +50,9 @@ use serde::Serialize;
 /// Frames timed at each step, and drawn untimed first.
 pub const FRAMES: usize = 60;
 pub const WARM_FRAMES: usize = 8;
+/// Frames of a step played as the app plays it, and played first uncounted.
+pub const LIVE_FRAMES: usize = 40;
+pub const LIVE_WARM: usize = 6;
 /// Longest a step waits for its scene to finish loading.
 pub const LOAD_LIMIT: Duration = Duration::from_secs(90);
 /// A frame's budget at the display's 60 Hz, in ms.
@@ -51,7 +60,7 @@ pub const BUDGET_MS: f32 = 1000.0 / 60.0;
 /// The seed every scene is drawn with: the same visit every run.
 pub const SEED: u64 = 0x5eed_2026;
 /// The report's layout, raised when a field changes meaning.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 
 /// What started a run: where its report goes.
 #[derive(Clone, Debug)]
@@ -123,6 +132,11 @@ pub struct Step {
     /// adapter has them and the scene draws in a profiled pass (the
     /// Nautilus); `None` otherwise, never another step's.
     pub gpu_timer_ms: Option<f32>,
+    /// Played as the app plays it, UI and all: the frame rate, and the V3D's
+    /// render engine's time a frame. `None` where the step was not (a frame
+    /// under half the budget).
+    pub live_fps: Option<f32>,
+    pub live_gpu_ms: Option<f32>,
     pub over_budget: usize,
     pub over_double: usize,
     pub place: String,
@@ -262,6 +276,9 @@ pub struct SceneSummary {
     pub frame_ms_worst_p95: f32,
     pub worst_step: String,
     pub over_budget_share: f32,
+    /// The lowest `live_fps`, and its step.
+    pub live_fps_lowest: Option<f32>,
+    pub live_lowest_step: String,
 }
 
 pub fn unix_now() -> u64 {
@@ -287,6 +304,10 @@ impl Report {
                     .iter()
                     .max_by(|a, b| a.frame_ms.p95.total_cmp(&b.frame_ms.p95))
                     .copied();
+                let slowest = steps
+                    .iter()
+                    .filter_map(|s| Some((s.live_fps?, s.label.as_str())))
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
                 let frames: usize = steps.iter().map(|s| s.frames).sum();
                 SceneSummary {
                     scene,
@@ -298,6 +319,8 @@ impl Report {
                     worst_step: worst.map_or_else(String::new, |s| s.label.clone()),
                     over_budget_share: steps.iter().map(|s| s.over_budget).sum::<usize>() as f32
                         / frames.max(1) as f32,
+                    live_fps_lowest: slowest.map(|s| s.0),
+                    live_lowest_step: slowest.map_or_else(String::new, |s| s.1.to_owned()),
                 }
             })
             .collect();
@@ -306,13 +329,13 @@ impl Report {
     /// The steps as CSV, a row each.
     pub fn csv(&self) -> String {
         let mut out = String::from(
-            "scene,index,label,clock,load_ms,load_timed_out,frames,cpu_mean,cpu_p95,gpu_done_mean,gpu_done_p95,frame_mean,frame_p50,frame_p95,frame_p99,frame_max,gpu_bin_ms,gpu_render_ms,gpu_timer_ms,over_budget,over_double,gpu_timeouts,temperature_c,cpu_mhz,v3d_mhz,throttled,place\n",
+            "scene,index,label,clock,load_ms,load_timed_out,frames,cpu_mean,cpu_p95,gpu_done_mean,gpu_done_p95,frame_mean,frame_p50,frame_p95,frame_p99,frame_max,gpu_bin_ms,gpu_render_ms,gpu_timer_ms,live_fps,live_gpu_ms,over_budget,over_double,gpu_timeouts,temperature_c,cpu_mhz,v3d_mhz,throttled,place\n",
         );
         let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
         let opt = |v: Option<f32>| v.map_or_else(String::new, |v| format!("{v:.2}"));
         for s in &self.steps {
             out.push_str(&format!(
-                "{},{},{},{:.2},{:.1},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{},{},{},{},{},{},{},{},{}\n",
+                "{},{},{},{:.2},{:.1},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
                 quote(&s.scene),
                 s.index,
                 quote(&s.label),
@@ -332,6 +355,8 @@ impl Report {
                 opt(s.gpu_bin_ms),
                 opt(s.gpu_render_ms),
                 opt(s.gpu_timer_ms),
+                opt(s.live_fps),
+                opt(s.live_gpu_ms),
                 s.over_budget,
                 s.over_double,
                 s.gpu_timeouts,
@@ -402,6 +427,8 @@ mod tests {
             gpu_bin_ms: None,
             gpu_render_ms: Some(3.0),
             gpu_timer_ms: None,
+            live_fps: (scene == "Solar").then(|| 600.0 / p95),
+            live_gpu_ms: None,
             over_budget: 1,
             over_double: 0,
             place: "a \"quoted\" place".into(),
@@ -423,8 +450,16 @@ mod tests {
         assert_eq!(report.scenes.len(), 2);
         assert_eq!(report.scenes[0].worst_step, "b");
         assert_eq!(report.scenes[0].over_budget_share, 0.5);
+        assert_eq!(report.scenes[0].live_fps_lowest, Some(20.0));
+        assert_eq!(report.scenes[0].live_lowest_step, "b");
+        assert_eq!(report.scenes[1].live_fps_lowest, None);
         let csv = report.csv();
         assert_eq!(csv.lines().count(), 4);
+        let commas = |line: &str| line.matches(',').count();
+        assert!(
+            csv.lines()
+                .all(|l| commas(l) == commas(csv.lines().next().unwrap()))
+        );
         assert!(csv.contains("\"a \"\"quoted\"\" place\""));
         let dir = std::env::temp_dir().join(format!("spotify-round-bench-{}", std::process::id()));
         let json = report.write(&dir).expect("written");

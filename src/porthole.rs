@@ -388,12 +388,14 @@ fn sun_at(f: f32) -> (f32, f32) {
 }
 
 /// The moon's bearing and elevation: up from the end of the day to the
-/// morning, a little to the right.
+/// morning, a little to the right. It never climbs past the top of the
+/// window, whose rim would cut it: it moves so little at its highest that it
+/// would stay cut for most of the night.
 fn moon_at(f: f32) -> (f32, f32) {
     use std::f32::consts::PI;
     let n = (f - 0.72).rem_euclid(1.0) / 0.42;
     if n <= 1.0 {
-        (-0.35 + 0.75 * n, 0.65 * (PI * n).sin())
+        (-0.35 + 0.75 * n, 0.5 * (PI * n).sin())
     } else {
         (0.4, -0.2)
     }
@@ -417,6 +419,18 @@ fn ship_time(f: f32) -> String {
     };
     let minutes = (hours.rem_euclid(24.0) * 60.0) as u32;
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+/// What the benchmark calls the part of the day `part`.
+fn part_name(part: u8) -> &'static str {
+    match part {
+        DAWN => "dawn",
+        MORNING => "morning",
+        MIDDAY => "midday",
+        AFTERNOON => "afternoon",
+        DUSK => "dusk",
+        _ => "night",
+    }
 }
 
 /// The weather, which shapes the sky, the sea and the ship's motion.
@@ -971,6 +985,25 @@ impl Pipeline {
             .map(|(i, _)| i)
     }
 
+    /// What it shows besides its weather, for the benchmark's labels: no
+    /// two pipelines of a weather show the same.
+    fn shows(self) -> String {
+        [
+            (self.sun, "sun"),
+            (self.moon, "moon"),
+            (self.stars, "stars"),
+            (self.aurora, "aurora"),
+            (self.drops, "wet glass"),
+            (self.events == 1, "lightning"),
+            (self.events == 2, "green water"),
+            (self.mist, "mist"),
+        ]
+        .iter()
+        .filter(|(shown, _)| *shown)
+        .map(|(_, what)| format!(" · {what}"))
+        .collect()
+    }
+
     fn constants(self) -> [(&'static str, f64); 8] {
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         [
@@ -1131,6 +1164,15 @@ impl Light {
     }
 }
 
+/// A step of the benchmark: what it shows, the voyage's clock at its start,
+/// a sight to force, and whether the barometer is open over it.
+struct Moment {
+    label: String,
+    at: f64,
+    sight: Option<Sight>,
+    panel: bool,
+}
+
 /// The scene.
 pub struct Porthole {
     lens: Lens,
@@ -1141,8 +1183,12 @@ pub struct Porthole {
     /// Frames that wanted a pipeline that was not made (drawn with the
     /// first instead).
     unmade: u32,
-    /// The sights of the stop shown, for which visit and stop; a sight
-    /// to show instead, for the previews; the frame's shapes' ranges by
+    /// The benchmark's steps, for which visit; whether the one it is at
+    /// has the barometer open.
+    steps: Option<(u64, Vec<Moment>)>,
+    panel: bool,
+    /// The sights of the stop shown, for which visit and stop; a sight to
+    /// show instead (previews, the benchmark); the frame's shapes' ranges by
     /// kind; the log, and which sights are in it.
     planned: Vec<Planned>,
     planned_for: Option<(u64, i64)>,
@@ -1203,6 +1249,8 @@ impl Porthole {
             lens,
             pipeline: 0,
             unmade: 0,
+            steps: None,
+            panel: false,
             planned: Vec::new(),
             planned_for: None,
             forced: None,
@@ -1844,6 +1892,117 @@ impl Porthole {
         scene.frame_at(&gpu, seconds, seed)
     }
 
+    /// The voyage's clock at a moment that shows `preview`'s sight, which is
+    /// forced from here on; the visit's clock is the voyage's after this.
+    fn sight_at(&mut self, seed: u64, preview: &sights::Preview) -> Option<f64> {
+        self.params(0.0, seed);
+        self.shift = 0.0;
+        self.forced = Some(preview.sight);
+        let stops = (0..(DAY / HOLD) as i64 * 16).filter(|&k| {
+            Self::condition_of(seed, k) == preview.condition
+                && part_of_day(middle_of(k)) & preview.when != 0
+        });
+        stops.take(8).find_map(|stop| {
+            self.planned_for = None;
+            let start = stop as f64 * HOLD + preview.from;
+            let Some(kind) = preview.kind else {
+                return Some(start);
+            };
+            let mut drawn = |from: f64| {
+                (0..900).map(|i| from + i as f64 * 0.1).find(|&at| {
+                    self.params(at, seed);
+                    self.drawn.iter().any(|(k, _)| *k == kind as usize)
+                })
+            };
+            // Then, `after` on, the next moment it is drawn again.
+            drawn(start).and_then(|first| drawn(first + preview.after))
+        })
+    }
+
+    /// The benchmark's steps on the visit with `seed`:
+    ///
+    /// - every weather, a quarter of a minute into its first stop;
+    /// - every other pipeline the voyage draws with (a weather by night, under
+    ///   the moon or an aurora, the glass wet, the gale's lightning and green
+    ///   water, the mist), at the first moment it does: what a weather costs
+    ///   goes by its pipeline, and one can cost half as much again as another;
+    /// - every sight, forced, as it shows;
+    /// - a change of stop to each kind of cloud, whose strip is baked in one
+    ///   of the frames timed;
+    /// - the barometer open over an aurora.
+    fn benchmark(&mut self, seed: u64) -> Vec<Moment> {
+        let days = (DAY / HOLD) as i64 * 8;
+        let conditions: Vec<Condition> = (0..days).map(|k| Self::condition_of(seed, k)).collect();
+        let stop_with = |c: Condition| conditions.iter().position(|&k| k == c);
+        let moment = |label: String, at: f64| Moment {
+            label,
+            at,
+            sight: None,
+            panel: false,
+        };
+        let mut out = Vec::new();
+        self.forced = None;
+        self.planned_for = None;
+        self.params(0.0, seed);
+        self.shift = 0.0;
+        self.pending = 0;
+        let mut seen = vec![false; self.pipelines.len()];
+        for w in &WEATHERS {
+            if let Some(stop) = stop_with(w.condition) {
+                let at = stop as f64 * HOLD + 15.0;
+                self.params(at, seed);
+                seen[self.pipeline] = true;
+                out.push(moment(w.name.to_string(), at));
+            }
+        }
+        // Along the voyage until all have come up.
+        let mut aurora = None;
+        for k in 0..(days as f64 * HOLD) as usize * 4 {
+            if seen.iter().all(|&s| s) {
+                break;
+            }
+            let at = k as f64 * 0.25;
+            self.params(at, seed);
+            if std::mem::replace(&mut seen[self.pipeline], true) {
+                continue;
+            }
+            let p = self.pipelines[self.pipeline];
+            if p.aurora && !p.mist {
+                aurora = Some(at);
+            }
+            let part = part_name(part_of_day(middle_of(self.stop)));
+            let name = p.condition.weather().name;
+            out.push(moment(format!("{name} · {part}{}", p.shows()), at));
+        }
+        for preview in &sights::PREVIEWS {
+            if let Some(at) = self.sight_at(seed, preview) {
+                let name = preview.condition.weather().name;
+                let what = preview.name.replace('-', " ");
+                out.push(Moment {
+                    sight: Some(preview.sight),
+                    ..moment(format!("{name} · {what}"), at)
+                });
+            }
+        }
+        self.forced = None;
+        for kind in 0..4 {
+            let into = |c: &Condition| c.weather().cloud_kind == kind as f32;
+            if let Some(k) = conditions[1..].iter().position(into) {
+                let (before, after) = (conditions[k].weather(), conditions[k + 1].weather());
+                let label = format!("{} · changing to {}", before.name, after.name);
+                out.push(moment(label, (k + 1) as f64 * HOLD - 0.5));
+            }
+        }
+        if let Some(at) = aurora {
+            let name = Condition::HighLatitude.weather().name;
+            out.push(Moment {
+                panel: true,
+                ..moment(format!("{name} · night · barometer open"), at)
+            });
+        }
+        out
+    }
+
     /// The voyage's position: where it set out, moved along its course.
     fn position(&self) -> String {
         // Twelve knots, a minute of latitude a nautical mile; the voyage's
@@ -1910,19 +2069,32 @@ impl Visual for Porthole {
         }
     }
 
-    /// Every condition in turn, at an hour that suits it, a quarter of a
-    /// minute into its stop.
+    /// Everything the voyage shows (`Porthole::benchmark`).
     fn diagnose(&mut self, step: usize) -> Option<(String, Option<f64>)> {
         let seed = self.seed?;
-        let weather = WEATHERS.get(step)?;
-        let stops = (DAY / HOLD) as i64;
-        let stop = (0..stops * 8)
-            .find(|&k| Self::condition_of(seed, k) == weather.condition)
-            .unwrap_or(0);
+        if self.steps.as_ref().is_none_or(|(s, _)| *s != seed) {
+            self.steps = Some((seed, self.benchmark(seed)));
+        }
+        let moment = self.steps.as_ref()?.1.get(step)?;
         let clock = 10_000.0 + step as f64 * 1_000.0;
-        self.shift = stop as f64 * HOLD + 15.0 - clock;
+        self.shift = moment.at - clock;
         self.pending = 0;
-        Some((weather.name.to_string(), Some(clock)))
+        self.forced = moment.sight;
+        self.planned_for = None;
+        self.panel = moment.panel;
+        Some((moment.label.clone(), Some(clock)))
+    }
+
+    fn panel(&self) -> bool {
+        self.panel
+    }
+
+    fn end_diagnosis(&mut self) {
+        self.forced = None;
+        self.panel = false;
+        // The next frame starts a visit.
+        self.planned_for = None;
+        self.seed = None;
     }
 
     fn hud(&self) -> Option<Hud> {
@@ -2102,6 +2274,61 @@ mod tests {
         assert_eq!(ship_time(SUNSET), "20:00");
     }
 
+    /// The rim never cuts the moon, however far the ship rolls.
+    #[test]
+    fn the_moon_stays_whole_in_the_window() {
+        for w in &WEATHERS {
+            let roll = w.roll.to_radians();
+            for f in (0..2000).map(|k| k as f32 / 2000.0) {
+                let (bearing, elevation) = moon_at(f);
+                if !Pipeline::sky(w.condition, f).1 || elevation < 0.0 {
+                    continue;
+                }
+                for pitch in [0.1 - roll, 0.1 + roll] {
+                    let view = [1.0, 0.0, pitch.cos(), pitch.sin()];
+                    let [x, y] = glass_point(direction(bearing, elevation), view).expect("ahead");
+                    let out = (x * x + y * y).sqrt();
+                    assert!(out < 0.9, "{} at {f}: {out}", w.name);
+                }
+            }
+        }
+    }
+
+    /// The benchmark times every pipeline and every sight, each once.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn the_benchmark_leaves_nothing_out() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let mut scene = Porthole::new(&gpu).expect("a porthole");
+        let seed = crate::diagnostics::SEED;
+        scene.params(0.0, seed);
+        let begun = std::time::Instant::now();
+        let mut seen = vec![false; scene.pipelines.len()];
+        let mut labels = Vec::new();
+        let mut sights = 0;
+        while let Some((label, at)) = scene.diagnose(labels.len()) {
+            if labels.is_empty() {
+                println!("planned in {:.2} s", begun.elapsed().as_secs_f32());
+            }
+            let kind = scene.forced.is_some();
+            scene.params(at.expect("a clock"), seed);
+            seen[scene.pipeline] = true;
+            println!("{label}: {} shapes", scene.drawn.len());
+            sights += usize::from(kind);
+            assert!(!labels.contains(&label), "{label} twice");
+            labels.push(label);
+        }
+        println!("{} steps", labels.len());
+        assert_eq!(sights, sights::PREVIEWS.len());
+        let missing: Vec<_> = scene
+            .pipelines
+            .iter()
+            .zip(&seen)
+            .filter(|(_, s)| !**s)
+            .collect();
+        assert!(missing.is_empty(), "never timed: {missing:?}");
+    }
+
     /// Frames of every condition and through a day, to `LENS_PREVIEW_DIR`.
     #[test]
     #[ignore = "writes design previews; set LENS_PREVIEW_DIR"]
@@ -2174,28 +2401,8 @@ mod tests {
         // Each sight, forced in a stop that suits it, at a moment it shows:
         // the first frame from a little into the stop that draws it.
         for preview in &sights::PREVIEWS {
-            let stops = (0..(DAY / HOLD) as i64 * 16).filter(|&k| {
-                let f = ((k as f64 + 0.5) * HOLD / DAY).rem_euclid(1.0) as f32;
-                Porthole::condition_of(seed, k) == preview.condition
-                    && part_of_day(f) & preview.when != 0
-            });
-            scene.forced = Some(preview.sight);
-            let shown = stops.take(8).find_map(|stop| {
-                scene.planned_for = None;
-                let start = scene.seconds_for(stop as f64 * HOLD + preview.from, seed);
-                let Some(kind) = preview.kind else {
-                    return Some(start);
-                };
-                let mut drawn = |from: f64| {
-                    (0..900).map(|i| from + i as f64 * 0.1).find(|&seconds| {
-                        scene.params(seconds, seed);
-                        scene.drawn.iter().any(|(k, _)| *k == kind as usize)
-                    })
-                };
-                // Then, `after` on, the next moment it is drawn again.
-                drawn(start).and_then(|first| drawn(first + preview.after))
-            });
-            if let Some(seconds) = shown {
+            if let Some(clock) = scene.sight_at(seed, preview) {
+                let seconds = scene.seconds_for(clock, seed);
                 save(
                     format!("sight-{}", preview.name),
                     scene.frame_at(&gpu, seconds, seed),

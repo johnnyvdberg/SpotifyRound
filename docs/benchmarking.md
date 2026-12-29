@@ -54,14 +54,18 @@ frames and can be compared step by step.
 | Solar | every stretch of the first tour with a starbase; every stage of its visit (the long ones three times); both moments of every encounter; a high orbit of every kind of world any tour orbits, from the four systems that cover them |
 | Observatory | every target, settled |
 | Microscope | every slide, under both objectives |
-| Porthole | every condition, at an hour that suits it, a quarter of a minute into its stop |
+| Porthole | every condition, a quarter of a minute into its first stop; every other view it is drawn with (by night, under the moon or the aurora, the glass wet, lightning, green water, the mist), since each has a pipeline, and a cost, of its own; every sight, as it shows; a change of weather to each kind of cloud, its bake among the frames timed; the barometer open over an aurora |
 
 Each step waits for its scene to finish loading (maps, meshes, starfields: `Visual::loading`) and
 draws 8 frames to warm up, shown as it goes with the step named on the HUD. Then the HUD is cleared
 and nothing is shown, so the UI does not redraw while the step is timed, and 60 frames are drawn
 one at a time, each waited for on the GPU before the next begins. Frames are therefore timed
 without overlap: the figures are each frame's full cost, not the throughput of a pipelined 60 Hz
-loop. Recorded per frame: the thread's time recording it, the time from submission until the GPU is
+loop. A step whose frame takes half the budget or more is then played as the app plays it: shown at
+60 Hz, two frames in flight, the HUD (and for the barometer's step, the barometer) drawn over it.
+The rate it keeps is `live_fps`, what the frame-rate readout would say; `live_gpu_ms` is the GPU's
+render time a frame with the UI's in it. A scene can be under 16.7 ms by itself and still miss
+refreshes there. Recorded per frame: the thread's time recording it, the time from submission until the GPU is
 done (on the Pi this includes the handover to the UI thread, which submits), and the whole. Per
 step: the V3D's binning and render engine busy time per frame (`gpu_stats`; on a desktop with `SPOTIFY_ROUND_PROFILE=1`, timer queries: the Nautilus' pass, the globe's frame, a lens scene's layer and frame, the solar
 tour's streaming, star bake and frame), frames over 16.7 ms and over 33.3 ms, the load time, and the SoC's temperature, CPU,
@@ -71,7 +75,7 @@ governor.
 
 The report is `diagnostics/bench-<unix time>.json` beside the config file (every frame's raw
 figures, for analysis) and a `.csv` with a row a step. When it finishes, the HUD shows the path and
-each scene's mean and worst step for twenty seconds. Leaving the visualizer stops the run and writes
+each scene's mean and its step with the lowest frame rate for twenty seconds. Leaving the visualizer stops the run and writes
 what it has, marked `aborted`. A run takes a few minutes, most of it the solar tour's maps being
 painted for each new system. `visuals::tests::benchmark_plans` walks every scene's plan headless and
 checks it is the same twice.

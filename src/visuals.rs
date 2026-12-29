@@ -303,6 +303,12 @@ pub(crate) trait Visual: Send {
         None
     }
 
+    /// Whether the step is played with what a long press on the scene opens
+    /// (the porthole's barometer) open over it.
+    fn panel(&self) -> bool {
+        false
+    }
+
     /// The run over: back to what the scene was showing.
     fn end_diagnosis(&mut self) {}
 
@@ -519,7 +525,7 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
                     diagnose.lock().unwrap_or_else(|e| e.into_inner()).take()
                 };
                 if let Some(request) = request {
-                    if !run_diagnosis(&request, &ui, &gpu, &running, &mut renderers, &mut sequences) {
+                    if !run_diagnosis(&request, &ui, &gpu, &running, wanted, &mut renderers, &mut sequences) {
                         return;
                     }
                     shown_hud = Hud::default();
@@ -815,13 +821,14 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
 /// A benchmark (`crate::diagnostics`, which says how each step is timed):
 /// every scene built, each through its steps (`Visual::diagnose`) on the
 /// benchmark's own seed. The report written where `request` says, also when
-/// the run is cut short by the visualizer closing (`running`). False once
-/// the window has gone.
+/// the run is cut short by the visualizer closing (`running`), and the UI
+/// left on the scene it was on, `shown`. False once the window has gone.
 fn run_diagnosis(
     request: &crate::diagnostics::Request,
     ui: &slint::Weak<AppWindow>,
     gpu: &Graphics,
     running: &AtomicBool,
+    shown: usize,
     renderers: &mut [Option<Box<dyn Visual>>],
     sequences: &mut [usize],
 ) -> bool {
@@ -872,6 +879,14 @@ fn run_diagnosis(
         };
         let name = format!("{scene:?}");
         let mut clock = 0.0f64;
+        // The UI on the scene too: its frame's size, and its own overlays.
+        let size = scene.size();
+        if ui
+            .upgrade_in_event_loop(move |ui| ui.set_idle_scene(index as i32, size))
+            .is_err()
+        {
+            return false;
+        }
         // Draw a frame, shown or not; its time on the thread.
         let mut draw =
             |renderer: &mut Box<dyn Visual>, clock: f64, show: bool| -> Option<Duration> {
@@ -1005,6 +1020,70 @@ fn run_diagnosis(
                 ),
                 _ => (None, None),
             };
+            // As the app plays it, where that could miss a refresh: the last
+            // frame's moment over and over, shown, the UI drawing over it.
+            let panel = renderer.panel();
+            let mut live_fps = None;
+            let mut live_gpu_ms = None;
+            if panel || Spread::of(&whole).mean >= d::BUDGET_MS / 2.0 {
+                let own = renderer.hud().unwrap_or_default();
+                let barometer = if panel {
+                    renderer.barometer().cloned()
+                } else {
+                    None
+                };
+                if ui
+                    .upgrade_in_event_loop(move |ui| {
+                        ui.set_idle_hud(&own);
+                        ui.set_barometer(barometer.as_ref());
+                        ui.set_charting(panel);
+                    })
+                    .is_err()
+                {
+                    return false;
+                }
+                let budget = Duration::from_secs(1) / FPS as u32;
+                let mut deadline = Instant::now();
+                let mut counted = (deadline, None);
+                let mut in_flight = std::collections::VecDeque::new();
+                for frame in 0..d::LIVE_WARM + d::LIVE_FRAMES {
+                    if frame == d::LIVE_WARM {
+                        counted = (Instant::now(), crate::gpu::engine_busy());
+                    }
+                    stop_if_left!();
+                    if draw(renderer, clock, true).is_none() {
+                        return false;
+                    }
+                    in_flight.push_back(gpu.mark());
+                    while in_flight.len() > 1 {
+                        if let Some(oldest) = in_flight.pop_front() {
+                            let _ = gpu.wait_for(&oldest, GPU_TIMEOUT);
+                        }
+                    }
+                    deadline += budget;
+                    let now = Instant::now();
+                    if deadline + budget < now {
+                        deadline = now;
+                    }
+                    pace(deadline);
+                }
+                live_fps = Some(d::LIVE_FRAMES as f32 / counted.0.elapsed().as_secs_f32());
+                if let (Some((_, from)), Some((_, to))) = (counted.1, crate::gpu::engine_busy()) {
+                    let ms = to.saturating_sub(from) as f32 / 1e6;
+                    live_gpu_ms = Some(ms / d::LIVE_FRAMES as f32);
+                }
+                let _ = gpu.wait(GPU_TIMEOUT);
+                if panel
+                    && ui
+                        .upgrade_in_event_loop(|ui| {
+                            ui.set_charting(false);
+                            ui.set_barometer(None);
+                        })
+                        .is_err()
+                {
+                    return false;
+                }
+            }
             report.steps.push(d::Step {
                 scene: name.clone(),
                 index: k,
@@ -1021,6 +1100,8 @@ fn run_diagnosis(
                 gpu_bin_ms: engines.0,
                 gpu_render_ms: engines.1,
                 gpu_timer_ms: (!timer.is_empty()).then(|| Spread::of(&timer).p50),
+                live_fps,
+                live_gpu_ms,
                 over_budget: whole.iter().filter(|&&t| t > d::BUDGET_MS).count(),
                 over_double: whole.iter().filter(|&&t| t > 2.0 * d::BUDGET_MS).count(),
                 place: renderer.whereabouts().unwrap_or_default(),
@@ -1036,6 +1117,18 @@ fn run_diagnosis(
             k += 1;
         }
         renderer.end_diagnosis();
+    }
+    // The UI back on the scene it was on, whatever cut the run short.
+    let size = Scene::ALL[shown].size();
+    if ui
+        .upgrade_in_event_loop(move |ui| {
+            ui.set_charting(false);
+            ui.set_barometer(None);
+            ui.set_idle_scene(shown as i32, size);
+        })
+        .is_err()
+    {
+        return false;
     }
     report.after = Clocks::now();
     report.seconds = begun.elapsed().as_secs_f32();
@@ -1065,10 +1158,16 @@ fn run_diagnosis(
     for s in &report.scenes {
         lines.push((
             s.scene.clone(),
-            format!(
-                "{:.1} ms mean · worst p95 {:.1} ms ({})",
-                s.frame_ms_mean, s.frame_ms_worst_p95, s.worst_step
-            ),
+            match s.live_fps_lowest {
+                Some(fps) => format!(
+                    "{:.1} ms mean · lowest {fps:.0} fps ({})",
+                    s.frame_ms_mean, s.live_lowest_step
+                ),
+                None => format!(
+                    "{:.1} ms mean · worst p95 {:.1} ms ({})",
+                    s.frame_ms_mean, s.frame_ms_worst_p95, s.worst_step
+                ),
+            },
         ));
     }
     hud(title, lines)

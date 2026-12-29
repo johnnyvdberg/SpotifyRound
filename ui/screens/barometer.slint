@@ -127,14 +127,16 @@ export component Barometer inherits Rectangle {
             background: @radial-gradient(circle, root.paper.with-alpha(0) 0%, root.paper.with-alpha(0) 45%, root.paper-dark 66%, root.paper-dark.with-alpha(0) 69%);
         }
 
-        // The scale: fine ticks round the face.
+        // The scale: fine ticks round the face, each turned to its middle.
         for i in 48 : Rectangle {
             private property <angle> at: i * 7.5deg - (root.turn * 360deg / max(1, root.count));
             private property <length> long: Math.mod(i, 6) == 0 ? 22px : 10px;
-            x: root.cx + (root.face-r - 14px - self.long / 2) * Math.sin(self.at) - 1px;
-            y: root.cy - (root.face-r - 14px - self.long / 2) * Math.cos(self.at) - self.long / 2;
+            x: root.cx - 1px;
+            y: root.cy - root.face-r + 14px;
             width: 2px;
             height: self.long;
+            transform-origin: { x: 1px, y: root.face-r - 14px };
+            transform-rotation: self.at;
             background: root.ink.with-alpha(0.55);
         }
 
