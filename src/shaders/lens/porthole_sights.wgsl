@@ -30,6 +30,11 @@ fn unlevel(q: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(u.view.x * q.x - u.view.y * q.y, u.view.y * q.x + u.view.x * q.y);
 }
 
+// Fades what a shape lays on the sea out before its quad's lower edge.
+fn runs_out(p: vec2<f32>, shape: Shape) -> f32 {
+    return smoothstep(0.0, 0.16, p.y - shape.area.y);
+}
+
 // A shape of many quads (`Kind::quads`) numbers them from `MANY` times its
 // own number.
 const MANY: u32 = 1024u;
@@ -747,22 +752,23 @@ fn fs_sight_beams(in: SightVarying) -> @location(0) vec4<f32> {
     // Where the shaft through here is bound.
     let slope = (p.x - s.a.x) / down;
     let t = s.b.y;
-    let broad = noise(vec2<f32>(slope * 7.0 + t * 0.035 + s.b.x, t * 0.02));
-    let fine = noise(vec2<f32>(slope * 23.0 - t * 0.05, t * 0.03 + s.b.x));
-    let shaft = smoothstep(0.40, 0.78, broad * 0.7 + fine * 0.3);
-    let spread = exp(-slope * slope * 2.2);
+    let rift = wave_tile(vec2<f32>(slope * 1.3 + t * 0.002, slope * 0.45 - t * 0.0013) + s.b.x);
+    let shaft = smoothstep(0.26, 0.50, rift.w);
+    // The cloud's shadow between them.
+    let gloom = (1.0 - shaft) * 0.42 * s.a.w;
+    let spread = exp(-slope * slope * 1.3);
     let gold = vec3<f32>(1.0, 0.83, 0.56) * u.cloud_lit.g;
     let over = p.y - s.a.z;
     if (over >= 0.0) {
         // Brightest up in the rift, dimming down through the air.
-        let light = spread * (shaft * (0.34 + 0.75 * over) + 0.45 * over * over);
-        return vec4<f32>(gold * light * s.a.w, 0.0);
+        let light = spread * (shaft * (0.50 + 0.85 * over) + 0.25 * over * over);
+        return vec4<f32>(gold * light * s.a.w, gloom);
     }
     // The light lying on the sea: a bright line far off, breaking into
     // sparkle nearer.
     let sparkle = shine(f).z;
-    let light = spread * (0.25 + shaft) * (exp(over * 16.0) * 0.6 + sparkle * sparkle * exp(over * 3.6) * 1.3);
-    return vec4<f32>(gold * light * s.a.w, 0.0);
+    let light = spread * (0.08 + shaft) * (exp(over * 14.0) * 0.9 + sparkle * sparkle * exp(over * 3.2) * 2.0) * runs_out(f, s);
+    return vec4<f32>(gold * light * s.a.w, gloom * runs_out(f, s));
 }
 
 // A volcano in eruption on the horizon (`a`: its bearing, half its width in
@@ -786,10 +792,10 @@ fn fs_sight_volcano(in: SightVarying) -> @location(0) vec4<f32> {
         let x = (az - s.a.x + w.x * 0.10) / (0.022 - e * 0.35);
         let path = exp(-x * x) * (0.30 + 1.6 * w.z * w.z) * exp(e * 7.0);
         let wide = exp(-abs(az - s.a.x) * 7.0) * w.z * exp(e * 9.0) * 0.22;
-        return vec4<f32>(vec3<f32>(1.0, 0.33, 0.07) * (path * 0.95 + wide) * beat * side, 0.0);
+        return vec4<f32>(vec3<f32>(1.0, 0.33, 0.07) * (path * 0.95 + wide) * beat * smoothstep(0.85, 0.5, abs(az - s.a.x) / s.a.y) * runs_out(f, s), 0.0);
     }
     let vent = vec2<f32>(az - s.a.x, e - h * 0.84);
-    let glow = vec3<f32>(1.0, 0.26, 0.06) * exp(-length(vent * vec2<f32>(1.0, 0.8)) * 15.0) * 0.45 * beat;
+    let glow = vec3<f32>(1.0, 0.26, 0.06) * exp(-length(vent * vec2<f32>(1.0, 0.8)) * 15.0) * 0.45 * beat * smoothstep(0.9, 0.5, abs(vent.x) / s.a.y);
     // Its flanks, steepening to a broken crater.
     let x = vent.x / s.a.y;
     let ax = abs(x);
@@ -893,9 +899,9 @@ fn fs_sight_ghost(in: SightVarying) -> @location(0) vec4<f32> {
     let torn = smoothstep(0.17, 0.27, cloth.w - 0.16 * smoothstep(0.5, 0.0, y / tier) + 0.05);
     let yard = max(abs(dx) - half * 1.12, abs(y - tier * 0.95) - 0.32);
     let canvas = cover(sail, w) * torn;
-    let fold = 0.62 + 0.38 * cos(u_ * 2.2) + cloth.x * 1.6;
+    let fold = max(0.62 + 0.38 * cos(u_ * 2.2) + cloth.x * 1.6, 0.15);
     let timber = cover(min(min(sprit, mast), yard), w);
-    let planks = 0.45 + 0.25 * step(0.35, fract(q.y * 0.6)) + 0.9 * cloth.x;
+    let planks = 0.45 + 0.25 * step(0.35, fract(q.y * 0.6)) + 0.4 * cloth.x;
     // Her gun ports and stern windows, burning.
     let ports = step(abs(fract(q.x / 4.2) - 0.5), 0.14) * step(abs(q.y - L * 0.042), 0.75) * step(abs(along), 0.8);
     let body = cover(hull, w);
@@ -1222,7 +1228,7 @@ fn fs_sight_rocket(in: SightVarying) -> @location(0) vec4<f32> {
         let w = shine(field_position(in.position.xy, u.frame));
         let x = (p.x - s.a.x - 0.35 * (head.x - s.a.x) + w.x * 0.35) / (0.035 + near * 0.3);
         let light = exp(-x * x) * exp(-near * 4.2) * (0.08 + 1.4 * w.z * w.z) * smoothstep(0.0, 0.01, near);
-        return vec4<f32>(vec3<f32>(1.0, 0.68, 0.36) * light * 1.3 * bright * s.b.y, 0.0);
+        return vec4<f32>(vec3<f32>(1.0, 0.68, 0.36) * light * 1.3 * bright * s.b.y * runs_out(field_position(in.position.xy, u.frame), s), 0.0);
     }
     // The trail: older, and so wider, the further below the rocket.
     let old = max(up - y, 0.0);

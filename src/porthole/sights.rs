@@ -967,7 +967,8 @@ pub fn eclipsed_radius(near: f32) -> f32 {
 /// the elevation `low` (its sine) up.
 fn above(low: f32, eye: &Eye) -> Option<([f32; 2], [f32; 2])> {
     let low = eye.toward(0.0, low)?[1].max(-1.0);
-    Some(([0.0, (1.0 + low) * 0.5], [1.0, (1.0 - low) * 0.5]))
+    // A little past the rim, where the window rolls.
+    Some(([0.0, (1.1 + low) * 0.5], [1.05, (1.1 - low) * 0.5]))
 }
 
 /// A great comet hanging over the sea, its tails streaming up away from the
@@ -1008,7 +1009,7 @@ fn volcano(t: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let middle = [foot[0], (top[1] + low[1]) * 0.5];
     if let Some(shape) = eye.shape(
         middle,
-        [half * 1.02 / LENS, (top[1] - low[1]) * 0.5],
+        [half * 1.12 / LENS, (top[1] - low[1]) * 0.5],
         [bearing, half, height, t % 1000.0],
         [dice.range(0.0, 100.0), 0.0, 0.0, 0.0],
         [0.0; 4],
