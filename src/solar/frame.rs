@@ -339,8 +339,12 @@ impl Solar {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Solar encoder"),
             });
+        let scope = gpu.begin_profiled("Solar stream", &mut encoder);
         self.streamer.advance(gpu, &mut encoder);
+        gpu.end_profiled(scope, &mut encoder);
+        let scope = gpu.begin_profiled("Solar stars", &mut encoder);
         self.bake_stars(gpu, &mut encoder);
+        gpu.end_profiled(scope, &mut encoder);
         self.bind(gpu);
         let (params, draws) = self.params(t);
         let baked = self.starfield_slot(self.tour.system.seed).is_some() && !procedural_stars();
@@ -548,8 +552,11 @@ impl Solar {
         let model_draws = &scratch.model_draws;
         let Some(group) = &self.bind_group else {
             self.scratch = scratch;
+            // What streamed and baked still runs.
+            gpu.submit(encoder.finish());
             return;
         };
+        let scope = gpu.begin_profiled("Solar frame", &mut encoder);
         // The leviathans' halos, small, before the frame's pass reads them.
         let creatures = params.ev[EV_OBJECT][3] as u32;
         let leviathans = event == Some(voyage::Event::Leviathans) && params.ev[EV_STATE][1] > 0.001;
@@ -1014,6 +1021,7 @@ impl Solar {
             }
         }
         self.scratch = scratch;
+        gpu.end_profiled(scope, &mut encoder);
         gpu.submit(encoder.finish());
     }
 

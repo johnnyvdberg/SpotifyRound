@@ -338,6 +338,7 @@ fn bake_sized(
         None => vec![pipeline(0)],
     };
     let mut encoder = device.create_command_encoder(&Default::default());
+    let scope = gpu.begin_profiled(label, &mut encoder);
     for layer in 0..layers {
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2),
@@ -377,6 +378,7 @@ fn bake_sized(
             chain.build(device, &mut encoder, &texture, layer, format);
         }
     }
+    gpu.end_profiled(scope, &mut encoder);
     gpu.submit(encoder.finish());
     texture
 }

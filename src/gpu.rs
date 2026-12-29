@@ -243,19 +243,36 @@ impl Graphics {
         encoder: &mut wgpu::CommandEncoder,
         f: impl FnOnce(&mut wgpu::CommandEncoder) -> R,
     ) -> R {
-        let Some(profiler) = &self.profiler else {
-            return f(encoder);
+        let scope = self.begin_profiled(label, encoder);
+        let result = f(encoder);
+        self.end_profiled(scope, encoder);
+        result
+    }
+
+    /// Open a profiler scope over what is recorded into `encoder` until
+    /// [`Graphics::end_profiled`], for work too long or too tangled to put
+    /// in a closure for [`Graphics::profiled`]. Every scope opened must be
+    /// ended, and the encoder submitted.
+    pub fn begin_profiled(&self, label: &str, encoder: &mut wgpu::CommandEncoder) -> Profiled {
+        Profiled(self.profiler.as_ref().map(|profiler| {
+            profiler
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .begin_query(label, encoder)
+        }))
+    }
+
+    /// Close `scope` and resolve its queries into `encoder`.
+    pub fn end_profiled(&self, scope: Profiled, encoder: &mut wgpu::CommandEncoder) {
+        let (Some(profiler), Some(query)) = (&self.profiler, scope.0) else {
+            return;
         };
         let mut guard = profiler
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let result = {
-            let mut scope = guard.scope(label, encoder);
-            f(&mut scope)
-        };
+        guard.end_query(encoder, query);
         guard.resolve_queries(encoder);
         self.profile_pending.store(true, Ordering::Release);
-        result
     }
 
     fn on_ui_thread(&self, work: impl FnOnce() + Send + 'static) {
@@ -582,7 +599,13 @@ fn pipeline_cache_file(adapter: &wgpu::Adapter) -> Option<PathBuf> {
 
 /// The GPU time of one finished profiler frame, in milliseconds: its
 /// top-level scopes together (the Nautilus' one; the globe's frame; a lens
-/// scene's layer and frame, or a bake).
+/// scene's layer and frame; the solar tour's streaming, stars and frame; or
+/// a bake).
+/// A profiler scope [`Graphics::begin_profiled`] opened: nothing without
+/// timer queries.
+#[must_use = "end it with Graphics::end_profiled"]
+pub struct Profiled(Option<wgpu_profiler::GpuProfilerQuery>);
+
 fn profile_ms(frame: &[wgpu_profiler::GpuTimerQueryResult]) -> Option<f32> {
     frame
         .iter()
