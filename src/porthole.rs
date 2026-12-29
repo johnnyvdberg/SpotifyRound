@@ -1322,6 +1322,7 @@ impl Porthole {
                 kinds: &sights::KINDS,
             }),
             Some(crate::lens::Outlook {
+                vertex: "vs_outside",
                 entry: "fs_outside",
                 variants: &outlooks,
                 side: crate::lens::SIZE,

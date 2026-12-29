@@ -74,6 +74,7 @@ pub struct Layering<'a> {
 /// ([`Shot::outside`]). Drawn with the frame's polygon, so its middle is the
 /// frame's and its scale `side` over [`SIZE`].
 pub struct Outlook<'a> {
+    pub vertex: &'a str,
     pub entry: &'a str,
     pub variants: &'a [&'a [(&'a str, f64)]],
     pub side: u32,
@@ -449,7 +450,7 @@ impl Lens {
                 .map(|(i, constants)| {
                     pipeline(
                         &format!("{label} {} #{i}", outlook.entry),
-                        "vs_main",
+                        outlook.vertex,
                         outlook.entry,
                         OUTLOOK_FORMAT,
                         None,
@@ -457,9 +458,11 @@ impl Lens {
                     )
                 })
                 .collect();
+            // With the layer, for what passes behind what is on the glass.
+            let layer = layer.as_ref().map_or(&stand_in, |l| &l.view);
             Outside {
                 pipelines,
-                group: group(baked, &stand_in, &stand_in),
+                group: group(baked, layer, &stand_in),
                 view,
             }
         });

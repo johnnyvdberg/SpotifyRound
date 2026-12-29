@@ -17,21 +17,22 @@ const SIDES: u32 = 16u;
 // A fan of triangles round the panel's centre, just outside the circle past
 // which `fs_main` paints only the window's colour (`dot(p0, p0) > 1.1`): the
 // corners outside it are cleared to that colour and never shaded.
-@vertex
-fn vs_main(@builtin(vertex_index) index: u32) -> Varying {
+fn polygon(index: u32) -> vec4<f32> {
     let side = index / 3u;
     let corner = index % 3u;
-    var out: Varying;
     if (corner == 0u) {
-        out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-        return out;
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let a = f32(side + corner - 1u) * TAU / f32(SIDES);
     // Its sides' middles on the circle, their corners outside it.
     let r = u.frame.z * sqrt(1.1) / cos(0.5 * TAU / f32(SIDES)) + 1.0;
     let at = vec2<f32>(cos(a), sin(a)) * r / u.frame.xy;
-    out.position = vec4<f32>(at.x, -at.y, 0.0, 1.0);
-    return out;
+    return vec4<f32>(at.x, -at.y, 0.0, 1.0);
+}
+
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> Varying {
+    return Varying(polygon(index));
 }
 
 // The whole target, for a bake (`fs_bake_target`).

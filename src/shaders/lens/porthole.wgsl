@@ -212,11 +212,15 @@ fn level(p: vec2<f32>) -> vec2<f32> {
 
 // The view ray through field point `p`.
 fn ray(p: vec2<f32>) -> vec3<f32> {
+    return normalize(way(p));
+}
+
+// It, but for its length: straight in `p`, so it may be interpolated.
+fn way(p: vec2<f32>) -> vec3<f32> {
     let q = level(p) * u.optics.x;
     let c = u.view.z;
     let s = u.view.w;
-    let d = vec3<f32>(q.x, q.y * c + s, c - q.y * s);
-    return normalize(d);
+    return vec3<f32>(q.x, q.y * c + s, c - q.y * s);
 }
 
 // `atan2(d.x, d.z)` for a direction ahead (within 45° of it, and held there
@@ -383,6 +387,12 @@ fn clouds_at(d: vec3<f32>, az: f32) -> vec4<f32> {
 // behind the clouds lit from where the light is.
 fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
     var col = gradient(d);
+    // The aurora before the moon: the other way round, they hold more at
+    // once than the shader's threads have room for.
+    let az = bearing(d);
+    if (AURORA && u.scene_look.y > 0.0 && d.y > 0.02) {
+        col += aurora(az, d.y);
+    }
     if (lights) {
         if (SUN) {
             col += u.sun_light.rgb * disc(d, u.sun.xyz, u.sun.w);
@@ -400,10 +410,6 @@ fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
                 col += galaxy(d) * u.zenith.w;
             }
         }
-    }
-    let az = bearing(d);
-    if (AURORA && u.scene_look.y > 0.0 && d.y > 0.02) {
-        col += aurora(az, d.y);
     }
     let c = clouds_at(d, az);
     if (overcast() || c.x > 0.002) {
@@ -931,7 +937,11 @@ fn rain_streaks(p: vec2<f32>) -> f32 {
 
 // The sea and the sky as field point `bent` shows them, in linear light.
 fn view_at(bent: vec2<f32>) -> vec3<f32> {
-    let d = ray(bent);
+    return view_along(ray(bent), bent);
+}
+
+// It along the ray `d` through there.
+fn view_along(d: vec3<f32>, bent: vec2<f32>) -> vec3<f32> {
     // The sky once a pixel: straight out, or as the sea reflects it.
     let on_sea = d.y < 0.0;
     var water: Sea;
@@ -947,16 +957,40 @@ fn view_at(bent: vec2<f32>) -> vec3<f32> {
     return col;
 }
 
+// The sights over `col`, the sea and the sky, as field point `bent` shows
+// them (the layer is kept clear while none is on it).
+fn sighted(col: vec3<f32>, bent: vec2<f32>) -> vec3<f32> {
+    if (u.scene_look.x > 0.0) {
+        let pixel = vec2<f32>(u.frame.x + bent.x * u.frame.z, u.frame.y - bent.y * u.frame.z);
+        let sight = textureSampleLevel(sights, baked_sampler, pixel / (2.0 * u.frame.xy), 0.0);
+        return col * (1.0 - sight.a) + sight.rgb;
+    }
+    return col;
+}
+
+struct Outward {
+    @builtin(position) position: vec4<f32>,
+    @location(0) way: vec3<f32>,
+    @location(1) at: vec2<f32>,
+};
+
+@vertex
+fn vs_outside(@builtin(vertex_index) index: u32) -> Outward {
+    let position = polygon(index);
+    let p = position.xy * u.frame.xy / u.frame.z * REACH;
+    return Outward(position, way(p), p);
+}
+
 // The outlook: the view alone, a little past the glass's edge.
 @fragment
-fn fs_outside(in: Varying) -> @location(0) vec4<f32> {
-    let p = field_position(in.position.xy, u.frame) * REACH;
+fn fs_outside(in: Outward) -> @location(0) vec4<f32> {
+    let p = in.at;
     // Under the mist where it is solid (with room for its ragged edge and
     // for how far the beads look aside) none of it shows.
     if (u.mist.w > 0.998 && length(p) < u.mist_edge.x - 0.5) {
         return vec4<f32>(sqrt(u.mist.rgb / OUTLOOK_MOST), 1.0);
     }
-    return vec4<f32>(sqrt(view_at(p) / OUTLOOK_MOST), 1.0);
+    return vec4<f32>(sqrt(sighted(view_along(normalize(in.way), p), p) / OUTLOOK_MOST), 1.0);
 }
 
 @fragment
@@ -1049,12 +1083,9 @@ fn glass(position: vec2<f32>, drop: Drop) -> vec4<f32> {
     } else {
         col = view_at(bent);
     }
-    // The sights, over the sea and the sky, seen through the glass (the
-    // layer is kept clear while none is on it).
-    if (u.scene_look.x > 0.0) {
-        let pixel = vec2<f32>(u.frame.x + bent.x * u.frame.z, u.frame.y - bent.y * u.frame.z);
-        let sight = textureSampleLevel(sights, baked_sampler, pixel / (2.0 * u.frame.xy), 0.0);
-        col = col * (1.0 - sight.a) + sight.rgb;
+    // The sights, seen through the glass; the outlook holds them already.
+    if (!SPLIT) {
+        col = sighted(col, bent);
     }
     if (rain_shown()) {
         // The streaks, and the wet glass dulling what is behind it.
