@@ -109,7 +109,7 @@ pub struct Overlay<'a> {
 /// draw ahead with, with the slice to draw, or none for all of it.
 #[derive(Clone, Copy, Default)]
 pub struct Shot<'a> {
-    pub variant: usize,
+    pub variant: Option<usize>,
     pub shapes: &'a [(usize, std::ops::Range<u32>)],
     pub over: &'a [(usize, u32)],
     pub ahead: Option<(usize, Option<u32>)>,
@@ -779,7 +779,7 @@ impl Lens {
         variant: usize,
     ) -> Result<()> {
         let shot = Shot {
-            variant,
+            variant: Some(variant),
             ..Shot::default()
         };
         self.render_shot(gpu, uniforms, frame, shot)
@@ -887,9 +887,11 @@ impl Lens {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipelines[variant]);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.draw(0..SIDES * 3, 0..1);
+            if let Some(variant) = variant {
+                pass.set_pipeline(&self.pipelines[variant]);
+                pass.draw(0..SIDES * 3, 0..1);
+            }
             for (at, quads) in over {
                 pass.set_pipeline(&self.over[*at]);
                 pass.draw(0..6, 0..*quads);

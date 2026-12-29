@@ -846,7 +846,7 @@ impl Microscope {
     fn shot(&self) -> crate::lens::Shot<'static> {
         let dark = matches!(SLIDES[self.shown].light, Light::Dark(..));
         crate::lens::Shot {
-            variant: self.shown,
+            variant: Some(self.shown),
             ahead: Some((usize::from(dark), None)),
             ..Default::default()
         }

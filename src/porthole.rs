@@ -844,30 +844,26 @@ struct Pipeline {
     aurora: bool,
 }
 
-/// The lens' pipelines a [`Pipeline`] is drawn with: the frame's, and those
-/// of what is over it.
-#[derive(Clone, Debug)]
-struct DrawnWith {
-    glass: usize,
-    over: Vec<(Over, usize)>,
-}
-
-/// What is drawn over the frame, one over another in this order: the rain or
-/// the snow outside, the drops on the glass, and the mist over it all.
+/// What a frame is made of, one over another in this order: the sea and the
+/// sky, the rain or the snow, the drops on the glass, the mist over it all,
+/// and the window's rim.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Over {
+    Sea,
+    Sky,
     Rain,
     Flakes,
     Drops,
     Mist,
+    Rim,
 }
 
 /// The cells `vs_flake` looks for a flake in, over its three depths.
 const FLAKES: u32 = 21 * 21 + 38 * 38 + 55 * 55;
-/// The cells `vs_rain` looks for a streak in, and the quads of the mist's fan
-/// (`vs_mist`).
+/// The cells `vs_rain` looks for a streak in, and the quads of a ring round
+/// the glass (`ring` in the shader).
 const STREAKS: u32 = 338 * 12;
-const MIST_FAN: u32 = 32;
+const RING: u32 = 64;
 
 impl Pipeline {
     /// The pipelines that come up: for each condition, what of the sky is
@@ -1000,7 +996,7 @@ impl Pipeline {
         .collect()
     }
 
-    /// What `fs_main` draws of it: all but what is laid over the frame
+    /// What the sky's pipeline draws of it: all but what is laid over it
     /// ([`Over`]), and the aurora, in the heavens drawn ahead.
     fn glass(self) -> Pipeline {
         Pipeline {
@@ -1011,7 +1007,7 @@ impl Pipeline {
         }
     }
 
-    /// What is laid over it, and the pipeline each is drawn with.
+    /// What its frame is made of, and the pipeline each is drawn with.
     fn over(self) -> Vec<(Over, Pipeline)> {
         // The rain and the mist look the same in every weather.
         let any = Pipeline {
@@ -1028,11 +1024,21 @@ impl Pipeline {
             drops: true,
             ..self.glass()
         };
+        // The sea glitters with whatever light there is, seen or not.
+        let sea = Pipeline {
+            sun: false,
+            moon: false,
+            stars: false,
+            ..self.glass()
+        };
         [
+            (true, Over::Sea, sea),
+            (true, Over::Sky, self.glass()),
             (self.condition.weather().rain > 0.0, Over::Rain, any),
             (self.condition == Condition::Snow, Over::Flakes, any),
             (self.drops, Over::Drops, wet),
             (self.mist, Over::Mist, any),
+            (true, Over::Rim, any),
         ]
         .into_iter()
         .filter(|(shown, ..)| *shown)
@@ -1230,7 +1236,7 @@ pub struct Porthole {
     /// with.
     pipelines: Vec<Pipeline>,
     /// What the lens draws each with.
-    drawn_with: Vec<DrawnWith>,
+    drawn_with: Vec<Vec<(Over, usize)>>,
     pipeline: usize,
     /// Frames that wanted a pipeline that was not made (drawn with the
     /// first instead).
@@ -1278,8 +1284,7 @@ pub struct Porthole {
 impl Porthole {
     pub fn new(gpu: &Graphics) -> Result<Self> {
         let pipelines = Pipeline::all();
-        // Each kind of glass and overlay once, however many share it.
-        let mut glasses: Vec<Pipeline> = Vec::new();
+        // Each part of a frame once, however many share it.
         let mut overlays: Vec<(Over, Pipeline)> = Vec::new();
         fn once<T: PartialEq>(list: &mut Vec<T>, p: T) -> usize {
             list.iter().position(|q| *q == p).unwrap_or_else(|| {
@@ -1287,19 +1292,15 @@ impl Porthole {
                 list.len() - 1
             })
         }
-        let drawn_with: Vec<DrawnWith> = pipelines
+        let drawn_with: Vec<Vec<(Over, usize)>> = pipelines
             .iter()
-            .map(|p| DrawnWith {
-                glass: once(&mut glasses, p.glass()),
-                over: p
-                    .over()
+            .map(|p| {
+                p.over()
                     .into_iter()
                     .map(|o| (o.0, once(&mut overlays, o)))
-                    .collect(),
+                    .collect()
             })
             .collect();
-        let glasses: Vec<_> = glasses.iter().map(|p| p.constants()).collect();
-        let glasses: Vec<&[(&str, f64)]> = glasses.iter().map(|c| &c[..]).collect();
         let heavens: Vec<[(&str, f64); 1]> = (0..WEATHERS.len())
             .map(|c| [("CONDITION", c as f64)])
             .collect();
@@ -1312,6 +1313,9 @@ impl Porthole {
             .iter()
             .map(|(what, constants)| {
                 let (vertex, entry) = match what {
+                    Over::Sea => ("vs_sea", "fs_sea"),
+                    Over::Sky => ("vs_sky", "fs_sky"),
+                    Over::Rim => ("vs_rim", "fs_rim"),
                     Over::Rain => ("vs_rain", "fs_rain"),
                     Over::Drops => ("vs_drop", "fs_drop"),
                     Over::Mist => ("vs_mist", "fs_mist"),
@@ -1321,7 +1325,7 @@ impl Porthole {
                     vertex,
                     entry,
                     // A drop redoes the frame it bends.
-                    blend: *what != Over::Drops,
+                    blend: !matches!(what, Over::Sea | Over::Sky | Over::Drops),
                     constants,
                 }
             })
@@ -1331,7 +1335,7 @@ impl Porthole {
             "Porthole",
             SHADER,
             std::mem::size_of::<Params>() as u64,
-            &glasses,
+            &[],
             Some(crate::lens::Baking {
                 size: BAKE,
                 parts: &[
@@ -1489,18 +1493,17 @@ impl Porthole {
         let with = &self.drawn_with[self.pipeline];
         let drops = self.glass.drops.len().min(params.drops.len()) as u32;
         let over: Vec<(usize, u32)> = with
-            .over
             .iter()
             .filter(|(what, _)| *what != Over::Rain || params.rain[0] > 0.0)
             .map(|(what, at)| match what {
                 Over::Rain => (*at, STREAKS),
                 Over::Flakes => (*at, FLAKES),
                 Over::Drops => (*at, drops),
-                Over::Mist => (*at, MIST_FAN),
+                Over::Sea | Over::Sky | Over::Mist | Over::Rim => (*at, RING),
             })
             .collect();
         let shot = crate::lens::Shot {
-            variant: with.glass,
+            variant: None,
             shapes: &self.drawn,
             ahead: Some((self.condition.index(), slice)),
             over: &over,

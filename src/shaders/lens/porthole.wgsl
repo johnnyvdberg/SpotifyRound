@@ -361,8 +361,7 @@ fn vs_flake(@builtin(vertex_index) index: u32, @builtin(instance_index) instance
 fn fs_flake(in: Flake) -> @location(0) vec4<f32> {
     let r = length(vec2<f32>(in.off.x * 0.9 + in.off.y * 0.35, in.off.y * in.look.w));
     let cover = (1.0 - smoothstep(in.look.x, in.look.y, r)) * in.look.z;
-    let radius = length(field_position(in.position.xy, u.frame));
-    return vec4<f32>(encode(porthole_edge(u.cloud_lit.rgb * 1.15, radius)).rgb, cover);
+    return vec4<f32>(encode(u.cloud_lit.rgb * 1.15).rgb, cover);
 }
 
 // The sky without what is sharp or quick in it, drawn ahead (`fs_heavens`):
@@ -611,23 +610,74 @@ fn sea_over(s: Sea, reflected: vec3<f32>) -> vec3<f32> {
     return mix(col, u.horizon.rgb, s.haze);
 }
 
-// The window's edge: the view cut off softly at the glass, a thin bright
-// bevel on it, and darkening into the thick glass towards it; `r` from
-// the middle.
-fn porthole_edge(inside: vec3<f32>, r: f32) -> vec3<f32> {
-    // None of it reaches further in.
-    if (r < 0.86) {
-        return inside;
-    }
+// The window's edge, laid over all that is seen through it: the view cut off
+// softly at the glass, a thin bright bevel on it, and darkening into the
+// thick glass towards it. A ring of quads (`porthole::RING`), so no pixel
+// further in pays for it.
+@vertex
+fn vs_rim(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
+    return Varying(round_glass(ring(index, i, 0.86, 1.05)));
+}
+
+@fragment
+fn fs_rim(in: Varying) -> @location(0) vec4<f32> {
+    let r = length(field_position(in.position.xy, u.frame));
     let pixel = u.frame.w;
     let shown = 1.0 - smoothstep(1.0 - 2.5 * pixel, 1.0, r);
     let thick = smoothstep(0.86, 1.0, r);
     let b = (r - 0.985) / 0.006;
     let l = (r - 1.02) / 0.008;
-    let bevel = exp(-b * b) * 0.05;
-    let lip = exp(-l * l) * 0.004;
-    let glass = inside * (1.0 - 0.4 * thick) + vec3<f32>(bevel);
-    return mix(OUTSIDE + vec3<f32>(lip), glass, shown);
+    // What the thick glass takes, as it is once encoded; the bevel over it.
+    let dark = 1.0 - pow(1.0 - 0.4 * thick, 0.42);
+    let bevel = 0.2 * exp(-b * b);
+    let cover = mix(1.0, dark + bevel - dark * bevel, shown);
+    let lip = encode(OUTSIDE + vec3<f32>(exp(-l * l) * 0.004)).rgb;
+    return vec4<f32>(mix(lip, vec3<f32>(0.85 * bevel), shown) / max(cover, 1e-4), cover);
+}
+
+// The corner `index` of quad `i` of a ring of them round the glass's middle,
+// from `inner` to `outer` at the least.
+const RING: f32 = 64.0;
+fn ring(index: u32, i: u32, inner: f32, outer: f32) -> vec2<f32> {
+    let side = quad_corner(index);
+    let half = 0.5 * TAU / RING;
+    let a = (f32(i) + side.x) * 2.0 * half;
+    return vec2<f32>(cos(a), sin(a)) * mix(inner, outer / cos(half), side.y);
+}
+
+fn round_glass(p: vec2<f32>) -> vec4<f32> {
+    return vec4<f32>(p * u.frame.z / u.frame.xy, 0.0, 1.0);
+}
+
+// The sea and the sky are drawn apart, each by a shader with nothing of the
+// other in it: the glass's ring, what is past the horizon held back to it;
+// open in the middle where the mist is solid. The sea first, a little over
+// the line, and the sky over it, so no pixel is missed between them.
+fn part(index: u32, i: u32, sea: bool) -> vec4<f32> {
+    var q = level(ring(index, i, max(u.mist_edge.w - 0.02, 0.0), 1.003));
+    let horizon = -u.view.w / (u.view.z * u.optics.x);
+    q.y = select(max(q.y, horizon), min(q.y, horizon + 2.0 * u.frame.w), sea);
+    return round_glass(unlevel(q));
+}
+
+@vertex
+fn vs_sea(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
+    return Varying(part(index, i, true));
+}
+
+@vertex
+fn vs_sky(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
+    return Varying(part(index, i, false));
+}
+
+@fragment
+fn fs_sea(in: Varying) -> @location(0) vec4<f32> {
+    return seen(field_position(in.position.xy, u.frame), SEA);
+}
+
+@fragment
+fn fs_sky(in: Varying) -> @location(0) vec4<f32> {
+    return seen(field_position(in.position.xy, u.frame), SKY);
 }
 
 // The wave tile, below the strip: once a visit.
@@ -966,32 +1016,25 @@ fn vs_rain(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
 
 @fragment
 fn fs_rain(in: Streak) -> @location(0) vec4<f32> {
-    let radius = length(field_position(in.position.xy, u.frame));
     let across = 1.0 - abs(in.across);
-    let shown = 1.0 - smoothstep(0.9, 1.0, radius);
-    return vec4<f32>(encode(u.cloud_lit.rgb * 1.3).rgb, 0.2 * across * across * shown);
+    return vec4<f32>(encode(u.cloud_lit.rgb * 1.3).rgb, 0.2 * across * across);
 }
 
-// The sea and the sky as field point `bent` shows them, in linear light.
-fn view_at(bent: vec2<f32>) -> vec3<f32> {
-    return view_along(ray(bent), bent);
-}
+// The sea and the sky as field point `bent` shows them, in linear light:
+// either, or for a drop, which bends the view, whichever is there.
+const SEA: i32 = 1;
+const SKY: i32 = 2;
+const EITHER: i32 = 0;
 
-// It along the ray `d` through there.
-fn view_along(d: vec3<f32>, bent: vec2<f32>) -> vec3<f32> {
+fn view_at(bent: vec2<f32>, which: i32) -> vec3<f32> {
+    let d = ray(bent);
     // The sky once a pixel: straight out, or as the sea reflects it.
-    let on_sea = d.y < 0.0;
-    var water: Sea;
-    var look = d;
-    if (on_sea) {
-        water = sea(d);
-        look = water.reflects;
+    let on_sea = which == SEA || (which == EITHER && d.y < 0.0);
+    if (!on_sea) {
+        return sky(d, true, bent);
     }
-    var col = sky(look, !on_sea, bent);
-    if (on_sea) {
-        col = sea_over(water, col);
-    }
-    return col;
+    let water = sea(d);
+    return sea_over(water, sky(water.reflects, false, bent));
 }
 
 // The sights over `col`, the sea and the sky, as field point `bent` shows
@@ -1003,11 +1046,6 @@ fn sighted(col: vec3<f32>, bent: vec2<f32>) -> vec3<f32> {
         return col * (1.0 - sight.a) + sight.rgb;
     }
     return col;
-}
-
-@fragment
-fn fs_main(in: Varying) -> @location(0) vec4<f32> {
-    return glass(in.position.xy, Drop(vec2<f32>(0.0), 1.0, 0.0));
 }
 
 // A drop on the glass: a quad round it, drawn over the frame.
@@ -1033,19 +1071,15 @@ fn fs_drop(in: DropVarying) -> @location(0) vec4<f32> {
     if (drop.shade == 0.0) {
         discard;
     }
-    return glass(in.position.xy, drop);
+    return glass(field_position(in.position.xy, u.frame), drop, EITHER);
 }
 
 // The mist over the glass: fine beads of condensation, thickening inside its
 // ragged edge, laid over the frame and all that is drawn on it. A fan of
-// quads (`porthole::MIST_FAN`) no wider than the mist is.
+// quads (`porthole::RING`) no wider than the mist is.
 @vertex
 fn vs_mist(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
-    let side = quad_corner(index);
-    let half = 0.5 * TAU / 32.0;
-    let a = (f32(i) + side.x) * 2.0 * half;
-    let r = side.y * min(u.mist_edge.x + 0.06, 1.0) / cos(half);
-    return Varying(vec4<f32>(vec2<f32>(cos(a), sin(a)) * r * u.frame.z / u.frame.xy, 0.0, 1.0));
+    return Varying(round_glass(ring(index, i, 0.0, min(u.mist_edge.x + 0.06, 1.0))));
 }
 
 @fragment
@@ -1058,30 +1092,21 @@ fn fs_mist(in: Varying) -> @location(0) vec4<f32> {
     // Where it is thin it stands in beads, each lit from above and clear
     // around it; where it is thick they have run together.
     let thin = mist * (1.0 - mist) * 4.0;
-    let cover = clamp(mist + thin * (bead.w - 0.42) * 1.1, 0.0, 1.0);
-    let lit = 1.0 + thin * clamp(bead.x * 0.5 - bead.y, -0.6, 0.6) * 0.5;
-    let shown = select(cover, 0.0, radius >= 1.0);
-    return vec4<f32>(encode(porthole_edge(u.mist.rgb * lit, radius)).rgb, shown);
+    // (Its own fine grain, not the waves, whose pattern would show.)
+    let cover = clamp(mist + thin * ((bead.z - 0.5) * 0.34 + (bead.w - 0.42) * 0.16), 0.0, 1.0);
+    let lit = 1.0 + thin * (bead.z - 0.5) * 0.25;
+    return vec4<f32>(encode(u.mist.rgb * lit).rgb, cover);
 }
 
-// The frame at a pixel, seen through `drop`.
-fn glass(position: vec2<f32>, drop: Drop) -> vec4<f32> {
-    let p = field_position(position, u.frame);
-    let r2 = dot(p, p);
-    if (r2 > 1.1) {
-        return encode(OUTSIDE);
-    }
+// The frame at point `p` of the glass: `which` is there.
+fn seen(p: vec2<f32>, which: i32) -> vec4<f32> {
+    return glass(p, Drop(vec2<f32>(0.0), 1.0, 0.0), which);
+}
+
+// It, seen through `drop`.
+fn glass(p: vec2<f32>, drop: Drop, which: i32) -> vec4<f32> {
     // The bevel bends the view a little outwards at the edge.
-    let radius = sqrt(r2);
-    if (radius >= 1.0) {
-        // Past the glass: only its lip.
-        return encode(porthole_edge(vec3<f32>(0.0), radius));
-    }
-    if (radius < u.mist_edge.w) {
-        // Under solid mist (`fs_mist`): nothing of it shows.
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    }
-    var bent = p * (1.0 + 0.05 * smoothstep(0.88, 1.0, radius));
+    var bent = p * (1.0 + 0.05 * smoothstep(0.88, 1.0, length(p)));
     if (DROPS) {
         bent += drop.bend;
     }
@@ -1096,7 +1121,7 @@ fn glass(position: vec2<f32>, drop: Drop) -> vec4<f32> {
         // light, without what is in it.
         col = u.horizon.rgb;
     } else {
-        col = sighted(view_at(bent), bent);
+        col = sighted(view_at(bent, which), bent);
     }
     if (rain_shown()) {
         // The wet glass dulls what is behind it.
@@ -1108,5 +1133,5 @@ fn glass(position: vec2<f32>, drop: Drop) -> vec4<f32> {
     if (DROPS) {
         col = col * drop.shade + u.cloud_lit.rgb * 0.6 * drop.shine;
     }
-    return encode(porthole_edge(col, radius));
+    return encode(col);
 }
