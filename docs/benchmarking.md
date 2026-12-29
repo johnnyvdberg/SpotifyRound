@@ -96,7 +96,8 @@ While the benchmark runs, and only then, the app profiles itself (`src/profiling
     placer by name;
   - the solar tour's catch-up, streaming, drawing and HUD;
   - the porthole's uniforms, its sights (planning them and placing their shapes), its bake and
-    its drawing;
+    its drawing; the observatory's uniforms, its bake and its drawing; the microscope's uniforms
+    and its drawing;
   - the model libraries, artwork decoding, Spotify calls, and the UI thread's tick and ring.
 
   Tracy's client starts with the first benchmark and sends nothing until a viewer connects. Either

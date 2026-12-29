@@ -29,6 +29,7 @@ use slint::wgpu_30::wgpu;
 
 use crate::gpu::Graphics;
 use crate::lens::{Dice, Lens, smooth, tour_at, wrap};
+use crate::profiling::Phase;
 use crate::solar::Hud;
 use crate::visuals::Visual;
 
@@ -782,7 +783,9 @@ impl Microscope {
 
 impl Visual for Microscope {
     fn render(&mut self, gpu: &Graphics, seconds: f64, seed: u64, frame: usize) -> Result<()> {
+        let mut phase = Phase::new(tracing::trace_span!("microscope params"));
         let params = self.params(seconds, seed);
+        phase.next(tracing::trace_span!("microscope draw"));
         // A pipeline a slide (`Slide::constants`).
         self.lens
             .render(gpu, bytemuck::bytes_of(&params), frame, self.shown)

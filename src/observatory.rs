@@ -22,6 +22,7 @@ use slint::wgpu_30::wgpu;
 
 use crate::gpu::Graphics;
 use crate::lens::{Dice, Lens, smooth, tour_at, wrap};
+use crate::profiling::Phase;
 use crate::solar::Hud;
 use crate::visuals::Visual;
 
@@ -645,6 +646,7 @@ impl Observatory {
     /// middle, where a stop begins, so the frame it slows is a black one.
     fn draw(&mut self, gpu: &Graphics, params: &Params, frame: usize) -> Result<()> {
         if self.kind.bake().is_some() && self.baked != Some(self.stop) {
+            let _bake = tracing::trace_span!("observatory bake").entered();
             self.lens.bake(gpu, bytemuck::bytes_of(params), 0);
             self.baked = Some(self.stop);
         }
@@ -912,7 +914,9 @@ fn rotate_xy(v: [f32; 3], angle: f32) -> [f32; 3] {
 
 impl Visual for Observatory {
     fn render(&mut self, gpu: &Graphics, seconds: f64, seed: u64, frame: usize) -> Result<()> {
+        let mut phase = Phase::new(tracing::trace_span!("observatory params"));
         let params = self.params(seconds, seed);
+        phase.next(tracing::trace_span!("observatory draw"));
         self.draw(gpu, &params, frame)
     }
 
