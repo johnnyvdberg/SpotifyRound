@@ -55,7 +55,7 @@ jobs:
           cp target/release/spotify-round pi/
           cp "$exe" pi/spotify-round-tests
           echo "${GITHUB_SHA}" > pi/COMMIT
-          sha256sum pi/spotify-round pi/spotify-round-tests > pi/SHA256SUMS
+          (cd pi && sha256sum spotify-round spotify-round-tests > SHA256SUMS)
 
       - uses: actions/upload-artifact@v4
         with:
