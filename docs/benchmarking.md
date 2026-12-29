@@ -3,7 +3,8 @@
 Everything here is an `#[ignore]`d test (it needs a GPU, writes files or takes minutes) or a script in
 `deploy/` that drives one. Run a test with
 `cargo test --release <path> -- --ignored --nocapture`, or on the Pi with the test binary from
-`deploy/build-for-pi.sh --tests`: `./spotify-round-tests <path> --ignored --nocapture`.
+`deploy/build-for-pi.sh --tests`, or CI's build fetched with `deploy/fetch-pi-build.sh` (see the
+README): `./spotify-round-tests <path> --ignored --nocapture`.
 
 Plain `cargo test` needs no GPU: it validates every shader with naga and checks that each uniform
 block's Rust struct matches the shader's layout (`src/shader_check.rs`).
@@ -32,7 +33,7 @@ driver, which is faster there because it has early-Z (see [architecture.md](arch
 | Did my shader change make anything slower on the Pi? | `deploy/v3d-shaderdb/check.sh` (no Pi needed) |
 | How long will a Nautilus or solar frame take on the Pi, and which draws cost most? | `deploy/pi-estimate.sh` (no Pi needed) |
 | How long does a frame really take on the Pi? | `deploy/live-pi.sh` (as the kiosk) |
-| How does every scene perform on this Pi, end to end? | **Run benchmark** in the screensaver chooser (below) |
+| How does every scene perform on this Pi, end to end? | `deploy/benchmark.sh` on the Pi, or **Run benchmark** in the screensaver chooser (below) |
 | Is the Nautilus slower than before, anywhere? | `deploy/bench-pi.sh run` / `compare` (`hotspots`) |
 | What does each Nautilus feature cost? | `deploy/bench-pi.sh features` (`feature_costs::features`) |
 | Where does a solar jump's time go? | `solar::tests::jump_costs` |
@@ -49,26 +50,32 @@ frames and can be compared step by step.
 | Scene | Steps |
 | --- | --- |
 | Earth | six moments of its turn |
-| Nautilus | every sea of the circuit, halfway through its leg; then the salon: a leg from the bow window, one from the stern, and the first crossing as the shutters close and with them all shut |
+| Nautilus | every sea of the circuit, halfway through its leg; then the salon: a leg from the bow window, one from the stern, and the first crossing as the shutters close and with them all shut; and every other moment the shutters are partly shut, closing and opening, at each change of window (the voyage's slowest frames) |
 | Solar | every stretch of the first tour with a starbase; every stage of its visit (the long ones three times); both moments of every encounter; a high orbit of every kind of world any tour orbits, from the four systems that cover them |
 | Observatory | every target, settled |
 | Microscope | every slide, under both objectives |
+| Porthole | every condition, a quarter of a minute into its first stop; every other view it is drawn with (by night, under the moon or the aurora, the glass wet, lightning, green water, the mist), since each has a pipeline, and a cost, of its own; every sight, as it shows; a change of weather to each kind of cloud, its bake among the frames timed; the barometer open over an aurora |
 
 Each step waits for its scene to finish loading (maps, meshes, starfields: `Visual::loading`) and
 draws 8 frames to warm up, shown as it goes with the step named on the HUD. Then the HUD is cleared
 and nothing is shown, so the UI does not redraw while the step is timed, and 60 frames are drawn
 one at a time, each waited for on the GPU before the next begins. Frames are therefore timed
 without overlap: the figures are each frame's full cost, not the throughput of a pipelined 60 Hz
-loop. Recorded per frame: the thread's time recording it, the time from submission until the GPU is
+loop. A step whose frame takes half the budget or more is then played as the app plays it: shown at
+60 Hz, two frames in flight, the HUD (and for the barometer's step, the barometer) drawn over it.
+The rate it keeps is `live_fps`, what the frame-rate readout would say; `live_gpu_ms` is the GPU's
+render time a frame with the UI's in it. A scene can be under 16.7 ms by itself and still miss
+refreshes there. Recorded per frame: the thread's time recording it, the time from submission until the GPU is
 done (on the Pi this includes the handover to the UI thread, which submits), and the whole. Per
-step: the V3D's binning and render engine busy time per frame (`gpu_stats`; on a desktop with `SPOTIFY_ROUND_PROFILE=1`, timer queries, for the Nautilus only), frames over 16.7 ms and over 33.3 ms, the load time, and the SoC's temperature, CPU,
+step: the V3D's binning and render engine busy time per frame (`gpu_stats`; on a desktop with `SPOTIFY_ROUND_PROFILE=1`, timer queries: the Nautilus' pass, the globe's frame, a lens scene's layer and frame, the solar
+tour's streaming, star bake and frame), frames over 16.7 ms and over 33.3 ms, the load time, and the SoC's temperature, CPU,
 V3D and core clocks and throttling flags (`vcgencmd`, if installed). Per run: an idle baseline of
 the GPU's busy time a second with nothing drawn (the UI's own share), the build, and the CPU
 governor.
 
 The report is `diagnostics/bench-<unix time>.json` beside the config file (every frame's raw
 figures, for analysis) and a `.csv` with a row a step. When it finishes, the HUD shows the path and
-each scene's mean and worst step for twenty seconds. Leaving the visualizer stops the run and writes
+each scene's mean and its step with the lowest frame rate for twenty seconds. Leaving the visualizer stops the run and writes
 what it has, marked `aborted`. A run takes a few minutes, most of it the solar tour's maps being
 painted for each new system. `visuals::tests::benchmark_plans` walks every scene's plan headless and
 checks it is the same twice.
@@ -76,6 +83,25 @@ checks it is the same twice.
 For figures you can trust: run on the release build, with the Pi cool and on its own power supply
 (check `throttled` is `0x0` throughout, and that `temperature_c` does not climb past about 80 °C), and
 compare runs of the same `format`.
+
+### Hands off: `deploy/benchmark.sh`
+
+On the Pi, over SSH, `deploy/benchmark.sh --fetch` fetches CI's build of the checkout's commit, runs
+the benchmark on it and prints the figures beside the last run's; nobody has to touch the screen. It
+does what the paragraph above asks for. It refuses to start while the Pi throttles; stops the kiosk
+and waits until the Pi has cooled (50 °C) and nothing else keeps the CPU busy; holds the fan at full
+speed; runs the benchmark *as* the kiosk, in its session and compositor; stops if the Pi throttles or
+passes 80 °C; and puts the fan and the kiosk back however it ends. The kiosk's own installed build
+is not changed. `--installed` measures that build, `--against OLD.json` picks the report to compare
+with, `--help` has the rest. It takes about ten minutes and exits non-zero if the run failed or its
+figures are doubtful.
+
+`deploy/benchmark-report.py REPORT.json` prints the same figures for any report: each scene, every
+step below 60 fps as the kiosk shows it, and every step that changed.
+
+Underneath is `spotify-round benchmark`, which works on any machine: the app with nothing playing, no
+Spotify and no Home Assistant, that starts the benchmark once its scenes are built and have settled,
+does not stop for a tap, prints the report's path and quits (non-zero if there is no whole report).
 
 ### Profiling the benchmark: Tracy and a CPU flame graph
 
@@ -94,6 +120,10 @@ While the benchmark runs, and only then, the app profiles itself (`src/profiling
   - the Nautilus' build, terrain, order, sort, stage, upload, encode and submit, and every world
     placer by name;
   - the solar tour's catch-up, streaming, drawing and HUD;
+  - the globe's uniforms, its drawing and its one bake at build;
+  - the porthole's uniforms, its sights (planning them and placing their shapes), its bake and
+    its drawing; the observatory's uniforms, its bake and its drawing; the microscope's uniforms
+    and its drawing;
   - the model libraries, artwork decoding, Spotify calls, and the UI thread's tick and ring.
 
   Tracy's client starts with the first benchmark and sends nothing until a viewer connects. Either
@@ -104,7 +134,8 @@ While the benchmark runs, and only then, the app profiles itself (`src/profiling
   tracy-capture -o bench.tracy -a 127.0.0.1   # on the Pi, then start the benchmark
   ```
 
-  The Tracy viewer's version must match the client's protocol, Tracy 0.12 (`tracy-client` 0.19).
+  The Tracy viewer's version must match the client's protocol, Tracy 0.15 (`tracy-client-sys` 0.31;
+  the 0.12 in `Cargo.toml` is `tracing-tracy`'s own version).
   Tracy's own sampling and context switches need root or `kernel.perf_event_paranoid` lowered;
   without them the zones still work.
 
@@ -217,10 +248,10 @@ Desktop numbers are only good relative to another run on the same machine.
 | `dive3d::tests::coverage` | How many pixels each part of the frame shades. |
 | `solar::tests::frame_time` | Solar: streaming the first planet, then every key moment of seed `SWEEP_SEED` (default 5). With `SWEEP_STEP=<s>` it sweeps the whole visit instead (`SWEEP_FROM`, `SWEEP_TO`, `SWEEP_DRIVE`), printing each frame's phase and draws. |
 | `solar::tests::jump_costs` | Each draw of a jump, encounter by encounter (`SOLAR_ENCOUNTERS`), with each part left out in turn. |
-| `lens::tests::frame_time` | The observatory and the microscope, a frame every two seconds through several targets and slides, then every target and every slide at each objective alone. Also what shader-db compiles their pipelines from. |
+| `lens::tests::frame_time` | The observatory, the microscope and the porthole, a frame every two seconds through several targets, slides and stops, then every target and every slide at each objective alone. Also what shader-db compiles their pipelines from. |
 | `solar::stream::tests::gallery` | One world of each kind painted alone, with the frames and time each map pass took. |
 
-`SPOTIFY_ROUND_SCENE=globe|nautilus|solar|observatory|microscope` with `SPOTIFY_ROUND_FULL_SPEED=1` runs the app on one
+`SPOTIFY_ROUND_SCENE=globe|nautilus|solar|observatory|microscope|porthole` with `SPOTIFY_ROUND_FULL_SPEED=1` runs the app on one
 scene as fast as it goes and logs the frame rate; `DIVE3D_STATS=1` logs the dive's draw counts.
 
 ## Screenshots and reference sheets
@@ -235,6 +266,7 @@ scene as fast as it goes and logs the frame rate; `DIVE3D_STATS=1` logs the dive
 | `dive3d::helm::survey::survey` | A log of the helm's voyages (`HELM_LOG_DIR`), for checking clearances. |
 | `globe::tests::previews` | Globe frames to `GLOBE_PREVIEW_DIR`. |
 | `observatory::tests::previews`, `microscope::tests::previews` | Every target and every slide (at both objectives), a cloudy night and each kind of passer, to `LENS_PREVIEW_DIR`. Sources of `docs/observatory.jpg` and `docs/microscope.jpg`. |
+| `porthole::tests::previews` | Every condition, a day at every twentieth, the mists, the gale's lightning and green water, and every sight, to `LENS_PREVIEW_DIR`. Source of `docs/porthole.jpg`. |
 | `visuals::tests::picker_thumbnails` | The screensaver picker's round windows, a frame of each scene in its bezel, into `ui/images/scenes/`. Run it again when a scene's look changes. |
 | `solar::tests::screenshots` | Every key moment of seeds `SOLAR_SHOTS_SEEDS` (default 0,1,2,5) with a contact sheet and the HUD in `hud.txt`; `SOLAR_SHOTS=low` filters by name. |
 | `solar::tests::{warps, spools, drop_outs, relay_crossing}` | Each drive jumping, starting up and dropping out; a jump through a relay. Source of `docs/solar-warps.jpg`. |

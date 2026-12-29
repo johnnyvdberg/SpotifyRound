@@ -1,6 +1,7 @@
 import { Pointer, Theme } from "../theme.slint";
 import { Idle, Player } from "../state.slint";
 import { NowPlayingCard } from "../components/now_playing_card.slint";
+import { Barometer } from "barometer.slint";
 import { SeaChart } from "sea_chart.slint";
 import { ShipConsole } from "ship_console.slint";
 
@@ -77,9 +78,9 @@ component IdleGestures inherits TouchArea {
 //
 // A scene chosen at random from the renderers that came up: the Earth turning
 // with its atmosphere out to the rim, the Nautilus' voyage seen through its
-// salon window, the solar tour, or the eyepiece of a telescope or a
-// microscope. Rust draws the frames; this screen only picks the size and
-// cross-fades them over the player.
+// salon window, the solar tour, the eyepiece of a telescope or a
+// microscope, or a ship's porthole. Rust draws the frames; this screen only
+// picks the size and cross-fades them over the player.
 
 export component IdleScreen inherits Rectangle {
     width: 1080px;
@@ -128,9 +129,11 @@ export component IdleScreen inherits Rectangle {
             @image-url("../images/scenes/solar.png"),
             @image-url("../images/scenes/observatory.png"),
             @image-url("../images/scenes/microscope.png"),
+            @image-url("../images/scenes/porthole.png"),
         ];
         property <[string]> names: [
             "The Earth", "The Nautilus", "The Solar tour", "The Observatory", "The Microscope",
+            "The Porthole",
         ];
         // A slow breath, 2.4 s round.
         property <float> breath: 0.5 + 0.5 * Math.sin(animation-tick() / 2400ms * 360deg);
@@ -1058,11 +1061,12 @@ export component IdleScreen inherits Rectangle {
 
     // Any tap leaves the visualizer and returns to the player; a swipe left or
     // right carries the dive on to the next stretch of sea, or back; a long
-    // press on the dive opens the chart of its seas, and on the solar tour
-    // the ship's terminal.
+    // press on the dive opens the chart of its seas, on the solar tour the
+    // ship's terminal, and on the porthole its barometer and logbook.
     IdleGestures {
         enabled: Idle.fade > 0.05 && !Idle.charting && !Idle.console-open;
-        can-hold: (Idle.scene == 1 && Idle.seas.length > 0) || (Idle.scene == 2 && Idle.console-ready);
+        can-hold: (Idle.scene == 1 && Idle.seas.length > 0) || (Idle.scene == 2 && Idle.console-ready)
+            || (Idle.scene == 5 && Idle.weathers.length > 0);
         tapped => { Idle.dismiss(); }
         swiped(legs) => { Idle.travel(legs); }
         held => {
@@ -1085,5 +1089,6 @@ export component IdleScreen inherits Rectangle {
     }
 
     SeaChart { }
+    Barometer { }
     ShipConsole { }
 }

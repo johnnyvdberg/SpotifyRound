@@ -14,10 +14,18 @@
 //! samples. Both shaders start with `shaders/lens/prelude.wgsl`: the
 //! polygon, hashes and value noise, the field stop and the encode.
 
+use std::path::Path;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
 use anyhow::Result;
 use slint::wgpu_30::wgpu;
 
 use crate::gpu::Graphics;
+
+/// How long to wait for a bake to be drawn and read back before giving up on
+/// keeping it.
+const READ_BACK: Duration = Duration::from_secs(10);
 
 /// Size of the rendered frame: the panel's, drawn 1:1.
 pub const SIZE: u32 = 1080;
@@ -40,10 +48,42 @@ fn outside() -> wgpu::Color {
     }
 }
 
-/// A texture a scene bakes into (`fs_bake_target`) and its frames sample.
-struct Bake {
+/// What a scene bakes: a texture of `size`, and its parts, each drawn by
+/// its own entry point (named `fs_bake_*`) into its own rectangle (x, y,
+/// width, height in texels), when the scene asks ([`Lens::bake`]).
+pub struct Baking<'a> {
+    pub size: [u32; 2],
+    pub parts: &'a [(&'a str, [u32; 4])],
+}
+
+/// A layer a scene draws each frame before the frame itself, which the
+/// frame then reads at binding 3: small shapes (`kinds`, each a fragment
+/// entry point with `vertex` as its vertex shader) drawn as instanced quads
+/// over transparent, premultiplied, so each costs pixels only where it is
+/// ([`Lens::render_layered`]).
+pub struct Layering<'a> {
+    pub vertex: &'a str,
+    pub kinds: &'a [&'a str],
+}
+
+struct Layer {
     view: wgpu::TextureView,
-    pipeline: wgpu::RenderPipeline,
+    /// One a kind.
+    pipelines: Vec<wgpu::RenderPipeline>,
+    /// Binds a stand-in for the layer, which cannot be read while it is
+    /// drawn into.
+    group: wgpu::BindGroup,
+    /// Whether it was left clear, so a frame with nothing in it need not
+    /// clear it again.
+    clear: std::cell::Cell<bool>,
+}
+
+/// A texture a scene bakes into and its frames sample.
+struct Bake {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// Each part's pipeline and rectangle.
+    parts: Vec<(wgpu::RenderPipeline, [u32; 4])>,
     /// Binds a stand-in for the texture, which cannot be read while it is
     /// drawn into.
     group: wgpu::BindGroup,
@@ -57,28 +97,33 @@ struct Frame {
 /// One full-screen shader and the frames it draws into.
 pub struct Lens {
     label: &'static str,
+    /// The GPU profiler's scopes: the bake, the layer, the frame.
+    scopes: [String; 3],
     /// One a variant, as `new` was given them.
     pipelines: Vec<wgpu::RenderPipeline>,
     uniforms: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     frames: Vec<Frame>,
     bake: Option<Bake>,
+    layer: Option<Layer>,
 }
 
 impl Lens {
     /// Compile `shader` (with `fs_main` as its fragment entry point) and make
     /// a uniform buffer of `uniform_size` bytes for it at binding 0: one
     /// pipeline for each of `variants`, its override constants. With `bake`,
-    /// a texture of that side the shader's `fs_bake_target` draws into
-    /// ([`Lens::bake`]) and `fs_main` reads at bindings 1 and 2; without,
-    /// they are bound to a texel that is never read.
+    /// a texture its parts' entry points draw into ([`Lens::bake`]) and
+    /// `fs_main` reads at bindings 1 and 2; without,
+    /// they are bound to a texel that is never read. With `layer`, the
+    /// layer's texture at binding 3, likewise.
     pub fn new(
         gpu: &Graphics,
         label: &'static str,
         shader: &str,
         uniform_size: u64,
         variants: &[&[(&str, f64)]],
-        bake: Option<u32>,
+        bake: Option<Baking>,
+        layer: Option<Layering>,
     ) -> Self {
         let device = &gpu.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -114,6 +159,16 @@ impl Lens {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -125,6 +180,7 @@ impl Lens {
                         vs: &str,
                         fs: &str,
                         format: wgpu::TextureFormat,
+                        blend: Option<wgpu::BlendState>,
                         constants: &[(&str, f64)]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -140,8 +196,9 @@ impl Lens {
                     entry_point: Some(fs),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        // Every pixel drawn is painted, opaque.
-                        blend: None,
+                        // Every pixel drawn is painted, opaque, but the
+                        // layer's shapes.
+                        blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                     compilation_options: wgpu::PipelineCompilationOptions {
@@ -170,6 +227,7 @@ impl Lens {
                     "vs_main",
                     "fs_main",
                     wgpu::TextureFormat::Rgba8Unorm,
+                    None,
                     constants,
                 )
             })
@@ -180,13 +238,13 @@ impl Lens {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let texture = |label: &str, side: u32, format, usage| {
+        let texture = |label: &str, [width, height]: [u32; 2], format, usage| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
                     size: wgpu::Extent3d {
-                        width: side,
-                        height: side,
+                        width,
+                        height,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
@@ -198,14 +256,19 @@ impl Lens {
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
-        let stand_in = texture(label, 1, BAKE_FORMAT, wgpu::TextureUsages::TEXTURE_BINDING);
+        let stand_in = texture(
+            label,
+            [1, 1],
+            BAKE_FORMAT,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some(label),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let group = |view: &wgpu::TextureView| {
+        let group = |view: &wgpu::TextureView, layer: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout: &layout,
@@ -222,29 +285,85 @@ impl Lens {
                         binding: 2,
                         resource: wgpu::BindingResource::Sampler(&sampler),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(layer),
+                    },
                 ],
             })
         };
-        let bake = bake.map(|side| {
-            let view = texture(
-                label,
-                side,
-                BAKE_FORMAT,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            );
+        let bake = bake.map(|baking| {
+            // Copied to and from, for a part baked once and kept on disk.
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: baking.size[0],
+                    height: baking.size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: BAKE_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let parts = baking
+                .parts
+                .iter()
+                .map(|&(entry, rect)| {
+                    let name = if baking.parts.len() > 1 {
+                        format!("{label} bake {entry}")
+                    } else {
+                        format!("{label} bake")
+                    };
+                    (
+                        pipeline(&name, "vs_full", entry, BAKE_FORMAT, None, &[]),
+                        rect,
+                    )
+                })
+                .collect();
             Bake {
-                pipeline: pipeline(
-                    &format!("{label} bake"),
-                    "vs_full",
-                    "fs_bake_target",
-                    BAKE_FORMAT,
-                    &[],
-                ),
-                group: group(&stand_in),
+                parts,
+                group: group(&stand_in, &stand_in),
+                texture,
                 view,
             }
         });
-        let bind_group = group(bake.as_ref().map_or(&stand_in, |b| &b.view));
+        let baked = bake.as_ref().map_or(&stand_in, |b| &b.view);
+        let layer = layer.map(|layering| {
+            let view = texture(
+                label,
+                [SIZE, SIZE],
+                BAKE_FORMAT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            );
+            let pipelines = layering
+                .kinds
+                .iter()
+                .map(|&entry| {
+                    pipeline(
+                        &format!("{label} {entry}"),
+                        layering.vertex,
+                        entry,
+                        BAKE_FORMAT,
+                        Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        &[],
+                    )
+                })
+                .collect();
+            Layer {
+                pipelines,
+                group: group(baked, &stand_in),
+                view,
+                clear: std::cell::Cell::new(false),
+            }
+        });
+        let bind_group = group(baked, layer.as_ref().map_or(&stand_in, |l| &l.view));
         let frames = (0..SLOTS)
             .map(|_| {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -270,27 +389,31 @@ impl Lens {
             .collect();
         Self {
             label,
+            scopes: ["bake", "layer", "frame"].map(|part| format!("{label} {part}")),
             pipelines,
             uniforms,
             bind_group,
             frames,
             bake,
+            layer,
         }
     }
 
-    /// Write `uniforms` and draw `fs_bake_target` with them into the bake texture,
-    /// all of it, without waiting for the GPU. Frames drawn after it read it.
-    pub fn bake(&self, gpu: &Graphics, uniforms: &[u8]) {
+    /// Write `uniforms` and draw the bake's part `part` with them into its
+    /// rectangle of the bake texture, keeping the rest, without waiting for
+    /// the GPU. Frames drawn after it read it.
+    pub fn bake(&self, gpu: &Graphics, uniforms: &[u8], part: usize) {
         let Some(bake) = &self.bake else {
             return;
         };
+        let (pipeline, [x, y, width, height]) = &bake.parts[part];
         gpu.queue.write_buffer(&self.uniforms, 0, uniforms);
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some(self.label),
             });
-        {
+        gpu.profiled(&self.scopes[0], &mut encoder, |encoder| {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(self.label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -298,7 +421,7 @@ impl Lens {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -307,11 +430,118 @@ impl Lens {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&bake.pipeline);
+            pass.set_scissor_rect(*x, *y, *width, *height);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bake.group, &[]);
             pass.draw(0..3, 0..1);
-        }
+        });
         gpu.submit(encoder.finish());
+    }
+
+    /// Bake part `part` for good: read from `file` if it holds it, else
+    /// drawn, waited for and kept there, for a part too dear to draw at
+    /// every start. Without a file it is only drawn.
+    pub fn bake_kept(&self, gpu: &Graphics, uniforms: &[u8], part: usize, file: Option<&Path>) {
+        let Some(bake) = &self.bake else {
+            return;
+        };
+        let [x, y, width, height] = bake.parts[part].1;
+        // Half floats, four to a texel.
+        let row = width * 8;
+        let at = wgpu::TexelCopyTextureInfo {
+            texture: &bake.texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x, y, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        };
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let kept = file
+            .and_then(|f| std::fs::read(f).ok())
+            // A blank one was read back before it was drawn, as an earlier
+            // version could: draw it again.
+            .filter(|bytes| {
+                bytes.len() == (row * height) as usize && bytes.iter().any(|&b| b != 0)
+            });
+        if let Some(bytes) = kept {
+            let layout = wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: Some(height),
+            };
+            gpu.write_texture(&bake.texture, 0, at.origin, bytes, layout, size);
+            return;
+        }
+        self.bake(gpu, uniforms, part);
+        let Some(file) = file else {
+            return;
+        };
+        let padded =
+            row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(self.label),
+            size: u64::from(padded * height),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some(self.label),
+            });
+        encoder.copy_texture_to_buffer(
+            at,
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            size,
+        );
+        // After the bake, which the UI thread may not have submitted yet, and
+        // mapped only once it is done: a mapped buffer cannot be submitted.
+        gpu.submit(encoder.finish());
+        if gpu.wait(READ_BACK).is_none() {
+            tracing::warn!("a bake took too long to read back; not kept");
+            return;
+        }
+        let slice = buffer.slice(..);
+        let (tell, told) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |mapped| {
+            tell.send(mapped.is_ok()).ok();
+        });
+        let until = Instant::now() + READ_BACK;
+        loop {
+            let _ = gpu.device.poll(wgpu::PollType::Poll);
+            match told.recv_timeout(Duration::from_millis(1)) {
+                Ok(true) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < until => {}
+                _ => return,
+            }
+        }
+        let Ok(data) = slice.get_mapped_range() else {
+            return;
+        };
+        let mut bytes = Vec::with_capacity((row * height) as usize);
+        for r in 0..height as usize {
+            let start = r * padded as usize;
+            bytes.extend_from_slice(&data[start..start + row as usize]);
+        }
+        drop(data);
+        buffer.unmap();
+        let saved = file
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(file, bytes));
+        if let Err(error) = saved {
+            tracing::warn!(%error, file = %file.display(), "could not keep a bake");
+        }
     }
 
     /// Write `uniforms` and draw them into `frame` with the pipeline of
@@ -323,13 +553,56 @@ impl Lens {
         frame: usize,
         variant: usize,
     ) -> Result<()> {
+        self.render_layered(gpu, uniforms, frame, variant, &[])
+    }
+
+    /// As [`Lens::render`], first clearing the layer and drawing into it,
+    /// for each of `shapes`, its kind's quads for that range of instances.
+    pub fn render_layered(
+        &self,
+        gpu: &Graphics,
+        uniforms: &[u8],
+        frame: usize,
+        variant: usize,
+        shapes: &[(usize, std::ops::Range<u32>)],
+    ) -> Result<()> {
         gpu.queue.write_buffer(&self.uniforms, 0, uniforms);
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some(self.label),
             });
+        if let Some(layer) = self
+            .layer
+            .as_ref()
+            .filter(|l| !(shapes.is_empty() && l.clear.get()))
         {
+            layer.clear.set(shapes.is_empty());
+            gpu.profiled(&self.scopes[1], &mut encoder, |encoder| {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(self.label),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &layer.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &layer.group, &[]);
+                for (kind, instances) in shapes {
+                    pass.set_pipeline(&layer.pipelines[*kind]);
+                    pass.draw(0..6, instances.clone());
+                }
+            });
+        }
+        gpu.profiled(&self.scopes[2], &mut encoder, |encoder| {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(self.label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -351,7 +624,7 @@ impl Lens {
             pass.set_pipeline(&self.pipelines[variant]);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..SIDES * 3, 0..1);
-        }
+        });
         gpu.submit(encoder.finish());
         Ok(())
     }
@@ -441,6 +714,11 @@ impl Dice {
         lo + (hi - lo) * self.next()
     }
 
+    /// 1 or -1, evenly.
+    pub fn sign(&mut self) -> f32 {
+        if self.next() < 0.5 { 1.0 } else { -1.0 }
+    }
+
     /// `0..n` in an order shuffled by the dice.
     pub fn order(&mut self, n: usize) -> Vec<usize> {
         let mut order: Vec<usize> = (0..n).collect();
@@ -512,7 +790,7 @@ mod tests {
     fn frame_time() {
         use crate::visuals::Visual;
         let gpu = crate::gpu::headless().expect("a GPU adapter");
-        let scenes: [(&str, Box<dyn Visual>); 2] = [
+        let scenes: [(&str, Box<dyn Visual>); 3] = [
             (
                 "observatory",
                 Box::new(crate::observatory::Observatory::new(&gpu).expect("an observatory")),
@@ -520,6 +798,10 @@ mod tests {
             (
                 "microscope",
                 Box::new(crate::microscope::Microscope::new(&gpu).expect("a microscope")),
+            ),
+            (
+                "porthole",
+                Box::new(crate::porthole::Porthole::new(&gpu).expect("a porthole")),
             ),
         ];
         for (name, mut scene) in scenes {

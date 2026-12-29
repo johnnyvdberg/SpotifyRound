@@ -96,19 +96,17 @@ fn moments(tour: &Tour) -> Vec<(String, f64)> {
                         ));
                     }
                 } else {
-                    // Each stage at the moments worth a look: the funnel and
-                    // the tunnel's windows, the clamps closing, the service
-                    // through its steps, the lift out of the cradle, the crossing
-                    // of the world, the far lock and out of the far mouth.
+                    // Each stage at the moments worth a look: the airlock and
+                    // the city, the clamps closing, the service through its
+                    // steps, the turn about, the way out and out of the mouth.
                     let points: &[(&str, f64)] = match stage {
-                        tour::BaseStage::Airlock => {
-                            &[("entrance", 0.2), ("sealed", 0.7), ("opening", 0.9)]
-                        }
                         tour::BaseStage::Tunnel => &[
-                            ("funnel", 0.08),
-                            ("windows", 0.45),
-                            ("bend", 0.75),
-                            ("bay-ahead", 0.97),
+                            ("airlock", 0.06),
+                            ("inner-doors", 0.13),
+                            ("habitat", 0.24),
+                            ("city", 0.45),
+                            ("downtown", 0.65),
+                            ("bay-ahead", 0.93),
                         ],
                         tour::BaseStage::Berth => &[("hall", 0.3), ("clamps", 0.93)],
                         tour::BaseStage::Service => &[
@@ -118,22 +116,14 @@ fn moments(tour: &Tour) -> Vec<(String, f64)> {
                             ("scan", 0.7),
                             ("ready", 0.95),
                         ],
-                        tour::BaseStage::Undock => &[("lift", 0.3), ("on", 0.9)],
-                        tour::BaseStage::Crossing => &[
-                            ("port", 0.02),
-                            ("bulkheads", 0.045),
-                            ("speeding", 0.1),
-                            ("cruise", 0.3),
-                            ("deep", 0.62),
-                            ("slowing", 0.93),
-                            ("wall", 0.97),
-                        ],
-                        tour::BaseStage::Egress => &[
-                            ("lock", 0.2),
-                            ("sealed", 0.39),
-                            ("opening", 0.5),
-                            ("entrance", 0.75),
-                            ("mouth", 0.97),
+                        tour::BaseStage::Undock => &[("back", 0.3), ("turn", 0.8)],
+                        tour::BaseStage::Outbound => &[
+                            ("bay", 0.08),
+                            ("rolling", 0.3),
+                            ("city", 0.5),
+                            ("doors", 0.72),
+                            ("lock", 0.8),
+                            ("entrance", 0.86),
                         ],
                         _ => &[("out", 0.15), ("orbit", 0.8)],
                     };

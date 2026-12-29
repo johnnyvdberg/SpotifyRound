@@ -1,21 +1,16 @@
 // A starbase as the frame draws it (`solar/starbase`), in the base's own
-// frame, metres: the mouth at the origin, +z in down the entrance and the
-// tunnel to the port, +y up, +x right; above the mouth (z < 0) the city
-// round it. What every part of it shares: its depth, its fog and the
-// tunnel's line.
+// frame, metres: the mouth at the origin, +z in down the entrance, the
+// airlock and the habitat to the bay, +y up, +x right; above the mouth
+// (z < 0) the megastructure round it. What every part of it shares: its
+// depth and its haze.
 //
-// Its meshes are family 6 of the models (`surface.wesl`); the tunnel's
-// panes and the port's shell, the world inside behind them, are `pane.wesl`,
-// reading the maps `world.wesl` bakes. Rows `EV_BASE..+3`: whether it is drawn (1 over
-// the body it stands on, 2 alone), seconds into the visit, the skylines'
-// seed and the port's green once serviced; the entrance's depth, the
-// tunnel's length, its bend and its bore; a segment's length, the first
-// segment with panes and how many, where the port begins;
+// Its meshes are families 6 and on of the models (`surface.wesl`,
+// `habitat.wesl`). Rows `EV_BASE..+3`: whether it is drawn (1 over the body
+// it stands on, 2 alone), seconds into the visit, its seed and the bay's
+// green once serviced; where the arc light is and how bright; one unused;
 // the way to the star, and the depth's reach.
 
-import package::solar::noise::TAU;
 import package::solar::frame::params;
-import package::solar::starbase::pane::{WORLD_FOG, WORLD_HAZE};
 import constants::{EV_BASE, EV_SHIP};
 
 // Drawn over the moon-sized body it stands on (whose depth is its place in
@@ -48,18 +43,9 @@ fn base_fog(colour: vec3<f32>, distance: f32, p: vec3<f32>) -> vec3<f32> {
     return mix(colour, TUNNEL_FOG, through / (through + 1500.0));
 }
 
-// The haze inside, for the base's structures and panes, which are only
-// ever seen from inside: thinner out in the port and for what stands out
-// in the world (`open`), and the world's there.
-fn base_haze(colour: vec3<f32>, distance: f32, p: vec3<f32>, open: f32) -> vec3<f32> {
-    let port = max(step(params.ev[EV_BASE + 2].w, p.z), open);
-    let thick = select(distance / (distance + 1500.0), 1.0 - exp(-distance / WORLD_FOG), port > 0.5);
-    return mix(colour, mix(TUNNEL_FOG, WORLD_HAZE, port), thick);
-}
-
-// The tunnel's line: how far right it is at depth `z` (`tour::starbase::bend`).
-fn base_bend(z: f32) -> f32 {
-    let row = params.ev[EV_BASE + 1];
-    let u = clamp((z - row.x) / row.y, 0.0, 1.0);
-    return row.z * (u - sin(TAU * u) / TAU);
+// The air inside, from the airlock's doors on: kilometres of dusk, which the
+// habitat's far side fades into (and the clear, `frame.rs`).
+const BASE_HAZE: vec3<f32> = vec3<f32>(0.045, 0.05, 0.068);
+fn base_haze(colour: vec3<f32>, distance: f32) -> vec3<f32> {
+    return mix(colour, BASE_HAZE, (1.0 - exp(-distance / 2600.0)) * 0.92);
 }

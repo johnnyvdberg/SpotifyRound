@@ -1,0 +1,2437 @@
+//! The porthole: the sea and the sky through a ship's round window, over a
+//! voyage.
+//!
+//! A day lasts half an hour: the sun rises, crosses and sets, and the moon
+//! takes the night, moving all the time. The weather changes every
+//! [`HOLD`] seconds to a condition that suits the hour (fog in the morning,
+//! squalls and gales by day, landfall at sunset, moonlit nights), and the
+//! ship rolls to its sea. Only the view out is shown: the round glass, its
+//! corners cleared, no cabin round it.
+//!
+//! The view is one fragment shader (`shaders/lens/porthole.wgsl`) over one
+//! uniform block, on the [lens](crate::lens) the observatory and the
+//! microscope use. The sky's gradient, the sun and the moon are worked out
+//! live each frame, since they move; the clouds, which only drift, are baked
+//! into a strip wider than the view once a stop (and again when they have
+//! drifted off it) without their light, which is applied live; each
+//! condition is drawn by a pipeline of its own.
+
+use anyhow::Result;
+use slint::wgpu_30::wgpu;
+
+use crate::gpu::Graphics;
+use crate::lens::{Dice, Lens, smooth};
+use crate::profiling::Phase;
+use crate::solar::Hud;
+use crate::visuals::{Barometer, Visual, WeatherRow};
+
+pub use crate::lens::SIZE;
+
+/// The shader, after the shared prelude.
+pub const SHADER: &str = concat!(
+    include_str!("shaders/lens/prelude.wgsl"),
+    include_str!("shaders/lens/porthole.wgsl"),
+    include_str!("shaders/lens/porthole_sights.wgsl")
+);
+
+mod sights;
+use sights::{Eye, Kind, Look, Planned, Shape, Sight};
+
+/// Seconds in a day.
+const DAY: f64 = 1800.0;
+/// Seconds the weather holds before it changes.
+const HOLD: f64 = 100.0;
+/// The glass's radius in pixels: just inside the panel.
+const FIELD: f32 = 520.0;
+/// The tangent of half the field of view across the glass: 30°.
+const LENS: f32 = 0.577;
+/// The eye's height over the sea, in metres.
+const EYE: f32 = 4.0;
+/// How many stops ahead the barometer looks for each weather: three days.
+const AHEAD: i64 = 54;
+/// How many entries the logbook keeps.
+const LOGBOOK: usize = 40;
+/// The sun's angular radius as drawn (`sun.w` in the shader): larger than
+/// life, as the moon is.
+const SUN_RADIUS: f32 = 0.02;
+/// The baked texture: the cloud strip over 512 rows, the wave tile and
+/// the moon's face below, the Milky Way below them (`BAKE_SIZE` in the
+/// shader).
+const BAKE: [u32; 2] = [1024, 1280];
+/// The cloud strip's span in azimuth, radians, wider than the view's 60°
+/// so the clouds can drift a while before it is baked again.
+const STRIP: f32 = 1.9;
+/// How far the clouds may drift from the strip's middle before it is.
+const DRIFT: f32 = 0.38;
+/// The sine of the highest elevation the strip holds.
+const STRIP_TOP: f32 = 0.72;
+/// The glass mists over in the last seconds of a stop, the next stop's sky
+/// is baked behind it, and it clears from the rim inward in its first.
+const MIST_IN: f32 = 4.0;
+const MIST_OUT: f32 = 5.0;
+
+/// The uniform block (`Params` in the shader).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct Params {
+    frame: [f32; 4],
+    view: [f32; 4],
+    optics: [f32; 4],
+    sun: [f32; 4],
+    sun_light: [f32; 4],
+    moon: [f32; 4],
+    moon_light: [f32; 4],
+    moon_phase: [f32; 4],
+    zenith: [f32; 4],
+    horizon: [f32; 4],
+    glow: [f32; 4],
+    water: [f32; 4],
+    cloud_shade: [f32; 4],
+    cloud_lit: [f32; 4],
+    light: [f32; 4],
+    strip: [f32; 4],
+    bake: [f32; 4],
+    bake_seed: [f32; 4],
+    waves: [f32; 4],
+    wave_shift: [f32; 4],
+    glint: [f32; 4],
+    foam: [f32; 4],
+    rain: [f32; 4],
+    drops: [[f32; 4]; DROPS],
+    /// For each of the panel's [`TILES`]² squares, row by row, which drops
+    /// (a bit each, two words) reach into it: a pixel looks at those alone.
+    tiles: [[u32; 4]; TILES * TILES / 2],
+    green: [f32; 4],
+    flash: [f32; 4],
+    bolt: [[f32; 4]; 8],
+    beacon: [f32; 4],
+    scene_look: [f32; 4],
+    mist: [f32; 4],
+    mist_edge: [f32; 4],
+    shapes: [Shape; sights::SHAPES],
+}
+
+/// What the gale does `into` seconds into a stop whose dice are `dice`:
+/// green water over the glass now and then, and lightning.
+struct Gale {
+    /// Green water's line, field units (below the glass when there is
+    /// none), and how long it has been over.
+    green: (f32, f32),
+    /// The bolt's brightness and the flash's, the bolt's points (bearing,
+    /// sine of elevation) and its bearing span.
+    bolt: f32,
+    flash: f32,
+    points: [[f32; 2]; 16],
+    span: [f32; 2],
+}
+
+impl Gale {
+    fn none() -> Self {
+        Gale {
+            green: (-2.0, 0.0),
+            bolt: 0.0,
+            flash: 0.0,
+            points: [[0.0; 2]; 16],
+            span: [0.0; 2],
+        }
+    }
+
+    fn at(into: f32, dice: &Dice) -> Self {
+        // Green water every half-minute or so: the line climbs up the glass
+        // in under a second, holds, and drains away.
+        let mut green = (-2.0, 0.0);
+        let mut waves = dice.clone();
+        let mut t = waves.range(8.0, 20.0);
+        while t < HOLD as f32 {
+            let peak = waves.range(-0.2, 1.4);
+            let age = into - t;
+            if (0.0..3.2).contains(&age) {
+                let level = -1.3 + (peak + 1.3) * smooth(0.0, 0.7, age);
+                green = (level - (level + 1.3) * smooth(1.2, 3.2, age), age);
+            }
+            t += waves.range(22.0, 42.0);
+        }
+        // Lightning every few seconds: a strike flickers two or three
+        // times in a third of a second.
+        let mut strikes = dice.clone();
+        strikes.next();
+        let mut out = Gale {
+            green,
+            ..Gale::none()
+        };
+        let mut t = strikes.range(2.0, 8.0);
+        while t < HOLD as f32 {
+            let mut strike = Dice::new(t.to_bits() as u64 ^ 0x11_9e37);
+            let age = into - t;
+            if (0.0..0.6).contains(&age) {
+                let pulses = [0.0, strike.range(0.06, 0.12), strike.range(0.18, 0.3)];
+                let shown = pulses.iter().map(|&p| {
+                    if age >= p {
+                        (-(age - p) / 0.05).exp()
+                    } else {
+                        0.0
+                    }
+                });
+                let level = shown.fold(0.0f32, f32::max);
+                // From the cloud base down to the sea, wandering.
+                let mut bearing = strike.range(-0.55, 0.55);
+                let top = strike.range(0.09, 0.2);
+                let (mut lo, mut hi) = (bearing, bearing);
+                for (k, point) in out.points.iter_mut().enumerate() {
+                    let e = top * (1.0 - k as f32 / 15.0) + 0.002;
+                    *point = [bearing, e];
+                    lo = lo.min(bearing);
+                    hi = hi.max(bearing);
+                    bearing += strike.range(-0.014, 0.014);
+                }
+                out.bolt = level;
+                out.flash = level * strike.range(0.12, 0.35);
+                out.span = [lo, hi];
+            }
+            t += strikes.range(4.0, 14.0);
+        }
+        out
+    }
+}
+
+/// Drops on the glass, at most.
+const DROPS: usize = 64;
+/// The panel is split into this many squares a side for [`Params::tiles`].
+const TILES: usize = 8;
+
+/// Which drops reach into each of the panel's squares: each drop's bead
+/// and the trail above it, a box round them.
+fn tiles(drops: &[[f32; 4]]) -> [[u32; 4]; TILES * TILES / 2] {
+    let mut masks = [[0u32; 4]; TILES * TILES / 2];
+    let c = SIZE as f32 * 0.5;
+    let side = SIZE as f32 / TILES as f32;
+    for (i, &[x, y, r, trail]) in drops.iter().enumerate() {
+        // Its box in pixels, a pixel round it.
+        let x0 = c + (x - r) * FIELD - 2.0;
+        let x1 = c + (x + r) * FIELD + 2.0;
+        let y0 = c - (y + trail + r) * FIELD - 2.0;
+        let y1 = c - (y - r) * FIELD + 2.0;
+        let span = |a: f32, b: f32| {
+            let lo = (a / side).floor().max(0.0) as usize;
+            let hi = ((b / side).floor() as usize).min(TILES - 1);
+            lo..=hi
+        };
+        for ty in span(y0, y1) {
+            for tx in span(x0, x1) {
+                let slot = ty * TILES + tx;
+                masks[slot / 2][(slot % 2) * 2 + i / 32] |= 1 << (i % 32);
+            }
+        }
+    }
+    masks
+}
+
+/// A drop on the glass, field units.
+#[derive(Clone, Copy, Debug)]
+struct Drop {
+    at: [f32; 2],
+    radius: f32,
+    /// How fast it runs down, field units a second; 0 while it clings.
+    speed: f32,
+    /// The trail it has left above it.
+    trail: f32,
+}
+
+/// The rain on the glass: drops landing, clinging, and once big enough
+/// running down, gathering the ones in their way and leaving a trail.
+#[derive(Default)]
+struct Glass {
+    drops: Vec<Drop>,
+    /// The voyage's clock the drops are for.
+    clock: Option<f64>,
+}
+
+impl Glass {
+    /// The drops `dt` seconds on, in rain of `rain` (0..1) blown at
+    /// `slant`, from `dice`.
+    fn step(&mut self, dt: f32, rain: f32, slant: f32, dice: &mut Dice) {
+        // New drops, more in harder rain; the oldest bead gives way to
+        // them when the glass is full.
+        let mut landing = rain * 10.0 * dt;
+        while landing > 0.0 {
+            if dice.next() < landing {
+                let r = dice.range(0.0, 1.0).sqrt();
+                let a = dice.range(0.0, std::f32::consts::TAU);
+                let drop = Drop {
+                    at: [r * a.cos(), r * a.sin()],
+                    radius: 0.007 + 0.022 * dice.next().powi(3),
+                    speed: 0.0,
+                    trail: 0.0,
+                };
+                if self.drops.len() < DROPS {
+                    self.drops.push(drop);
+                } else if let Some(i) = self.drops.iter().position(|d| d.speed == 0.0) {
+                    self.drops.remove(i);
+                    self.drops.push(drop);
+                }
+            }
+            landing -= 1.0;
+        }
+        for d in &mut self.drops {
+            if d.speed == 0.0 {
+                // Rain on a bead feeds it; a dry glass dries it.
+                d.radius += (rain * 0.004 * dice.next() - 0.0006) * dt;
+                if d.radius > 0.03 {
+                    d.speed = 0.02;
+                }
+            } else {
+                d.speed = (d.speed + 0.25 * dt).min(0.32);
+                d.at[0] += slant * d.speed * dt + 0.004 * (dice.next() - 0.5);
+                d.at[1] -= d.speed * dt;
+                d.trail = (d.trail + d.speed * dt).min(0.22);
+                // It leaves water behind it.
+                d.radius -= 0.004 * dt;
+            }
+        }
+        // A running drop gathers the beads in its way.
+        for i in 0..self.drops.len() {
+            if self.drops[i].speed == 0.0 {
+                continue;
+            }
+            for j in 0..self.drops.len() {
+                if i == j || self.drops[j].radius <= 0.0 {
+                    continue;
+                }
+                let (a, b) = (self.drops[i], self.drops[j]);
+                let (dx, dy) = (a.at[0] - b.at[0], a.at[1] - b.at[1]);
+                if dx * dx + dy * dy < (a.radius + b.radius).powi(2) {
+                    self.drops[i].radius = (a.radius.powi(2) + b.radius.powi(2)).sqrt().min(0.042);
+                    self.drops[j].radius = 0.0;
+                }
+            }
+        }
+        self.drops
+            .retain(|d| d.radius > 0.005 && d.at[0].hypot(d.at[1]) < 1.05);
+    }
+
+    /// The drops at the voyage's `clock`, the rain at each moment given by
+    /// `rain`: stepped on from where they were, or after a jump (a swipe,
+    /// a new visit), made afresh from the half-minute before.
+    fn follow(&mut self, clock: f64, rain: impl Fn(f64) -> (f32, f32)) {
+        const STEP: f64 = 1.0 / 30.0;
+        let from = match self.clock {
+            Some(last) if (0.0..5.0).contains(&(clock - last)) => last,
+            _ => {
+                self.drops.clear();
+                clock - 30.0
+            }
+        };
+        let mut dice = Dice::new(clock.to_bits());
+        let mut at = from;
+        while at < clock {
+            let dt = STEP.min(clock - at);
+            at += dt;
+            let (r, slant) = rain(at);
+            self.step(dt as f32, r, slant, &mut dice);
+        }
+        self.clock = Some(clock);
+    }
+
+    /// The drops as the shader takes them.
+    fn uniforms(&self) -> [[f32; 4]; DROPS] {
+        let mut out = [[0.0; 4]; DROPS];
+        for (slot, d) in out.iter_mut().zip(&self.drops) {
+            *slot = [d.at[0], d.at[1], d.radius, d.trail];
+        }
+        out
+    }
+}
+
+/// The parts of the day, as bits, for which conditions suit which.
+const DAWN: u8 = 1;
+const MORNING: u8 = 2;
+const MIDDAY: u8 = 4;
+const AFTERNOON: u8 = 8;
+const DUSK: u8 = 16;
+const NIGHT: u8 = 32;
+
+/// How far through the day the middle of `stop` is.
+fn middle_of(stop: i64) -> f32 {
+    ((stop as f64 + 0.5) * HOLD / DAY).rem_euclid(1.0) as f32
+}
+
+/// The part of the day at `f`, a fraction of it from dawn.
+fn part_of_day(f: f32) -> u8 {
+    match f {
+        f if f < 0.1 => DAWN,
+        f if f < 0.35 => MORNING,
+        f if f < 0.55 => MIDDAY,
+        f if f < 0.7 => AFTERNOON,
+        f if f < 0.8 => DUSK,
+        _ => NIGHT,
+    }
+}
+
+/// When the sun rises and sets, as fractions of the day.
+const SUNRISE: f32 = 0.05;
+const SUNSET: f32 = 0.75;
+
+/// The sun's bearing off the view's middle and its elevation, radians, at
+/// `f` through the day: it rises at the left, climbs out of the view over
+/// the middle of the day, and sets at the right; at night it is below.
+fn sun_at(f: f32) -> (f32, f32) {
+    use std::f32::consts::PI;
+    let day = SUNSET - SUNRISE;
+    let s = (f - SUNRISE) / day;
+    if (0.0..=1.0).contains(&s) {
+        (-0.45 + 0.9 * s, 0.9 * (PI * s).sin())
+    } else {
+        // Round behind the ship, to rise at the left again.
+        let n = (f - SUNSET).rem_euclid(1.0) / (1.0 - day);
+        (0.45 + (2.0 * PI - 0.9) * n, -0.32 * (PI * n).sin())
+    }
+}
+
+/// The moon's bearing and elevation: up from the end of the day to the
+/// morning, a little to the right. It never climbs past the top of the
+/// window, whose rim would cut it: it moves so little at its highest that it
+/// would stay cut for most of the night.
+fn moon_at(f: f32) -> (f32, f32) {
+    use std::f32::consts::PI;
+    let n = (f - 0.72).rem_euclid(1.0) / 0.42;
+    if n <= 1.0 {
+        (-0.35 + 0.75 * n, 0.5 * (PI * n).sin())
+    } else {
+        (0.4, -0.2)
+    }
+}
+
+/// A direction from its bearing (to the right of the view's middle) and
+/// elevation, in the level frame.
+fn direction(bearing: f32, elevation: f32) -> [f32; 3] {
+    let (se, ce) = elevation.sin_cos();
+    let (sb, cb) = bearing.sin_cos();
+    [ce * sb, se, ce * cb]
+}
+
+/// The ship's clock at `f` through the day: daylight from 06:00 to 20:00.
+fn ship_time(f: f32) -> String {
+    let day = SUNSET - SUNRISE;
+    let hours = if (SUNRISE..SUNSET).contains(&f) {
+        6.0 + 14.0 * (f - SUNRISE) / day
+    } else {
+        20.0 + 10.0 * (f - SUNSET).rem_euclid(1.0) / (1.0 - day)
+    };
+    let minutes = (hours.rem_euclid(24.0) * 60.0) as u32;
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+/// What the benchmark calls the part of the day `part`.
+fn part_name(part: u8) -> &'static str {
+    match part {
+        DAWN => "dawn",
+        MORNING => "morning",
+        MIDDAY => "midday",
+        AFTERNOON => "afternoon",
+        DUSK => "dusk",
+        _ => "night",
+    }
+}
+
+/// The weather, which shapes the sky, the sea and the ship's motion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Condition {
+    CalmDawn,
+    TradeWinds,
+    Squall,
+    Gale,
+    Fog,
+    MoonlitNight,
+    HighLatitude,
+    Landfall,
+    Doldrums,
+    StarryNight,
+    Snow,
+    Thunderhead,
+    Thunderstorm,
+    Hurricane,
+}
+
+/// What a condition is like.
+struct Weather {
+    condition: Condition,
+    name: &'static str,
+    what: &'static str,
+    /// The parts of the day it comes in.
+    when: u8,
+    /// Cloud cover, 0..1; the clouds' scale and kind (0 cumulus, 1 stratus,
+    /// 2 torn); how much they dim the light.
+    cover: f32,
+    cloud_scale: f32,
+    cloud_kind: f32,
+    overcast: f32,
+    /// The wind, Beaufort, and its quarter.
+    force: u8,
+    wind: &'static str,
+    /// The sea state, as the HUD gives it.
+    sea: &'static str,
+    /// How far one sees, metres.
+    visibility: f32,
+    /// The ship's roll, degrees either way, and its period, seconds.
+    roll: f32,
+    period: f32,
+    /// The barometer, hPa.
+    pressure: f32,
+    /// The water's own colour, at full daylight.
+    water: [f32; 3],
+    /// A tint over the haze (fog's white, the cold of the high latitudes).
+    haze: [f32; 3],
+    /// The waves: the swell's and the chop's heights and lengths, metres;
+    /// how smooth the sea is for the glitter; the height (of the wave
+    /// tile's two layers) past which they break.
+    waves: [f32; 4],
+    smooth: f32,
+    breaking: f32,
+    /// How hard it rains at the stop's height (0..1), and the wind's slant
+    /// on the drops and the streaks.
+    rain: f32,
+    slant: f32,
+}
+
+const WEATHERS: [Weather; 14] = [
+    Weather {
+        condition: Condition::CalmDawn,
+        name: "Calm dawn",
+        what: "A long glassy swell",
+        when: DAWN,
+        cover: 0.3,
+        cloud_scale: 2.4,
+        cloud_kind: 1.0,
+        overcast: 0.0,
+        force: 1,
+        wind: "Light airs",
+        sea: "Calm",
+        visibility: 30_000.0,
+        roll: 0.8,
+        period: 11.0,
+        pressure: 1022.0,
+        water: [0.012, 0.03, 0.05],
+        haze: [1.0, 1.0, 1.0],
+        waves: [0.5, 0.02, 70.0, 6.0],
+        smooth: 1400.0,
+        breaking: 9.0,
+        rain: 0.0,
+        slant: 0.0,
+    },
+    Weather {
+        condition: Condition::TradeWinds,
+        name: "Trade winds",
+        what: "Fair-weather cumulus",
+        when: MORNING | MIDDAY | AFTERNOON,
+        cover: 0.36,
+        cloud_scale: 3.0,
+        cloud_kind: 0.0,
+        overcast: 0.05,
+        force: 5,
+        wind: "ENE",
+        sea: "Moderate",
+        visibility: 40_000.0,
+        roll: 2.5,
+        period: 8.0,
+        pressure: 1018.0,
+        water: [0.006, 0.03, 0.08],
+        haze: [1.0, 1.0, 1.0],
+        waves: [1.4, 0.3, 34.0, 7.0],
+        smooth: 500.0,
+        breaking: 0.76,
+        rain: 0.0,
+        slant: 0.0,
+    },
+    Weather {
+        condition: Condition::Squall,
+        name: "Squall",
+        what: "A grey wall coming in",
+        when: MIDDAY | AFTERNOON,
+        cover: 0.82,
+        cloud_scale: 1.2,
+        cloud_kind: 0.0,
+        overcast: 0.6,
+        force: 7,
+        wind: "SW",
+        sea: "Rough",
+        visibility: 6_000.0,
+        roll: 4.0,
+        period: 7.0,
+        pressure: 1004.0,
+        water: [0.01, 0.025, 0.035],
+        haze: [0.85, 0.88, 0.92],
+        waves: [2.0, 0.45, 30.0, 6.0],
+        smooth: 300.0,
+        breaking: 0.7,
+        rain: 1.0,
+        slant: 0.25,
+    },
+    Weather {
+        condition: Condition::Gale,
+        name: "Gale",
+        what: "Torn cloud and breaking seas",
+        when: MIDDAY | AFTERNOON | NIGHT,
+        cover: 0.95,
+        cloud_scale: 1.0,
+        cloud_kind: 2.0,
+        overcast: 0.8,
+        force: 9,
+        wind: "WNW",
+        sea: "Very rough",
+        visibility: 3_000.0,
+        roll: 7.0,
+        period: 9.0,
+        pressure: 978.0,
+        water: [0.012, 0.03, 0.028],
+        haze: [0.8, 0.84, 0.86],
+        waves: [5.5, 0.8, 40.0, 7.0],
+        smooth: 200.0,
+        breaking: 0.6,
+        rain: 0.55,
+        slant: 0.6,
+    },
+    Weather {
+        condition: Condition::Fog,
+        name: "Fog",
+        what: "The sea fades within a cable",
+        when: DAWN | MORNING | NIGHT,
+        cover: 1.0,
+        cloud_scale: 0.8,
+        cloud_kind: 1.0,
+        overcast: 0.7,
+        force: 2,
+        wind: "S",
+        sea: "Smooth",
+        visibility: 350.0,
+        roll: 1.0,
+        period: 10.0,
+        pressure: 1012.0,
+        water: [0.014, 0.025, 0.03],
+        haze: [1.05, 1.05, 1.05],
+        waves: [0.4, 0.05, 50.0, 6.0],
+        smooth: 1000.0,
+        breaking: 9.0,
+        rain: 0.0,
+        slant: 0.0,
+    },
+    Weather {
+        condition: Condition::MoonlitNight,
+        name: "Moonlit night",
+        what: "Stars to the horizon",
+        when: NIGHT,
+        cover: 0.18,
+        cloud_scale: 2.2,
+        cloud_kind: 0.0,
+        overcast: 0.0,
+        force: 3,
+        wind: "E",
+        sea: "Slight",
+        visibility: 30_000.0,
+        roll: 1.6,
+        period: 9.0,
+        pressure: 1019.0,
+        water: [0.006, 0.02, 0.05],
+        haze: [1.0, 1.0, 1.0],
+        waves: [0.8, 0.15, 40.0, 6.0],
+        smooth: 700.0,
+        breaking: 0.88,
+        rain: 0.0,
+        slant: 0.0,
+    },
+    Weather {
+        condition: Condition::HighLatitude,
+        name: "High latitude",
+        what: "Cold, clear, a low sun",
+        when: MORNING | MIDDAY | AFTERNOON | DUSK | NIGHT,
+        cover: 0.3,
+        cloud_scale: 2.0,
+        cloud_kind: 1.0,
+        overcast: 0.1,
+        force: 4,
+        wind: "N",
+        sea: "Moderate",
+        visibility: 35_000.0,
+        roll: 2.0,
+        period: 9.0,
+        pressure: 1009.0,
+        water: [0.008, 0.028, 0.045],
+        haze: [0.88, 0.95, 1.05],
+        waves: [1.2, 0.25, 36.0, 6.0],
+        smooth: 600.0,
+        breaking: 0.82,
+        rain: 0.0,
+        slant: 0.0,
+    },
+    Weather {
+        condition: Condition::Landfall,
+        name: "Sunset landfall",
+        what: "An island against the sky",
+        when: DUSK,
+        cover: 0.3,
+        cloud_scale: 3.0,
+        cloud_kind: 0.0,
+        overcast: 0.0,
+        force: 3,
+        wind: "SE",
+        sea: "Slight",
+        visibility: 30_000.0,
+        roll: 1.5,
+        period: 9.0,
+        pressure: 1016.0,
+        water: [0.008, 0.03, 0.06],
+        haze: [1.0, 1.0, 1.0],
+        waves: [0.8, 0.12, 45.0, 6.0],
+        smooth: 800.0,
+        breaking: 0.88,
+        rain: 0.0,
+        slant: 0.0,
+    },
+    Weather {
+        condition: Condition::Doldrums,
+        name: "Doldrums",
+        what: "Not a breath of wind",
+        when: MIDDAY | AFTERNOON,
+        cover: 0.4,
+        cloud_scale: 2.6,
+        cloud_kind: 0.0,
+        overcast: 0.0,
+        force: 0,
+        wind: "Calm",
+        sea: "Glassy",
+        visibility: 24_000.0,
+        roll: 0.4,
+        period: 13.0,
+        pressure: 1011.0,
+        water: [0.008, 0.035, 0.07],
+        haze: [1.02, 1.0, 0.94],
+        waves: [0.3, 0.01, 80.0, 5.0],
+        smooth: 2600.0,
+        breaking: 9.0,
+        rain: 0.0,
+        slant: 0.0,
+    },
+    Weather {
+        condition: Condition::StarryNight,
+        name: "Starry night",
+        what: "No moon; the Milky Way overhead",
+        when: NIGHT,
+        cover: 0.06,
+        cloud_scale: 2.6,
+        cloud_kind: 1.0,
+        overcast: 0.0,
+        force: 2,
+        wind: "SE",
+        sea: "Smooth",
+        visibility: 50_000.0,
+        roll: 1.2,
+        period: 10.0,
+        pressure: 1021.0,
+        water: [0.004, 0.012, 0.025],
+        haze: [1.0, 1.0, 1.0],
+        waves: [0.8, 0.12, 50.0, 6.0],
+        smooth: 900.0,
+        breaking: 9.0,
+        rain: 0.0,
+        slant: 0.0,
+    },
+    Weather {
+        condition: Condition::Snow,
+        name: "Snow showers",
+        what: "Snow driving past the glass",
+        when: MORNING | MIDDAY | AFTERNOON,
+        cover: 0.95,
+        cloud_scale: 1.0,
+        cloud_kind: 0.0,
+        overcast: 0.7,
+        force: 6,
+        wind: "NNE",
+        sea: "Moderate",
+        visibility: 4_000.0,
+        roll: 2.8,
+        period: 8.0,
+        pressure: 999.0,
+        water: [0.008, 0.02, 0.03],
+        haze: [0.92, 0.95, 1.0],
+        waves: [1.6, 0.3, 32.0, 6.0],
+        smooth: 400.0,
+        breaking: 0.8,
+        rain: 0.0,
+        slant: 0.0,
+    },
+    Weather {
+        condition: Condition::Thunderhead,
+        name: "Thunderhead",
+        what: "A storm towering far off",
+        when: AFTERNOON | DUSK | NIGHT,
+        cover: 0.22,
+        cloud_scale: 2.4,
+        cloud_kind: 3.0,
+        overcast: 0.0,
+        force: 3,
+        wind: "SW",
+        sea: "Slight",
+        visibility: 40_000.0,
+        roll: 1.8,
+        period: 8.5,
+        pressure: 1011.0,
+        water: [0.006, 0.028, 0.07],
+        haze: [1.0, 1.0, 1.0],
+        waves: [1.1, 0.25, 36.0, 6.5],
+        smooth: 600.0,
+        breaking: 0.85,
+        rain: 0.0,
+        slant: 0.0,
+    },
+    Weather {
+        condition: Condition::Thunderstorm,
+        name: "Thunderstorm",
+        what: "Lightning overhead, the rain in sheets",
+        when: AFTERNOON | DUSK | NIGHT,
+        cover: 1.0,
+        cloud_scale: 1.1,
+        cloud_kind: 0.0,
+        overcast: 0.92,
+        force: 7,
+        wind: "SW",
+        sea: "Rough",
+        visibility: 2_500.0,
+        roll: 4.5,
+        period: 8.0,
+        pressure: 996.0,
+        water: [0.006, 0.014, 0.02],
+        haze: [0.36, 0.4, 0.48],
+        waves: [3.0, 0.6, 34.0, 6.0],
+        smooth: 260.0,
+        breaking: 0.66,
+        rain: 0.9,
+        slant: 0.35,
+    },
+    Weather {
+        condition: Condition::Hurricane,
+        name: "Hurricane",
+        what: "The sea white, the air full of spray",
+        when: MIDDAY | AFTERNOON | NIGHT,
+        cover: 1.0,
+        cloud_scale: 0.9,
+        cloud_kind: 2.0,
+        overcast: 0.97,
+        force: 12,
+        wind: "E",
+        sea: "Phenomenal",
+        visibility: 1_300.0,
+        roll: 13.0,
+        period: 11.0,
+        pressure: 952.0,
+        water: [0.008, 0.02, 0.018],
+        haze: [0.4, 0.46, 0.44],
+        waves: [8.5, 1.8, 52.0, 7.5],
+        smooth: 120.0,
+        breaking: 0.3,
+        rain: 0.85,
+        slant: 0.9,
+    },
+];
+
+/// Where the baked Milky Way is kept: a file named for the shader it was
+/// baked with, so a changed shader bakes it again; none if the cache is
+/// off (`SPOTIFY_ROUND_BAKE_CACHE=0`) or there is nowhere to keep it.
+fn galaxy_file() -> Option<std::path::PathBuf> {
+    if std::env::var("SPOTIFY_ROUND_BAKE_CACHE").as_deref() == Ok("0") {
+        return None;
+    }
+    // FNV-1a over the shader's source.
+    let hash = SHADER.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let dirs = directories::ProjectDirs::from("", "", "spotify-round")?;
+    Some(
+        dirs.cache_dir()
+            .join("bakes")
+            .join(format!("porthole-galaxy-{hash:016x}.bin")),
+    )
+}
+
+/// A pipeline: the condition it draws, what of the sky is in view (the
+/// sun's disc, the moon, the stars), whether drops are on the glass and,
+/// for the gale, what is happening (lightning 1, green water 2), as the
+/// shader's override constants. Each has only what it shows, and only
+/// those that come up are made: the overcast conditions never show the
+/// sky's lights; by day the sun and the moon each may or may not be in
+/// view, by night the stars are out with the moon or without; only the
+/// squall and the gale wet the glass. Lightning and green water at once
+/// draw the green water alone. Under the mist at a change of stop the
+/// stars are out of sight, but not the aurora.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pipeline {
+    condition: Condition,
+    sun: bool,
+    moon: bool,
+    stars: bool,
+    drops: bool,
+    events: u32,
+    mist: bool,
+    aurora: bool,
+}
+
+impl Pipeline {
+    /// The pipelines that come up: for each condition, what of the sky is
+    /// in view at every moment of the stops it can hold (the sun's and the
+    /// moon's paths are the day's alone), with drops or without where it
+    /// rains, and the gale's events, which come once the glass is wet; and
+    /// all of those misted, in the seconds round the change of stop.
+    fn all() -> Vec<Pipeline> {
+        let mut out: Vec<Pipeline> = Vec::new();
+        let stops = (DAY / HOLD) as i64;
+        for w in &WEATHERS {
+            let condition = w.condition;
+            for stop in 0..stops {
+                if w.when & part_of_day(middle_of(stop)) == 0 {
+                    continue;
+                }
+                for k in 0..=100 {
+                    let into = k as f32 * HOLD as f32 / 100.0;
+                    let f = ((stop as f64 * HOLD + into as f64) / DAY) as f32;
+                    let (sun, moon, stars) = Self::sky(condition, f.rem_euclid(1.0));
+                    let misted = into <= MIST_OUT || into >= HOLD as f32 - MIST_IN;
+                    let aurora = stars && condition == Condition::HighLatitude;
+                    for mist in [false, true] {
+                        if mist && !misted {
+                            continue;
+                        }
+                        let mut add = |drops: bool, events: u32| {
+                            let p = Pipeline {
+                                condition,
+                                sun,
+                                moon,
+                                // The stars fade as the mist comes.
+                                stars: stars && !mist,
+                                drops,
+                                events,
+                                mist,
+                                aurora,
+                            };
+                            if !out.contains(&p) {
+                                out.push(p);
+                            }
+                        };
+                        // A stormy glass is wet by the time the mist clears.
+                        if mist || !condition.lightning() {
+                            add(false, 0);
+                        }
+                        if w.rain > 0.0 {
+                            add(true, 0);
+                        }
+                        if condition.lightning() {
+                            add(true, 1);
+                        }
+                        if condition.gale() {
+                            add(true, 2);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// What of the sky is in view at `f` through the day under `condition`
+    /// (a little past the glass, for the roll): the sun's disc, the moon,
+    /// the stars. The overcast conditions show none of them.
+    fn sky(condition: Condition, f: f32) -> (bool, bool, bool) {
+        if matches!(
+            condition,
+            Condition::Squall
+                | Condition::Gale
+                | Condition::Fog
+                | Condition::Snow
+                | Condition::Thunderstorm
+                | Condition::Hurricane
+        ) {
+            return (false, false, false);
+        }
+        let in_view = |(bearing, elevation): (f32, f32)| {
+            (-0.03..0.85).contains(&elevation) && bearing.abs() < 0.75
+        };
+        let night = sun_at(f).1 < -0.04;
+        // A starry night is a moonless one.
+        let moon = condition != Condition::StarryNight && in_view(moon_at(f));
+        (!night && in_view(sun_at(f)), moon, night)
+    }
+
+    /// The pipeline of `pipelines` to draw `wanted` with: itself, or the
+    /// one with least more than it; none if none has all it needs.
+    fn choose(pipelines: &[Pipeline], wanted: Pipeline) -> Option<usize> {
+        let covers = |p: &Pipeline| {
+            p.condition == wanted.condition
+                && p.events == wanted.events
+                && p.sun >= wanted.sun
+                && p.moon >= wanted.moon
+                && p.stars >= wanted.stars
+                && p.drops >= wanted.drops
+                && p.mist >= wanted.mist
+                && p.aurora >= wanted.aurora
+        };
+        let extra = |p: &Pipeline| {
+            [p.sun, p.moon, p.stars, p.drops, p.mist, p.aurora]
+                .iter()
+                .filter(|&&b| b)
+                .count()
+        };
+        pipelines
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| covers(p))
+            .min_by_key(|(_, p)| extra(p))
+            .map(|(i, _)| i)
+    }
+
+    /// What it shows besides its weather, for the benchmark's labels: no
+    /// two pipelines of a weather show the same.
+    fn shows(self) -> String {
+        [
+            (self.sun, "sun"),
+            (self.moon, "moon"),
+            (self.stars, "stars"),
+            (self.aurora, "aurora"),
+            (self.drops, "wet glass"),
+            (self.events == 1, "lightning"),
+            (self.events == 2, "green water"),
+            (self.mist, "mist"),
+        ]
+        .iter()
+        .filter(|(shown, _)| *shown)
+        .map(|(_, what)| format!(" · {what}"))
+        .collect()
+    }
+
+    fn constants(self) -> [(&'static str, f64); 8] {
+        let flag = |b: bool| if b { 1.0 } else { 0.0 };
+        [
+            ("CONDITION", self.condition.index() as f64),
+            ("SUN", flag(self.sun)),
+            ("MOON", flag(self.moon)),
+            ("STARS", flag(self.stars)),
+            ("DROPS", flag(self.drops)),
+            ("EVENTS", self.events as f64),
+            ("MIST", flag(self.mist)),
+            ("AURORA", flag(self.aurora)),
+        ]
+    }
+}
+
+impl Condition {
+    /// Its index in [`WEATHERS`], as `CONDITION` in the shader.
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    fn weather(self) -> &'static Weather {
+        &WEATHERS[self.index()]
+    }
+
+    /// Whether it blows a gale or worse: foam streaked down the wind, seas
+    /// coming green over the glass (`gale()` in the shader).
+    fn gale(self) -> bool {
+        matches!(self, Condition::Gale | Condition::Hurricane)
+    }
+
+    /// Whether lightning strikes in it (`lightning()` in the shader).
+    fn lightning(self) -> bool {
+        self.gale() || self == Condition::Thunderstorm
+    }
+}
+
+/// The light of the sky at one moment, from the sun's and the moon's
+/// heights and the weather.
+struct Light {
+    zenith: [f32; 3],
+    horizon: [f32; 3],
+    glow: [f32; 3],
+    sun: [f32; 3],
+    moon: [f32; 3],
+    stars: f32,
+    /// How bright the day is, 0 at night to 1.
+    day: f32,
+    cloud_shade: [f32; 3],
+    cloud_lit: [f32; 3],
+}
+
+fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The view's ray through point `p` of the glass, as the shader's `ray`
+/// works it out with the same `view`.
+fn ray(p: [f32; 2], view: [f32; 4]) -> [f32; 3] {
+    let [ct, st, c, s] = view;
+    let q = [
+        (ct * p[0] + st * p[1]) * LENS,
+        (ct * p[1] - st * p[0]) * LENS,
+    ];
+    let d = [q[0], q[1] * c + s, c - q[1] * s];
+    scale3(d, 1.0 / dot3(d, d).sqrt())
+}
+
+/// The point of the glass the view sees `d` through (`ray` the other way),
+/// if it is ahead.
+fn glass_point(d: [f32; 3], view: [f32; 4]) -> Option<[f32; 2]> {
+    let (level, ahead) = on_level(d, view);
+    (ahead > 1e-3).then(|| rolled(level, view))
+}
+
+/// Where `d` (from the eye: x right, y up, z out) falls on the glass held
+/// level, before the roll (`level` in the shader); and how far ahead it is,
+/// at or below 0 if behind.
+fn on_level(d: [f32; 3], view: [f32; 4]) -> ([f32; 2], f32) {
+    let [_, _, c, s] = view;
+    let ahead = d[1] * s + d[2] * c;
+    (
+        [d[0] / ahead / LENS, (d[1] * c - d[2] * s) / ahead / LENS],
+        ahead,
+    )
+}
+
+/// The point of the glass that `level` is on, turned by the view's roll.
+fn rolled(level: [f32; 2], view: [f32; 4]) -> [f32; 2] {
+    let [ct, st, _, _] = view;
+    [ct * level[0] - st * level[1], st * level[0] + ct * level[1]]
+}
+
+fn scale3(a: [f32; 3], k: f32) -> [f32; 3] {
+    a.map(|v| v * k)
+}
+
+fn grey(a: [f32; 3]) -> [f32; 3] {
+    let l = 0.3 * a[0] + 0.55 * a[1] + 0.15 * a[2];
+    [l * 0.92, l * 0.95, l]
+}
+
+impl Light {
+    /// The sky with the sun at elevation `sun` and the moon at `moon`
+    /// (radians) under `weather`, with `overcast` over it.
+    fn new(sun: f32, moon: f32, weather: &Weather, overcast: f32) -> Self {
+        let s = sun.sin();
+        let day = smooth(-0.12, 0.2, s);
+        // Twilight: the sun near the horizon, either side.
+        let twilight = (-(s / 0.14).powi(2)).exp() * smooth(-0.2, -0.04, s);
+        let night_zenith = [0.0022, 0.0035, 0.009];
+        let night_horizon = [0.005, 0.007, 0.014];
+        let mut zenith = mix3(night_zenith, [0.07, 0.18, 0.5], day);
+        let mut horizon = mix3(night_horizon, [0.42, 0.56, 0.75], day);
+        zenith = mix3(zenith, [0.05, 0.06, 0.16], twilight * 0.7);
+        horizon = mix3(horizon, [0.62, 0.36, 0.26], twilight * 0.85);
+        // The moon lights the night a little.
+        let moonlit = smooth(-0.05, 0.3, moon.sin()) * (1.0 - day);
+        zenith = mix3(zenith, [0.006, 0.01, 0.024], moonlit * 0.6);
+        horizon = mix3(horizon, [0.012, 0.016, 0.03], moonlit * 0.6);
+        let low = 1.0 - smooth(0.0, 0.35, s);
+        let mut glow = mix3([0.4, 0.36, 0.3], [1.0, 0.45, 0.16], low);
+        glow = scale3(glow, smooth(-0.15, 0.02, s) * (0.35 + 0.65 * low));
+        let sun_colour = scale3(
+            mix3([1.0, 0.42, 0.14], [1.0, 0.92, 0.82], smooth(0.0, 0.3, s)),
+            40.0 * smooth(-0.02, 0.02, s),
+        );
+        let moon_colour = [0.55, 0.57, 0.6];
+        let mut cloud_lit = mix3([0.035, 0.04, 0.05], [0.95, 0.93, 0.9], day);
+        cloud_lit = mix3(cloud_lit, [1.0, 0.5, 0.3], twilight * 0.9 + low * day * 0.4);
+        let mut cloud_shade = mix3([0.006, 0.008, 0.013], [0.42, 0.47, 0.56], day);
+        cloud_shade = mix3(cloud_shade, [0.28, 0.2, 0.28], twilight * 0.7);
+        // Cloud over everything: greyer, darker, the sun's glow damped.
+        let o = overcast;
+        if o > 0.0 {
+            zenith = mix3(zenith, scale3(grey(horizon), 0.75), o);
+            horizon = mix3(horizon, scale3(grey(horizon), 0.8), o);
+            glow = scale3(glow, 1.0 - 0.85 * o);
+            cloud_lit = mix3(cloud_lit, scale3(grey(cloud_lit), 0.6), o);
+            cloud_shade = mix3(cloud_shade, scale3(grey(cloud_shade), 0.55), o);
+        }
+        horizon = [0, 1, 2].map(|i| horizon[i] * weather.haze[i]);
+        Self {
+            zenith,
+            horizon,
+            glow,
+            sun: sun_colour,
+            moon: moon_colour,
+            stars: 1.0 - smooth(-0.2, -0.02, s),
+            day,
+            cloud_shade,
+            cloud_lit,
+        }
+    }
+}
+
+/// A step of the benchmark: what it shows, the voyage's clock at its start,
+/// a sight to force, and whether the barometer is open over it.
+struct Moment {
+    label: String,
+    at: f64,
+    sight: Option<Sight>,
+    panel: bool,
+}
+
+/// The scene.
+pub struct Porthole {
+    lens: Lens,
+    /// The pipelines `lens` was made with, and the one the frame is drawn
+    /// with.
+    pipelines: Vec<Pipeline>,
+    pipeline: usize,
+    /// Frames that wanted a pipeline that was not made (drawn with the
+    /// first instead).
+    unmade: u32,
+    /// The benchmark's steps, for which visit; whether the one it is at
+    /// has the barometer open.
+    steps: Option<(u64, Vec<Moment>)>,
+    panel: bool,
+    /// The sights of the stop shown, for which visit and stop; a sight to
+    /// show instead (previews, the benchmark); the frame's shapes' ranges by
+    /// kind; the log, and which sights are in it.
+    planned: Vec<Planned>,
+    planned_for: Option<(u64, i64)>,
+    forced: Option<Sight>,
+    drawn: Vec<(usize, std::ops::Range<u32>)>,
+    log: Vec<(String, String)>,
+    logged: Vec<(i64, usize)>,
+    /// What a long press shows: when each weather next comes, and the
+    /// logbook of the stops and the sights; how many stops ahead each
+    /// weather is (none past [`AHEAD`]).
+    barometer: Barometer,
+    ahead: Vec<Option<i64>>,
+
+    /// The visit's seed, and what to add to the app's clock for the
+    /// voyage's (where its day starts, and the swipes' jumps).
+    seed: Option<u64>,
+    shift: f64,
+    /// Swipes not yet taken up by a frame.
+    pending: i32,
+    /// The stop shown and its condition; the clouds' strip as last baked:
+    /// for which visit and stop, and how far the clouds had drifted.
+    stop: i64,
+    condition: Condition,
+    baked: Option<(u64, i64, f32)>,
+    /// The voyage's clock and course, for the HUD.
+    clock: f64,
+    course: f32,
+    origin: [f32; 2],
+    glass: Glass,
+}
+
+impl Porthole {
+    pub fn new(gpu: &Graphics) -> Result<Self> {
+        let pipelines = Pipeline::all();
+        let constants: Vec<[(&str, f64); 8]> = pipelines.iter().map(|p| p.constants()).collect();
+        let variants: Vec<&[(&str, f64)]> = constants.iter().map(|c| &c[..]).collect();
+        let lens = Lens::new(
+            gpu,
+            "Porthole",
+            SHADER,
+            std::mem::size_of::<Params>() as u64,
+            &variants,
+            Some(crate::lens::Baking {
+                size: BAKE,
+                parts: &[
+                    ("fs_bake_clouds", [0, 0, BAKE[0], 512]),
+                    ("fs_bake_waves", [0, 512, 256, 256]),
+                    ("fs_bake_moon", [256, 512, 128, 128]),
+                    ("fs_bake_galaxy", [0, 768, 1024, 512]),
+                ],
+            }),
+            Some(crate::lens::Layering {
+                vertex: "vs_sight",
+                kinds: &sights::KINDS,
+            }),
+        );
+        Ok(Self {
+            lens,
+            pipeline: 0,
+            unmade: 0,
+            steps: None,
+            panel: false,
+            planned: Vec::new(),
+            planned_for: None,
+            forced: None,
+            drawn: Vec::new(),
+            log: Vec::new(),
+            logged: Vec::new(),
+            barometer: Barometer::default(),
+            ahead: Vec::new(),
+            pipelines,
+            seed: None,
+            shift: 0.0,
+            pending: 0,
+            stop: 0,
+            condition: Condition::CalmDawn,
+            baked: None,
+            clock: 0.0,
+            course: 0.0,
+            origin: [0.0; 2],
+            glass: Glass::default(),
+        })
+    }
+
+    /// The condition of stop `stop`: one that suits the hour at its middle,
+    /// never the one before it. Each day's are worked out from its first
+    /// stop on, which is only kept from the dice's choice for the stop
+    /// before it; the last stop of the day keeps from the next day's first.
+    fn condition_of(seed: u64, stop: i64) -> Condition {
+        let stops = (DAY / HOLD) as i64;
+        let first = stop.div_euclid(stops) * stops;
+        let opening = |first: i64| {
+            let before = Self::choose(seed, first - 1, &[]);
+            Self::choose(seed, first, &[before])
+        };
+        let mut c = opening(first);
+        for k in first + 1..=stop {
+            c = if k == first + stops - 1 {
+                Self::choose(seed, k, &[c, opening(first + stops)])
+            } else {
+                Self::choose(seed, k, &[c])
+            };
+        }
+        c
+    }
+
+    /// The dice's choice of weather for stop `stop` of those that suit its
+    /// hour, keeping from `not` where there are others.
+    fn choose(seed: u64, stop: i64, not: &[Condition]) -> Condition {
+        let part = part_of_day(middle_of(stop));
+        let suits = WEATHERS.iter().filter(|w| w.when & part != 0);
+        let fresh: Vec<Condition> = suits
+            .clone()
+            .map(|w| w.condition)
+            .filter(|c| !not.contains(c))
+            .collect();
+        let pool = if fresh.is_empty() {
+            suits.map(|w| w.condition).collect()
+        } else {
+            fresh
+        };
+        let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0x2545_f491_4f6c_dd1d));
+        pool[((dice.next() * pool.len() as f32) as usize).min(pool.len() - 1)]
+    }
+
+    /// How hard it rains at the voyage's `clock`, and the wind's slant on
+    /// the drops: a squall's rain comes in a while after its cloud and eases
+    /// as it passes.
+    fn rain_at(seed: u64, clock: f64) -> (f32, f32) {
+        let stop = (clock / HOLD).floor() as i64;
+        let weather = Self::condition_of(seed, stop).weather();
+        let into = (clock - stop as f64 * HOLD) as f32;
+        let rain = if weather.condition == Condition::Squall {
+            smooth(20.0, 40.0, into) * (1.0 - smooth(80.0, 98.0, into))
+        } else {
+            1.0
+        };
+        (weather.rain * rain, weather.slant)
+    }
+
+    /// Draw `params` into `frame`, baking the clouds first if they are not
+    /// yet for this stop or have drifted off the strip.
+    fn draw(&mut self, gpu: &Graphics, params: &mut Params, frame: usize) -> Result<()> {
+        let seed = self.seed.unwrap_or(0);
+        // How far the clouds have drifted (`params` holds it in
+        // `strip.x`), and how far they had when the strip was baked.
+        let drift = params.strip[0];
+        let baked = match self.baked {
+            Some((s, stop, at)) if s == seed && stop == self.stop && (drift - at).abs() < DRIFT => {
+                at
+            }
+            _ => {
+                let _bake = tracing::trace_span!("porthole bake").entered();
+                params.bake[0] = -drift;
+                params.strip[0] = 0.0;
+                if self.baked.is_none() {
+                    // The wave tile, the moon's face and the Milky Way,
+                    // which never change, the first time.
+                    self.lens.bake(gpu, bytemuck::bytes_of(params), 1);
+                    self.lens.bake(gpu, bytemuck::bytes_of(params), 2);
+                    // The Milky Way is dear to bake, so kept on disk.
+                    self.lens.bake_kept(
+                        gpu,
+                        bytemuck::bytes_of(params),
+                        3,
+                        galaxy_file().as_deref(),
+                    );
+                }
+                self.lens.bake(gpu, bytemuck::bytes_of(params), 0);
+                self.baked = Some((seed, self.stop, drift));
+                drift
+            }
+        };
+        params.bake[0] = -baked;
+        params.strip[0] = drift - baked;
+        self.lens.render_layered(
+            gpu,
+            bytemuck::bytes_of(params),
+            frame,
+            self.pipeline,
+            &self.drawn,
+        )
+    }
+
+    /// The uniforms for `seconds` into the visit with `seed`.
+    fn params(&mut self, seconds: f64, seed: u64) -> Params {
+        if self.seed != Some(seed) {
+            self.seed = Some(seed);
+            let mut dice = Dice::new(seed ^ 0x7017_401e);
+            // The voyage begins with some stop of the day, wherever it is.
+            let first = (dice.next() * (DAY / HOLD) as f32) as i64;
+            self.shift = first as f64 * HOLD - seconds;
+            self.pending = 0;
+            self.course = dice.range(0.0, 360.0);
+            self.origin = [dice.range(-35.0, 35.0), dice.range(-170.0, 170.0)];
+        }
+        if self.pending != 0 {
+            // A swipe: on to the start of the next stop, or back to the
+            // start of this one or one before.
+            let clock = seconds + self.shift;
+            let stop = (clock / HOLD).floor() as i64 + self.pending as i64;
+            let stop = if self.pending < 0 { stop + 1 } else { stop };
+            self.shift = stop as f64 * HOLD - seconds;
+            self.pending = 0;
+        }
+        let clock = seconds + self.shift;
+        self.clock = clock;
+        let stop = (clock / HOLD).floor() as i64;
+        self.stop = stop;
+        let condition = Self::condition_of(seed, stop);
+        self.condition = condition;
+        let weather = condition.weather();
+        let f = (clock / DAY).rem_euclid(1.0) as f32;
+
+        let (sun_bearing, sun_elevation) = sun_at(f);
+        let (moon_bearing, moon_elevation) = moon_at(f);
+        // A starry night has no moon: down, lighting nothing.
+        let moon_elevation = if condition == Condition::StarryNight {
+            -0.5
+        } else {
+            moon_elevation
+        };
+        let sun = direction(sun_bearing, sun_elevation);
+        let moon = direction(moon_bearing, moon_elevation);
+        // A squall comes in over the stop: the cloud closing, the rain
+        // starting, and passing on at its end.
+        let into = (clock - stop as f64 * HOLD) as f32;
+        let (rain, slant) = Self::rain_at(seed, clock);
+        let overcast = if condition == Condition::Squall {
+            weather.overcast * (0.45 + 0.55 * smooth(5.0, 35.0, into))
+        } else {
+            weather.overcast
+        };
+        let light = Light::new(sun_elevation, moon_elevation, weather, overcast);
+        // The clouds are lit by the sun, or by the moon once it is dark.
+        let (lamp, lamp_strength) = if sun_elevation > -0.08 {
+            (sun, 1.0 - overcast)
+        } else {
+            (moon, 0.4 * (1.0 - overcast))
+        };
+
+        // The ship's motion: a roll that lifts and drops the horizon, and a
+        // little pitch that tilts it, each two swells beating.
+        let t = clock as f32;
+        let roll = weather.roll.to_radians();
+        let w = std::f32::consts::TAU / weather.period;
+        let lift = roll * (0.8 * (t * w).sin() + 0.2 * (t * w * 1.37 + 1.0).sin());
+        let tilt = 0.25 * roll * (t * w * 0.71 + 2.0).sin();
+        // The view looks a little up from level, so the sky has the most.
+        let pitch = 0.1 + lift;
+
+        // The clouds drift right with the wind.
+        let drift_speed = 0.0008 + 0.00035 * weather.force as f64;
+        let drift = ((clock * drift_speed).rem_euclid(std::f64::consts::TAU * 8.0)) as f32;
+        let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0x9e37_79b9));
+        let cloud_seed = [dice.range(0.0, 60.0), dice.range(0.0, 60.0)];
+        let mut cover = weather.cover;
+        if condition == Condition::TradeWinds {
+            cover += dice.range(-0.08, 0.06);
+        }
+        // The thunderhead's bearing in the clouds' strip (whose bearings
+        // are the view's less the drift): it drifts on with them from
+        // where it stood at the stop's start.
+        let tower = if condition == Condition::Thunderhead {
+            dice.range(-0.45, 0.45) - drift + (into as f64 * drift_speed) as f32
+        } else {
+            0.0
+        };
+
+        let water = scale3(weather.water, 0.04 + 0.96 * light.day);
+        let water = mix3(water, scale3(light.horizon, 0.08), 0.3);
+        let haze = 3.0 / weather.visibility * (1.0 + 2.0 * rain);
+        self.glass.follow(clock, |at| Self::rain_at(seed, at));
+        // Out of the rain the glass is dry.
+        if weather.rain == 0.0 {
+            self.glass.drops.clear();
+        }
+
+        // The waves: the swell's tile carried past by the ship's way and
+        // running in towards it, the chop's at an angle across it.
+        let [swell, chop, long, short] = weather.waves;
+        let travel = |length: f32, angle: f32| -> [f32; 2] {
+            // Twelve knots, and deep-water waves' own speed.
+            let way = 6.0 * clock;
+            let speed = (9.81 * length as f64 / std::f64::consts::TAU).sqrt() * clock;
+            let (s, c) = (angle as f64).sin_cos();
+            let x = way + speed * 0.3;
+            let z = -speed;
+            [
+                ((c * x + s * z) / length as f64).rem_euclid(1.0) as f32,
+                ((-s * x + c * z) / length as f64).rem_euclid(1.0) as f32,
+            ]
+        };
+        let [bx, bz] = travel(long, 0.0);
+        let gale = if condition.lightning() {
+            let mut gale = Gale::at(
+                into,
+                &Dice::new(seed ^ (stop as u64).wrapping_mul(0x5851_f42d)),
+            );
+            // Only a gale's seas come green over the glass.
+            if !condition.gale() {
+                gale.green = (-2.0, 0.0);
+            }
+            gale
+        } else {
+            Gale::none()
+        };
+        // Green water washes the drops off the glass under it.
+        let level = gale.green.0;
+        if level > -1.2 {
+            self.glass.drops.retain(|d| d.at[1] > level + 0.04);
+        }
+        let drops = self.glass.uniforms();
+        // The mist over the glass at the change of stop: coming over it
+        // evenly before, its colour the light's of the condition going;
+        // clearing from the rim inward after, its colour turning to the
+        // light's of the condition come.
+        let left = HOLD as f32 - into;
+        let (mist_level, mist_edge, mist_colour) = if left < MIST_IN {
+            (smooth(MIST_IN, 0.5, left), 9.0, Self::mist_colour(&light))
+        } else if into < MIST_OUT {
+            let before = Self::condition_of(seed, stop - 1).weather();
+            let going = Light::new(sun_elevation, moon_elevation, before, before.overcast);
+            let colour = mix3(
+                Self::mist_colour(&going),
+                Self::mist_colour(&light),
+                smooth(0.0, 0.6 * MIST_OUT, into),
+            );
+            // The edge, a little ragged, from past the rim to the middle.
+            let edge = 1.3 * (1.0 - smooth(0.5, MIST_OUT, into));
+            (1.0, edge, colour)
+        } else {
+            (0.0, 0.0, [0.0; 3])
+        };
+        let misted = mist_level > 0.0 && mist_edge > 0.0;
+        // The stars fade out before the mist comes and in after it has gone.
+        let stars_through_mist =
+            smooth(MIST_IN, MIST_IN + 3.0, left).min(smooth(MIST_OUT, MIST_OUT + 3.0, into));
+        // The pipeline: the condition's, with what of the sky is in view,
+        // drops if there are any, and what the gale is doing.
+        let (sun_shown, moon_shown, stars_shown) = Pipeline::sky(condition, f);
+        let wanted = Pipeline {
+            condition,
+            sun: sun_shown,
+            moon: moon_shown,
+            stars: stars_shown && !misted,
+            drops: weather.rain > 0.0 && !self.glass.drops.is_empty(),
+            events: if level > -1.2 {
+                2
+            } else {
+                u32::from(gale.bolt + gale.flash > 0.0)
+            },
+            mist: misted,
+            aurora: stars_shown && condition == Condition::HighLatitude,
+        };
+        self.pipeline = Pipeline::choose(&self.pipelines, wanted).unwrap_or_else(|| {
+            if self.unmade == 0 {
+                tracing::warn!(?wanted, "no porthole pipeline for the frame");
+            }
+            self.unmade += 1;
+            0
+        });
+        // On the horizon: the island at landfall, with a ship hull down
+        // off it, or icebergs in the high latitudes; drifting slowly by
+        // as the ship sails on. The aurora on a high-latitude night.
+        let mut scenery = Vec::new();
+        let mut aurora = 0.0;
+        let by = -into * 0.0012;
+        match condition {
+            Condition::Landfall => {
+                scenery.push([
+                    dice.range(-0.2, 0.25) + by,
+                    dice.range(0.28, 0.45),
+                    dice.range(0.026, 0.045),
+                    0.0,
+                ]);
+                if dice.next() < 0.6 {
+                    scenery.push([dice.range(-0.6, -0.3) + by, 0.12, 0.012, 0.0]);
+                }
+                scenery.push([dice.range(-0.4, 0.4) - into * 0.003, 0.022, 0.0045, 2.0]);
+            }
+            Condition::HighLatitude | Condition::Snow => {
+                for _ in 0..2 + (dice.next() * 2.5) as usize {
+                    scenery.push([
+                        dice.range(-0.55, 0.55) + by,
+                        dice.range(0.03, 0.11),
+                        dice.range(0.01, 0.03),
+                        // An iceberg, tabular to peaked.
+                        1.0 + dice.next(),
+                    ]);
+                }
+                aurora = (1.0 - light.day) * dice.range(0.6, 1.0);
+            }
+            _ => {}
+        }
+        // In fog a lighthouse somewhere off the beam, its light turning
+        // every twelve seconds, brighter the darker it is.
+        let beacon = if condition == Condition::Fog {
+            let turn = (clock / 12.0).rem_euclid(1.0) as f32 * std::f32::consts::TAU;
+            [dice.range(-0.45, 0.45), turn, 1.0 - 0.8 * light.day, 0.0]
+        } else {
+            [0.0; 4]
+        };
+        let mut bolt = [[0.0f32; 4]; 8];
+        for (k, pair) in bolt.iter_mut().enumerate() {
+            let [a, b] = [gale.points[2 * k], gale.points[2 * k + 1]];
+            *pair = [a[0], a[1], b[0], b[1]];
+        }
+        let [cx, cz] = travel(short, 0.9);
+        let (glint, glint_light) = if sun_elevation > -0.03 {
+            (light.sun, 0.05)
+        } else {
+            (light.moon, 0.6 * smooth(-0.05, 0.2, moon_elevation.sin()))
+        };
+        let clear = 1.0 - overcast;
+        let glint = scale3(glint, glint_light * clear * clear);
+        // Where the moon is on the glass, and its face's right, up and
+        // middle along the sun, for its phase: drawn there, flat, with no
+        // ray to work out a pixel.
+        let view = [tilt.cos(), tilt.sin(), pitch.cos(), pitch.sin()];
+        let (moon_on_glass, moon_phase) = match glass_point(moon, view) {
+            Some(at) => {
+                // Larger than life, as it looks low over the sea.
+                let radius = 0.022;
+                let step = 1e-3;
+                let here = ray(at, view);
+                let along = |dx: f32, dy: f32| {
+                    let there = ray([at[0] + dx, at[1] + dy], view);
+                    let d = [there[0] - here[0], there[1] - here[1], there[2] - here[2]];
+                    let length = dot3(d, d).sqrt();
+                    (scale3(d, 1.0 / length), length / step)
+                };
+                let (right, scale) = along(step, 0.0);
+                let (up, _) = along(0.0, step);
+                (
+                    [at[0], at[1], scale / radius, 0.0],
+                    [dot3(right, sun), dot3(up, sun), dot3(moon, sun), 0.0],
+                )
+            }
+            // Behind: far off the glass.
+            None => ([1e3, 1e3, 1.0, 0.0], [0.0; 4]),
+        };
+        // Foam is whiter than the sky it lies under.
+        let foam = mix3(scale3(light.horizon, 1.7), light.cloud_lit, 0.3);
+        let eye = Eye {
+            view,
+            haze,
+            pixel: 1.0 / FIELD,
+        };
+        let look = Look {
+            clock,
+            lamps: if sun_shown { 0.0 } else { 1.0 - light.day },
+            sun,
+            scenery: &scenery,
+        };
+        let (shapes, surge) = {
+            let _sights = tracing::trace_span!("porthole sights").entered();
+            self.sights(seed, stop, into, f, &eye, &look)
+        };
+        let aurora = aurora * (1.0 + 1.5 * surge);
+        Params {
+            frame: [SIZE as f32 * 0.5, SIZE as f32 * 0.5, FIELD, 1.0 / FIELD],
+            view,
+            // The lens; and how fast the haze over the horizon thins
+            // upwards.
+            optics: [LENS, EYE, 1.0 / (haze * 250.0), 0.0],
+            sun: [sun[0], sun[1], sun[2], SUN_RADIUS],
+            sun_light: [
+                light.sun[0] * (1.0 - overcast),
+                light.sun[1] * (1.0 - overcast),
+                light.sun[2] * (1.0 - overcast),
+                1.6,
+            ],
+            // Larger than life, as it looks low over the sea.
+            moon: moon_on_glass,
+            moon_phase,
+            moon_light: [
+                light.moon[0] * (1.0 - overcast),
+                light.moon[1] * (1.0 - overcast),
+                light.moon[2] * (1.0 - overcast),
+                0.03,
+            ],
+            zenith: [
+                light.zenith[0],
+                light.zenith[1],
+                light.zenith[2],
+                light.stars * (1.0 - overcast) * stars_through_mist,
+            ],
+            horizon: [light.horizon[0], light.horizon[1], light.horizon[2], haze],
+            glow: [light.glow[0], light.glow[1], light.glow[2], 0.0],
+            water: [water[0], water[1], water[2], 0.0],
+            cloud_shade: [
+                light.cloud_shade[0],
+                light.cloud_shade[1],
+                light.cloud_shade[2],
+                0.0,
+            ],
+            cloud_lit: [
+                light.cloud_lit[0],
+                light.cloud_lit[1],
+                light.cloud_lit[2],
+                0.0,
+            ],
+            light: [lamp[0], lamp[1], lamp[2], lamp_strength],
+            strip: [drift, 1.0 / STRIP, 1.0 / STRIP_TOP, 0.0],
+            bake: [drift, cover, weather.cloud_scale, weather.cloud_kind],
+            bake_seed: [cloud_seed[0], cloud_seed[1], tower, 0.0],
+            // The tile's slopes are an eighth of its height's over its side,
+            // and it holds about three crests: a wave's length is a third of
+            // it; its rounded trains are gentler than their heights, so
+            // half as steep again.
+            waves: [
+                4.0 * swell / long,
+                4.0 * chop / short,
+                long * 3.0,
+                short * 3.0,
+            ],
+            wave_shift: [bx, bz, cx, cz],
+            glint: [glint[0], glint[1], glint[2], weather.smooth],
+            foam: [foam[0], foam[1], foam[2], weather.breaking],
+            rain: [rain, (clock % 1000.0) as f32, slant * 0.4, 0.0],
+            drops,
+            tiles: tiles(&drops[..self.glass.drops.len()]),
+            green: [
+                gale.green.0,
+                gale.green.1,
+                (clock % 1000.0) as f32,
+                (gale.points.len() - 1) as f32,
+            ],
+            flash: [gale.bolt, gale.flash, gale.span[0], gale.span[1]],
+            bolt,
+            beacon,
+            shapes,
+            scene_look: [
+                0.0,
+                aurora,
+                // Ships' lamps, lit once the sun is out of sight.
+                look.lamps,
+                (clock % 9000.0) as f32,
+            ],
+            mist: [mist_colour[0], mist_colour[1], mist_colour[2], mist_level],
+            mist_edge: [mist_edge, 0.0, 0.0, 0.0],
+        }
+    }
+
+    /// The shapes of the stop's sights and of the scenery on its horizon,
+    /// `into` the stop at `f` through the day, as `eye` sees them, and how
+    /// much the aurora surges; and the log of the sights as they are first
+    /// seen.
+    fn sights(
+        &mut self,
+        seed: u64,
+        stop: i64,
+        into: f32,
+        f: f32,
+        eye: &Eye,
+        look: &Look,
+    ) -> ([Shape; sights::SHAPES], f32) {
+        if self.planned_for != Some((seed, stop)) {
+            // A new visit starts a new log.
+            if self.planned_for.is_none_or(|(was, _)| was != seed) {
+                self.log.clear();
+                self.logged.clear();
+                self.barometer.log.clear();
+            }
+            self.chart(seed, stop, f);
+            self.planned_for = Some((seed, stop));
+            self.planned = match self.forced {
+                Some(sight) => vec![Planned {
+                    sight,
+                    start: MIST_OUT + 1.0,
+                    length: HOLD as f32 - MIST_OUT - MIST_IN - 2.0,
+                    seed: seed ^ stop as u64,
+                }],
+                // For the part of the day its weather was chosen for.
+                None => sights::plan(seed, stop, self.condition, part_of_day(middle_of(stop))),
+            };
+        }
+        let mut shapes: Vec<(Kind, Shape)> = look
+            .scenery
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &thing)| sights::landmark(thing, i, eye).map(|s| (Kind::Scenery, s)))
+            .collect();
+        let mut surge = 0.0;
+        for (i, planned) in self.planned.iter().enumerate() {
+            let age = into - planned.start;
+            let before = shapes.len();
+            planned.shapes(age, eye, look, &mut shapes);
+            let surging = planned.surge(age);
+            surge += surging;
+            // Into the log when first seen.
+            let seen = shapes.len() > before || surging > 0.3;
+            if seen && !self.logged.contains(&(stop, i)) {
+                self.logged.push((stop, i));
+                if self.logged.len() > 16 {
+                    self.logged.remove(0);
+                }
+                self.log.push((ship_time(f), planned.words()));
+                if self.log.len() > 3 {
+                    self.log.remove(0);
+                }
+                Self::write_log(&mut self.barometer.log, ship_time(f), planned.words());
+            }
+        }
+        let (shapes, drawn) = sights::sorted(shapes);
+        self.drawn = drawn;
+        (shapes, surge)
+    }
+
+    /// At the start of `stop` (at `f` through the day): into the logbook
+    /// with its weather and position, and when each weather comes next.
+    fn chart(&mut self, seed: u64, stop: i64, f: f32) {
+        let weather = self.condition.weather();
+        let entry = format!("{} · {}", weather.name, self.position());
+        Self::write_log(&mut self.barometer.log, ship_time(f), entry);
+        let coming: Vec<Condition> = (1..=AHEAD)
+            .map(|k| Self::condition_of(seed, stop + k))
+            .collect();
+        self.ahead = WEATHERS
+            .iter()
+            .map(|w| {
+                if w.condition == self.condition {
+                    return Some(0);
+                }
+                let k = coming.iter().position(|&c| c == w.condition)? as i64 + 1;
+                Some(k)
+            })
+            .collect();
+        self.barometer.here = WEATHERS
+            .iter()
+            .position(|w| w.condition == self.condition)
+            .unwrap_or(0);
+        self.barometer.weathers = WEATHERS
+            .iter()
+            .zip(&self.ahead)
+            .map(|(w, ahead)| {
+                let when = match *ahead {
+                    Some(0) => "Here now".to_string(),
+                    Some(k) => {
+                        let hours = (k as f64 * HOLD / DAY * 24.0).round() as i64;
+                        let at = ((stop + k) as f64 * HOLD / DAY).rem_euclid(1.0) as f32;
+                        format!("In about {hours} h · at {}", ship_time(at))
+                    }
+                    None => "Not in the days ahead".to_string(),
+                };
+                WeatherRow {
+                    name: w.name.to_string(),
+                    when,
+                    ahead: *ahead,
+                }
+            })
+            .collect();
+    }
+
+    /// An entry at `time` into `log`, which keeps the last [`LOGBOOK`].
+    fn write_log(log: &mut Vec<(String, String)>, time: String, entry: String) {
+        log.push((time, entry));
+        if log.len() > LOGBOOK {
+            log.remove(0);
+        }
+    }
+
+    /// The mist's colour under `light`: the glass lit from outside, the
+    /// sky's brightness spread through it.
+    fn mist_colour(light: &Light) -> [f32; 3] {
+        scale3(mix3(light.horizon, light.cloud_lit, 0.4), 1.05)
+    }
+
+    #[cfg(test)]
+    fn frame_at(&mut self, gpu: &Graphics, seconds: f64, seed: u64) -> Vec<u8> {
+        let mut params = self.params(seconds, seed);
+        self.draw(gpu, &mut params, 0).expect("a frame");
+        self.lens.read_back(gpu, 0)
+    }
+
+    /// Seconds after the start of the visit with `seed` at which the
+    /// voyage's clock reads `clock`.
+    #[cfg(test)]
+    fn seconds_for(&mut self, clock: f64, seed: u64) -> f64 {
+        self.params(0.0, seed);
+        clock - self.shift
+    }
+
+    /// A frame of the condition named `name` 40 s into its first stop, for
+    /// the picker's thumbnails.
+    #[cfg(test)]
+    pub(crate) fn render_condition(name: &str, seed: u64) -> Vec<u8> {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let mut scene = Porthole::new(&gpu).expect("a porthole");
+        // By day where it comes by day.
+        let stops = || {
+            (0..(DAY / HOLD) as i64 * 8)
+                .filter(|&k| Self::condition_of(seed, k).weather().name == name)
+        };
+        let by_day = stops().find(|&k| part_of_day(middle_of(k)) != NIGHT);
+        let stop = by_day
+            .or_else(|| stops().next())
+            .expect("a stop with the condition");
+        let seconds = scene.seconds_for(stop as f64 * HOLD + 40.0, seed);
+        scene.frame_at(&gpu, seconds, seed)
+    }
+
+    /// The voyage's clock at a moment that shows `preview`'s sight, which is
+    /// forced from here on; the visit's clock is the voyage's after this.
+    fn sight_at(&mut self, seed: u64, preview: &sights::Preview) -> Option<f64> {
+        self.params(0.0, seed);
+        self.shift = 0.0;
+        self.forced = Some(preview.sight);
+        let stops = (0..(DAY / HOLD) as i64 * 16).filter(|&k| {
+            Self::condition_of(seed, k) == preview.condition
+                && part_of_day(middle_of(k)) & preview.when != 0
+        });
+        stops.take(8).find_map(|stop| {
+            self.planned_for = None;
+            let start = stop as f64 * HOLD + preview.from;
+            let Some(kind) = preview.kind else {
+                return Some(start);
+            };
+            let mut drawn = |from: f64| {
+                (0..900).map(|i| from + i as f64 * 0.1).find(|&at| {
+                    self.params(at, seed);
+                    self.drawn.iter().any(|(k, _)| *k == kind as usize)
+                })
+            };
+            // Then, `after` on, the next moment it is drawn again.
+            drawn(start).and_then(|first| drawn(first + preview.after))
+        })
+    }
+
+    /// The benchmark's steps on the visit with `seed`:
+    ///
+    /// - every weather, a quarter of a minute into its first stop;
+    /// - every other pipeline the voyage draws with (a weather by night, under
+    ///   the moon or an aurora, the glass wet, the gale's lightning and green
+    ///   water, the mist), at the first moment it does: what a weather costs
+    ///   goes by its pipeline, and one can cost half as much again as another;
+    /// - every sight, forced, as it shows;
+    /// - a change of stop to each kind of cloud, whose strip is baked in one
+    ///   of the frames timed;
+    /// - the barometer open over an aurora.
+    fn benchmark(&mut self, seed: u64) -> Vec<Moment> {
+        let days = (DAY / HOLD) as i64 * 8;
+        let mut conditions: Vec<Condition> =
+            (0..days).map(|k| Self::condition_of(seed, k)).collect();
+        let moment = |label: String, at: f64| Moment {
+            label,
+            at,
+            sight: None,
+            panel: false,
+        };
+        let mut out = Vec::new();
+        self.forced = None;
+        self.planned_for = None;
+        self.params(0.0, seed);
+        self.shift = 0.0;
+        self.pending = 0;
+        let mut seen = vec![false; self.pipelines.len()];
+        for w in &WEATHERS {
+            if let Some(stop) = conditions.iter().position(|&c| c == w.condition) {
+                let at = stop as f64 * HOLD + 15.0;
+                self.params(at, seed);
+                seen[self.pipeline] = true;
+                out.push(moment(w.name.to_string(), at));
+            }
+        }
+        // Along the voyage until all have come up, through the stops whose
+        // weather has some left: a few come rarely (the doldrums with the
+        // sun and the moon both in view), so for many days if need be.
+        let mut aurora = None;
+        let quarters = HOLD as usize * 4;
+        for k in 0..days as usize * 16 * quarters {
+            if k % quarters == 0 && seen.iter().all(|&s| s) {
+                break;
+            }
+            let at = k as f64 * 0.25;
+            let condition = match conditions.get(k / quarters) {
+                Some(&condition) => condition,
+                None if k % quarters == 0 => {
+                    let condition = Self::condition_of(seed, (k / quarters) as i64);
+                    conditions.push(condition);
+                    condition
+                }
+                None => continue,
+            };
+            let left = |(p, &seen): (&Pipeline, &bool)| p.condition == condition && !seen;
+            if !self.pipelines.iter().zip(&seen).any(left) {
+                continue;
+            }
+            self.params(at, seed);
+            if std::mem::replace(&mut seen[self.pipeline], true) {
+                continue;
+            }
+            let p = self.pipelines[self.pipeline];
+            if p.aurora && !p.mist {
+                aurora = Some(at);
+            }
+            let part = part_name(part_of_day(middle_of(self.stop)));
+            let name = p.condition.weather().name;
+            out.push(moment(format!("{name} · {part}{}", p.shows()), at));
+        }
+        for preview in &sights::PREVIEWS {
+            if let Some(at) = self.sight_at(seed, preview) {
+                let name = preview.condition.weather().name;
+                let what = preview.name.replace('-', " ");
+                out.push(Moment {
+                    sight: Some(preview.sight),
+                    ..moment(format!("{name} · {what}"), at)
+                });
+            }
+        }
+        self.forced = None;
+        for kind in 0..4 {
+            let into = |c: &Condition| c.weather().cloud_kind == kind as f32;
+            if let Some(k) = conditions[1..].iter().position(into) {
+                let (before, after) = (conditions[k].weather(), conditions[k + 1].weather());
+                let label = format!("{} · changing to {}", before.name, after.name);
+                out.push(moment(label, (k + 1) as f64 * HOLD - 0.5));
+            }
+        }
+        if let Some(at) = aurora {
+            let name = Condition::HighLatitude.weather().name;
+            out.push(Moment {
+                panel: true,
+                ..moment(format!("{name} · night · barometer open"), at)
+            });
+        }
+        out
+    }
+
+    /// The voyage's position: where it set out, moved along its course.
+    fn position(&self) -> String {
+        // Twelve knots, a minute of latitude a nautical mile; the voyage's
+        // clock runs 48 times the day's, so the ship covers ground at that.
+        let hours = self.clock / DAY * 24.0;
+        let miles = 12.0 * hours as f32;
+        let (s, c) = self.course.to_radians().sin_cos();
+        let lat = (self.origin[0] + c * miles / 60.0).clamp(-70.0, 70.0);
+        let lon = (self.origin[1] + s * miles / 60.0 / lat.to_radians().cos() + 180.0)
+            .rem_euclid(360.0)
+            - 180.0;
+        let degrees = |v: f32, pos: char, neg: char| {
+            let a = v.abs();
+            format!(
+                "{}°{:02}′{}",
+                a as u32,
+                ((a.fract()) * 60.0) as u32,
+                if v >= 0.0 { pos } else { neg }
+            )
+        };
+        format!("{} {}", degrees(lat, 'N', 'S'), degrees(lon, 'E', 'W'))
+    }
+}
+
+impl Visual for Porthole {
+    fn render(&mut self, gpu: &Graphics, seconds: f64, seed: u64, frame: usize) -> Result<()> {
+        let mut phase = Phase::new(tracing::trace_span!("porthole params"));
+        let mut params = self.params(seconds, seed);
+        phase.next(tracing::trace_span!("porthole draw"));
+        self.draw(gpu, &mut params, frame)
+    }
+
+    fn texture(&self, frame: usize) -> wgpu::Texture {
+        self.lens.texture(frame)
+    }
+
+    fn travel(&mut self, legs: i32) {
+        self.pending += legs;
+    }
+
+    fn whereabouts(&self) -> Option<String> {
+        Some(self.condition.weather().name.to_string())
+    }
+
+    fn barometer(&self) -> Option<&Barometer> {
+        (!self.barometer.weathers.is_empty()).then_some(&self.barometer)
+    }
+
+    /// From the barometer: on to the next stop with the weather of row
+    /// `code`.
+    fn order(&mut self, page: i32, code: i32) {
+        if page != 0 {
+            return;
+        }
+        if let Some(&Some(legs)) = self.ahead.get(code as usize)
+            && legs > 0
+        {
+            tracing::info!(
+                weather = WEATHERS[code as usize].name,
+                legs,
+                "sailing into the weather"
+            );
+            self.pending = legs as i32;
+        }
+    }
+
+    /// Everything the voyage shows (`Porthole::benchmark`).
+    fn diagnose(&mut self, step: usize) -> Option<(String, Option<f64>)> {
+        let seed = self.seed?;
+        if self.steps.as_ref().is_none_or(|(s, _)| *s != seed) {
+            self.steps = Some((seed, self.benchmark(seed)));
+        }
+        let moment = self.steps.as_ref()?.1.get(step)?;
+        let clock = 10_000.0 + step as f64 * 1_000.0;
+        self.shift = moment.at - clock;
+        self.pending = 0;
+        self.forced = moment.sight;
+        self.planned_for = None;
+        self.panel = moment.panel;
+        Some((moment.label.clone(), Some(clock)))
+    }
+
+    fn panel(&self) -> bool {
+        self.panel
+    }
+
+    fn end_diagnosis(&mut self) {
+        self.forced = None;
+        self.panel = false;
+        // The next frame starts a visit.
+        self.planned_for = None;
+        self.seed = None;
+    }
+
+    fn hud(&self) -> Option<Hud> {
+        let weather = self.condition.weather();
+        let f = (self.clock / DAY).rem_euclid(1.0) as f32;
+        let lines = vec![
+            (weather.name.to_string(), weather.what.to_string()),
+            ("Ship's time".into(), ship_time(f)),
+            ("Position".into(), self.position()),
+            (
+                "Course".into(),
+                format!("{:03}° · 12 kn", self.course as u32),
+            ),
+            (
+                "Wind".into(),
+                format!("Force {} · {}", weather.force, weather.wind),
+            ),
+            ("Sea".into(), weather.sea.into()),
+            ("Barometer".into(), format!("{:.0} hPa", weather.pressure)),
+        ];
+        let lines = lines.into_iter().chain(self.log.iter().cloned()).collect();
+        Some(Hud {
+            title: "AT SEA".into(),
+            lines,
+            ..Hud::default()
+        })
+    }
+}
+
+/// A frame `seconds` into the visit with `seed`, its HUD, and its barometer
+/// and logbook, filled as the voyage to it would have filled them: for the
+/// UI's previews.
+#[cfg(test)]
+pub(crate) fn render_once(seed: u64, seconds: f64) -> (Vec<u8>, Hud, Barometer) {
+    let gpu = crate::gpu::headless().expect("a GPU adapter");
+    let mut scene = Porthole::new(&gpu).expect("a porthole");
+    let mut t = 0.0;
+    while t < seconds {
+        scene.params(t, seed);
+        t += 0.5;
+    }
+    let pixels = scene.frame_at(&gpu, seconds, seed);
+    let hud = scene.hud().expect("a HUD");
+    (pixels, hud, scene.barometer.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_part_of_the_day_has_weather() {
+        for part in [DAWN, MORNING, MIDDAY, AFTERNOON, DUSK, NIGHT] {
+            let suits = WEATHERS.iter().filter(|w| w.when & part != 0).count();
+            assert!(suits >= 2, "part {part}: {suits} conditions");
+        }
+        for (i, w) in WEATHERS.iter().enumerate() {
+            assert_eq!(w.condition.index(), i);
+        }
+    }
+
+    /// The barometer names every weather, the one the ship is in among
+    /// them, and an order on it brings the next stop with that weather; the
+    /// logbook has the stop in it.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn the_barometer_sails_into_its_weather() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let mut scene = Porthole::new(&gpu).expect("a porthole");
+        let seed = 9;
+        scene.params(10.0, seed);
+        let barometer = scene.barometer().expect("a barometer").clone();
+        assert_eq!(barometer.weathers.len(), WEATHERS.len());
+        assert_eq!(barometer.weathers[barometer.here].ahead, Some(0));
+        assert!(
+            barometer
+                .log
+                .last()
+                .unwrap()
+                .1
+                .starts_with(scene.condition.weather().name)
+        );
+        let (row, legs) = barometer
+            .weathers
+            .iter()
+            .enumerate()
+            .find_map(|(i, w)| w.ahead.filter(|&k| k > 1).map(|k| (i, k)))
+            .expect("a weather a few stops ahead");
+        let from = scene.stop;
+        scene.order(0, row as i32);
+        scene.params(11.0, seed);
+        assert_eq!(scene.stop, from + legs);
+        assert_eq!(scene.condition, WEATHERS[row].condition);
+        assert_eq!(scene.barometer.here, row);
+    }
+
+    /// The Milky Way is kept as it was drawn, and a blank one, read back
+    /// before it was, is drawn and kept again.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn the_milky_way_is_kept_as_drawn() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let scene = Porthole::new(&gpu).expect("a porthole");
+        let file = std::env::temp_dir().join(format!("porthole-galaxy-{}", std::process::id()));
+        let params: Params = bytemuck::Zeroable::zeroed();
+        let bake = || {
+            scene
+                .lens
+                .bake_kept(&gpu, bytemuck::bytes_of(&params), 3, Some(&file));
+            std::fs::read(&file).expect("a kept bake")
+        };
+        let drawn = bake();
+        assert!(drawn.iter().any(|&b| b != 0), "a blank Milky Way");
+        std::fs::write(&file, vec![0u8; drawn.len()]).expect("a blank file");
+        assert!(bake() == drawn, "the blank file was not replaced");
+        std::fs::remove_file(&file).ok();
+    }
+
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn every_pipeline_comes_up() {
+        let pipelines = Pipeline::all();
+        let mut seen = vec![false; pipelines.len()];
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let mut scene = Porthole::new(&gpu).expect("a porthole");
+        // Enough voyages for every condition to come at every hour it can.
+        for seed in 0..8 {
+            let start = scene.seconds_for(0.0, seed);
+            for k in 0..(3.0 * DAY) as usize * 4 {
+                scene.params(start + k as f64 * 0.25, seed);
+                seen[scene.pipeline] = true;
+            }
+        }
+        assert_eq!(scene.unmade, 0, "frames wanted pipelines not made");
+        let missing: Vec<_> = pipelines.iter().zip(&seen).filter(|(_, s)| !**s).collect();
+        assert!(missing.is_empty(), "never drawn: {missing:?}");
+    }
+
+    #[test]
+    fn the_glass_point_is_where_the_ray_goes() {
+        let view = [0.1f32.cos(), 0.1f32.sin(), 0.2f32.cos(), 0.2f32.sin()];
+        for p in [[0.0, 0.0], [0.6, -0.3], [-0.8, 0.5]] {
+            let back = glass_point(ray(p, view), view).expect("ahead");
+            assert!((back[0] - p[0]).abs() < 1e-4 && (back[1] - p[1]).abs() < 1e-4);
+        }
+        assert!(glass_point([0.0, 0.0, -1.0], view).is_none());
+    }
+
+    #[test]
+    fn the_weather_suits_the_hour_and_changes() {
+        for seed in 0..4 {
+            let mut last = None;
+            for stop in 0..(DAY / HOLD) as i64 * 3 {
+                let c = Porthole::condition_of(seed, stop);
+                let f = ((stop as f64 + 0.5) * HOLD / DAY).rem_euclid(1.0) as f32;
+                assert!(c.weather().when & part_of_day(f) != 0, "{c:?} at {f}");
+                assert_ne!(Some(c), last, "seed {seed} stop {stop}");
+                last = Some(c);
+            }
+        }
+    }
+
+    #[test]
+    fn the_sun_rises_and_sets_and_the_moon_takes_the_night() {
+        assert!(sun_at(0.0).1 < 0.0);
+        assert!(sun_at(0.4).1 > 0.5);
+        assert!(sun_at(0.9).1 < 0.0);
+        assert!(moon_at(0.9).1 > 0.3);
+        assert!(moon_at(0.4).1 < 0.0);
+        // Continuous through sunrise and sunset.
+        for f in [SUNRISE, SUNSET] {
+            let a = direction(sun_at(f - 1e-4).0, sun_at(f - 1e-4).1);
+            let b = direction(sun_at(f + 1e-4).0, sun_at(f + 1e-4).1);
+            assert!((0..3).all(|i| (a[i] - b[i]).abs() < 0.01), "{f}");
+        }
+        assert_eq!(ship_time(SUNRISE), "06:00");
+        assert_eq!(ship_time(SUNSET), "20:00");
+    }
+
+    /// The rim never cuts the moon, however far the ship rolls.
+    #[test]
+    fn the_moon_stays_whole_in_the_window() {
+        for w in &WEATHERS {
+            let roll = w.roll.to_radians();
+            for f in (0..2000).map(|k| k as f32 / 2000.0) {
+                let (bearing, elevation) = moon_at(f);
+                if !Pipeline::sky(w.condition, f).1 || elevation < 0.0 {
+                    continue;
+                }
+                for pitch in [0.1 - roll, 0.1 + roll] {
+                    let view = [1.0, 0.0, pitch.cos(), pitch.sin()];
+                    let [x, y] = glass_point(direction(bearing, elevation), view).expect("ahead");
+                    let out = (x * x + y * y).sqrt();
+                    assert!(out < 0.9, "{} at {f}: {out}", w.name);
+                }
+            }
+        }
+    }
+
+    /// The benchmark times every pipeline and every sight, each once.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn the_benchmark_leaves_nothing_out() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let mut scene = Porthole::new(&gpu).expect("a porthole");
+        let seed = crate::diagnostics::SEED;
+        scene.params(0.0, seed);
+        let begun = std::time::Instant::now();
+        let mut seen = vec![false; scene.pipelines.len()];
+        let mut labels = Vec::new();
+        let mut sights = 0;
+        while let Some((label, at)) = scene.diagnose(labels.len()) {
+            if labels.is_empty() {
+                println!("planned in {:.2} s", begun.elapsed().as_secs_f32());
+            }
+            let kind = scene.forced.is_some();
+            scene.params(at.expect("a clock"), seed);
+            seen[scene.pipeline] = true;
+            println!("{label}: {} shapes", scene.drawn.len());
+            sights += usize::from(kind);
+            assert!(!labels.contains(&label), "{label} twice");
+            labels.push(label);
+        }
+        println!("{} steps", labels.len());
+        assert_eq!(sights, sights::PREVIEWS.len());
+        let missing: Vec<_> = scene
+            .pipelines
+            .iter()
+            .zip(&seen)
+            .filter(|(_, s)| !**s)
+            .collect();
+        assert!(missing.is_empty(), "never timed: {missing:?}");
+    }
+
+    /// Frames of every condition and through a day, to `LENS_PREVIEW_DIR`.
+    #[test]
+    #[ignore = "writes design previews; set LENS_PREVIEW_DIR"]
+    fn previews() {
+        let Ok(dir) = std::env::var("LENS_PREVIEW_DIR") else {
+            return;
+        };
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let mut scene = Porthole::new(&gpu).expect("a porthole");
+        let seed = 5;
+        let save = |name: String, pixels: Vec<u8>| {
+            let path = std::path::Path::new(&dir).join(format!("porthole-{name}.png"));
+            image::save_buffer(&path, &pixels, SIZE, SIZE, image::ExtendedColorType::Rgba8)
+                .expect("a preview image");
+        };
+        for (i, weather) in WEATHERS.iter().enumerate() {
+            let pixels = Porthole::render_condition(weather.name, seed);
+            let name = weather.name.to_lowercase().replace(' ', "-");
+            save(format!("{i}-{name}"), pixels);
+        }
+        // The gale's green water and lightning, by day and by night.
+        for (k, stop) in (0..(DAY / HOLD) as i64 * 8)
+            .filter(|&k| Porthole::condition_of(seed, k) == Condition::Gale)
+            .take(3)
+            .enumerate()
+        {
+            let dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0x5851_f42d));
+            let moments = (0..2000).map(|i| i as f32 * 0.05);
+            let green = moments.clone().find(|&t| {
+                let g = Gale::at(t, &dice).green;
+                g.0 > 0.2 && g.1 < 1.5
+            });
+            let bolt = moments.clone().find(|&t| Gale::at(t, &dice).bolt > 0.9);
+            for (what, at) in [("green", green), ("bolt", bolt)] {
+                if let Some(at) = at {
+                    let seconds = scene.seconds_for(stop as f64 * HOLD + at as f64, seed);
+                    save(
+                        format!("gale-{what}-{k}"),
+                        scene.frame_at(&gpu, seconds, seed),
+                    );
+                }
+            }
+        }
+        // Fog at night: the lighthouse's beam across the ship, and its lamp
+        // turned to it.
+        if let Some(stop) = (0..(DAY / HOLD) as i64 * 8).find(|&k| {
+            let f = ((k as f64 + 0.5) * HOLD / DAY).rem_euclid(1.0) as f32;
+            Porthole::condition_of(seed, k) == Condition::Fog && part_of_day(f) == NIGHT
+        }) {
+            let start = (stop as f64 * HOLD / 12.0).ceil() * 12.0 + 24.0;
+            for (what, turn) in [("beam", 0.25), ("lamp", 0.0)] {
+                let seconds = scene.seconds_for(start + turn * 12.0, seed);
+                save(format!("fog-{what}"), scene.frame_at(&gpu, seconds, seed));
+            }
+        }
+        // The aurora over the ice.
+        if let Some(stop) = (0..(DAY / HOLD) as i64 * 16).find(|&k| {
+            let f = ((k as f64 + 0.5) * HOLD / DAY).rem_euclid(1.0) as f32;
+            Porthole::condition_of(seed, k) == Condition::HighLatitude && part_of_day(f) == NIGHT
+        }) {
+            let seconds = scene.seconds_for(stop as f64 * HOLD + 50.0, seed);
+            save("aurora".into(), scene.frame_at(&gpu, seconds, seed));
+        }
+        // The mist at a change of stop by day: coming over, full as the
+        // next sky is baked, and clearing.
+        for (k, at) in [-2.5, 0.2, 2.0, 3.6].into_iter().enumerate() {
+            let seconds = scene.seconds_for(7.0 * HOLD + at, seed);
+            save(format!("mist-{k}"), scene.frame_at(&gpu, seconds, seed));
+        }
+        // Each sight, forced in a stop that suits it, at a moment it shows:
+        // the first frame from a little into the stop that draws it.
+        for preview in &sights::PREVIEWS {
+            if let Some(clock) = scene.sight_at(seed, preview) {
+                let seconds = scene.seconds_for(clock, seed);
+                save(
+                    format!("sight-{}", preview.name),
+                    scene.frame_at(&gpu, seconds, seed),
+                );
+            }
+        }
+        scene.forced = None;
+        scene.planned_for = None;
+        // Through a day, every twentieth of it, clear of the mist.
+        for k in 0..20 {
+            let seconds = scene.seconds_for(k as f64 * DAY / 20.0 + 46.0, seed);
+            let pixels = scene.frame_at(&gpu, seconds, seed);
+            save(format!("day-{k:02}"), pixels);
+        }
+    }
+}

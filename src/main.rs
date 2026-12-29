@@ -17,6 +17,7 @@ mod microscope;
 mod motion;
 mod noise3d;
 mod observatory;
+mod porthole;
 mod profiling;
 mod ring;
 mod service;
@@ -45,6 +46,7 @@ fn main() -> Result<()> {
     let settings = Settings::load(&cli)?;
     match cli.command() {
         Command::Run => app::run(settings),
+        Command::Benchmark => app::benchmark(settings),
         Command::Auth { no_browser } => authorize(settings, no_browser),
     }
 }

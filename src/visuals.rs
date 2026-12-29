@@ -22,6 +22,7 @@ use crate::globe::Globe;
 use crate::gpu::Graphics;
 use crate::microscope::Microscope;
 use crate::observatory::Observatory;
+use crate::porthole::Porthole;
 use crate::solar::console::Console;
 use crate::solar::labels::BodyLabel;
 use crate::solar::{Hud, Solar};
@@ -103,6 +104,25 @@ impl Takes {
     }
 }
 
+/// The porthole's barometer and logbook: each weather in turn, the one the
+/// ship is in, and the log, a `(ship's time, entry)` a line, oldest first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Barometer {
+    pub weathers: Vec<WeatherRow>,
+    pub here: usize,
+    pub log: Vec<(String, String)>,
+}
+
+/// A weather on the barometer: its name, when it next comes in words, and
+/// in how many stops (0 the one the ship is in; none if not in the days
+/// ahead).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeatherRow {
+    pub name: String,
+    pub when: String,
+    pub ahead: Option<i64>,
+}
+
 /// One visualisation that can take over the idle screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scene {
@@ -115,15 +135,18 @@ pub enum Scene {
     Observatory,
     /// Slides of pond life under a microscope.
     Microscope,
+    /// The sea and the sky through a ship's porthole, over a day.
+    Porthole,
 }
 
 impl Scene {
-    pub const ALL: [Scene; 5] = [
+    pub const ALL: [Scene; 6] = [
         Scene::Globe,
         Scene::Nautilus,
         Scene::Solar,
         Scene::Observatory,
         Scene::Microscope,
+        Scene::Porthole,
     ];
 
     pub fn index(self) -> usize {
@@ -139,6 +162,7 @@ impl Scene {
             Scene::Solar => crate::solar::SIZE as f32,
             Scene::Observatory => crate::observatory::SIZE as f32,
             Scene::Microscope => crate::microscope::SIZE as f32,
+            Scene::Porthole => crate::porthole::SIZE as f32,
         }
     }
 
@@ -149,6 +173,7 @@ impl Scene {
             Scene::Solar => Box::new(Solar::new(gpu)?),
             Scene::Observatory => Box::new(Observatory::new(gpu)?),
             Scene::Microscope => Box::new(Microscope::new(gpu)?),
+            Scene::Porthole => Box::new(Porthole::new(gpu)?),
         };
         // Its pipelines compiled: keep them for the next start.
         gpu.save_pipeline_cache();
@@ -156,7 +181,7 @@ impl Scene {
     }
 
     /// The scene named by `SPOTIFY_ROUND_SCENE` (`globe`, `nautilus`, `solar`,
-    /// `observatory` or `microscope`), which
+    /// `observatory`, `microscope` or `porthole`), which
     /// then shows from the start and stays: a fixed load for measuring one
     /// scene, together with `SPOTIFY_ROUND_FULL_SPEED`.
     pub fn forced() -> Option<Self> {
@@ -172,6 +197,7 @@ impl Scene {
                 "solar" => Some(Scene::Solar),
                 "observatory" => Some(Scene::Observatory),
                 "microscope" => Some(Scene::Microscope),
+                "porthole" => Some(Scene::Porthole),
                 other => {
                     tracing::warn!(scene = other, "SPOTIFY_ROUND_SCENE names no scene");
                     None
@@ -262,12 +288,25 @@ pub(crate) trait Visual: Send {
     /// of the row chosen.
     fn order(&mut self, _page: i32, _code: i32) {}
 
+    /// What the barometer and logbook a long press opens show, for scenes
+    /// with them (the porthole). An order on page 0 sails into the weather
+    /// of that row.
+    fn barometer(&self) -> Option<&Barometer> {
+        None
+    }
+
     /// A diagnostic run (`crate::diagnostics`): make ready step `step` of a
     /// way through everything the scene shows, and say what it is and the
     /// clock to draw it from (None: carry on from where it is). None past
     /// the last step. Step 0 follows at least one frame drawn.
     fn diagnose(&mut self, _step: usize) -> Option<(String, Option<f64>)> {
         None
+    }
+
+    /// Whether the step is played with what a long press on the scene opens
+    /// (the porthole's barometer) open over it.
+    fn panel(&self) -> bool {
+        false
     }
 
     /// The run over: back to what the scene was showing.
@@ -437,6 +476,7 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
             let mut shown_hud = Hud::default();
             let mut shown_labels: Vec<BodyLabel> = Vec::new();
             let mut shown_console: Option<Console> = None;
+            let mut shown_barometer: Option<Barometer> = None;
             // Until when a diagnostic run's result holds the HUD.
             let mut notice: Option<Instant> = None;
 
@@ -485,7 +525,7 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
                     diagnose.lock().unwrap_or_else(|e| e.into_inner()).take()
                 };
                 if let Some(request) = request {
-                    if !run_diagnosis(&request, &ui, &gpu, &running, &mut renderers, &mut sequences) {
+                    if !run_diagnosis(&request, &ui, &gpu, &running, wanted, &mut renderers, &mut sequences) {
                         return;
                     }
                     shown_hud = Hud::default();
@@ -526,6 +566,13 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
                     shown_hud = Hud::default();
                     shown_labels.clear();
                     shown_console = None;
+                    shown_barometer = None;
+                    if ui
+                        .upgrade_in_event_loop(|ui| ui.set_barometer(None))
+                        .is_err()
+                    {
+                        return;
+                    }
                     // Orders given to another visit are dropped.
                     orders.lock().unwrap_or_else(|e| e.into_inner()).clear();
                     if ui
@@ -613,6 +660,17 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
                     shown_console = console.clone();
                     if ui
                         .upgrade_in_event_loop(move |ui| ui.set_console(console.as_ref()))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                let barometer = renderer.barometer();
+                if barometer != shown_barometer.as_ref() {
+                    shown_barometer = barometer.cloned();
+                    let barometer = shown_barometer.clone();
+                    if ui
+                        .upgrade_in_event_loop(move |ui| ui.set_barometer(barometer.as_ref()))
                         .is_err()
                     {
                         return;
@@ -763,17 +821,21 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
 /// A benchmark (`crate::diagnostics`, which says how each step is timed):
 /// every scene built, each through its steps (`Visual::diagnose`) on the
 /// benchmark's own seed. The report written where `request` says, also when
-/// the run is cut short by the visualizer closing (`running`). False once
-/// the window has gone.
+/// the run is cut short by the visualizer closing (`running`), and the UI
+/// left on the scene it was on, `shown`. False once the window has gone.
 fn run_diagnosis(
     request: &crate::diagnostics::Request,
     ui: &slint::Weak<AppWindow>,
     gpu: &Graphics,
     running: &AtomicBool,
+    shown: usize,
     renderers: &mut [Option<Box<dyn Visual>>],
     sequences: &mut [usize],
 ) -> bool {
     use crate::diagnostics::{self as d, Baseline, Clocks, Machine, Report, Spread};
+    if request.done.is_some() {
+        std::thread::sleep(d::SETTLE);
+    }
     let begun = Instant::now();
     let seed = d::SEED;
     let mut report = Report {
@@ -820,6 +882,14 @@ fn run_diagnosis(
         };
         let name = format!("{scene:?}");
         let mut clock = 0.0f64;
+        // The UI on the scene too: its frame's size, and its own overlays.
+        let size = scene.size();
+        if ui
+            .upgrade_in_event_loop(move |ui| ui.set_idle_scene(index as i32, size))
+            .is_err()
+        {
+            return false;
+        }
         // Draw a frame, shown or not; its time on the thread.
         let mut draw =
             |renderer: &mut Box<dyn Visual>, clock: f64, show: bool| -> Option<Duration> {
@@ -953,6 +1023,70 @@ fn run_diagnosis(
                 ),
                 _ => (None, None),
             };
+            // As the app plays it, where that could miss a refresh: the last
+            // frame's moment over and over, shown, the UI drawing over it.
+            let panel = renderer.panel();
+            let mut live_fps = None;
+            let mut live_gpu_ms = None;
+            if panel || Spread::of(&whole).mean >= d::BUDGET_MS / 2.0 {
+                let own = renderer.hud().unwrap_or_default();
+                let barometer = if panel {
+                    renderer.barometer().cloned()
+                } else {
+                    None
+                };
+                if ui
+                    .upgrade_in_event_loop(move |ui| {
+                        ui.set_idle_hud(&own);
+                        ui.set_barometer(barometer.as_ref());
+                        ui.set_charting(panel);
+                    })
+                    .is_err()
+                {
+                    return false;
+                }
+                let budget = Duration::from_secs(1) / FPS as u32;
+                let mut deadline = Instant::now();
+                let mut counted = (deadline, None);
+                let mut in_flight = std::collections::VecDeque::new();
+                for frame in 0..d::LIVE_WARM + d::LIVE_FRAMES {
+                    if frame == d::LIVE_WARM {
+                        counted = (Instant::now(), crate::gpu::engine_busy());
+                    }
+                    stop_if_left!();
+                    if draw(renderer, clock, true).is_none() {
+                        return false;
+                    }
+                    in_flight.push_back(gpu.mark());
+                    while in_flight.len() > 1 {
+                        if let Some(oldest) = in_flight.pop_front() {
+                            let _ = gpu.wait_for(&oldest, GPU_TIMEOUT);
+                        }
+                    }
+                    deadline += budget;
+                    let now = Instant::now();
+                    if deadline + budget < now {
+                        deadline = now;
+                    }
+                    pace(deadline);
+                }
+                live_fps = Some(d::LIVE_FRAMES as f32 / counted.0.elapsed().as_secs_f32());
+                if let (Some((_, from)), Some((_, to))) = (counted.1, crate::gpu::engine_busy()) {
+                    let ms = to.saturating_sub(from) as f32 / 1e6;
+                    live_gpu_ms = Some(ms / d::LIVE_FRAMES as f32);
+                }
+                let _ = gpu.wait(GPU_TIMEOUT);
+                if panel
+                    && ui
+                        .upgrade_in_event_loop(|ui| {
+                            ui.set_charting(false);
+                            ui.set_barometer(None);
+                        })
+                        .is_err()
+                {
+                    return false;
+                }
+            }
             report.steps.push(d::Step {
                 scene: name.clone(),
                 index: k,
@@ -969,6 +1103,8 @@ fn run_diagnosis(
                 gpu_bin_ms: engines.0,
                 gpu_render_ms: engines.1,
                 gpu_timer_ms: (!timer.is_empty()).then(|| Spread::of(&timer).p50),
+                live_fps,
+                live_gpu_ms,
                 over_budget: whole.iter().filter(|&&t| t > d::BUDGET_MS).count(),
                 over_double: whole.iter().filter(|&&t| t > 2.0 * d::BUDGET_MS).count(),
                 place: renderer.whereabouts().unwrap_or_default(),
@@ -985,6 +1121,18 @@ fn run_diagnosis(
         }
         renderer.end_diagnosis();
     }
+    // The UI back on the scene it was on, whatever cut the run short.
+    let size = Scene::ALL[shown].size();
+    if ui
+        .upgrade_in_event_loop(move |ui| {
+            ui.set_charting(false);
+            ui.set_barometer(None);
+            ui.set_idle_scene(shown as i32, size);
+        })
+        .is_err()
+    {
+        return false;
+    }
     report.after = Clocks::now();
     report.seconds = begun.elapsed().as_secs_f32();
     drop(_run);
@@ -994,7 +1142,20 @@ fn run_diagnosis(
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect();
     report.summarise();
-    let (title, line) = match report.write(&request.dir) {
+    let written = report.write(&request.dir);
+    if let Some(done) = &request.done {
+        // Nobody watches: say how it went, and quit.
+        if let Err(err) = &written {
+            tracing::warn!(%err, "the benchmark report could not be written");
+        }
+        let _ = done.send(d::Outcome {
+            report: written.ok(),
+            aborted: report.aborted,
+        });
+        let _ = slint::quit_event_loop();
+        return false;
+    }
+    let (title, line) = match written {
         Ok(path) => {
             tracing::info!(path = %path.display(), steps = report.steps.len(), aborted = report.aborted, "benchmark written");
             let title = if report.aborted {
@@ -1013,10 +1174,16 @@ fn run_diagnosis(
     for s in &report.scenes {
         lines.push((
             s.scene.clone(),
-            format!(
-                "{:.1} ms mean · worst p95 {:.1} ms ({})",
-                s.frame_ms_mean, s.frame_ms_worst_p95, s.worst_step
-            ),
+            match s.live_fps_lowest {
+                Some(fps) => format!(
+                    "{:.1} ms mean · lowest {fps:.0} fps ({})",
+                    s.frame_ms_mean, s.live_lowest_step
+                ),
+                None => format!(
+                    "{:.1} ms mean · worst p95 {:.1} ms ({})",
+                    s.frame_ms_mean, s.frame_ms_worst_p95, s.worst_step
+                ),
+            },
         ));
     }
     hud(title, lines)
@@ -1123,7 +1290,10 @@ mod tests {
                         let ms = begun.elapsed().as_secs_f32() * 1e3 / 3.0;
                         let place = visual.whereabouts().unwrap_or_default();
                         // A lens scene's step names what it shows.
-                        if matches!(scene, Scene::Observatory | Scene::Microscope) {
+                        if matches!(
+                            scene,
+                            Scene::Observatory | Scene::Microscope | Scene::Porthole
+                        ) {
                             assert!(
                                 label.starts_with(&place),
                                 "{scene:?} step {k}: {label} shows {place}"
@@ -1283,7 +1453,7 @@ mod tests {
         // Each scene: its name, its bezel's colour, a frame, the share of the
         // frame round its centre to show, and that centre.
         type Shot = (&'static str, [u8; 3], RgbaImage, f32, [f32; 2]);
-        let shots: [Shot; 5] = [
+        let shots: [Shot; 6] = [
             (
                 "earth",
                 [0x7c, 0xc4, 0xff],
@@ -1327,6 +1497,16 @@ mod tests {
                 frame(
                     crate::microscope::Microscope::render_slide("Diatoms, Rheinberg", 30.0, 40),
                     crate::microscope::SIZE,
+                ),
+                0.9,
+                [0.5, 0.5],
+            ),
+            (
+                "porthole",
+                [0x7f, 0xb6, 0xd6],
+                frame(
+                    crate::porthole::Porthole::render_condition("Trade winds", 5),
+                    crate::porthole::SIZE,
                 ),
                 0.9,
                 [0.5, 0.5],
@@ -1405,6 +1585,7 @@ mod tests {
             assert_eq!(Scene::random(0b100), Scene::Solar);
             assert_eq!(Scene::random(0b1000), Scene::Observatory);
             assert_eq!(Scene::random(0b10000), Scene::Microscope);
+            assert_eq!(Scene::random(0b100000), Scene::Porthole);
         }
     }
 }

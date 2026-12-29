@@ -26,6 +26,14 @@ export struct HudLine {
     value: string,
 }
 
+// A weather on the porthole's barometer: its name, when it next comes, and
+// in how many stops (0 the one the ship is in, -1 not in the days ahead).
+export struct WeatherMark {
+    name: string,
+    when: string,
+    ahead: int,
+}
+
 // One of a scene's scanner readings: its name, how far along it is, and its
 // result (or what it is doing while it runs).
 export struct ScanRow {
@@ -229,6 +237,16 @@ export global Idle {
     in-out property <int> sea: 0;
     in-out property <bool> charting: false;
 
+    // The porthole's barometer and logbook, which a long press on it opens
+    // (`charting` too): each weather, the one the ship is in, and the log
+    // of its stops and sights, oldest first. A tap on a weather sails into
+    // it: `order(0, its row)`.
+    in-out property <[WeatherMark]> weathers;
+    in-out property <int> weather: 0;
+    in-out property <[HudLine]> logbook;
+    // Which of them shows: 0 the barometer, 1 the logbook.
+    in-out property <int> barometer-page: 0;
+
     // The solar tour's ship terminal, which a long press opens
     // (`console-open`) once the tour has filled it in (`console-ready`):
     // the ship's status, a line each, and its pages: where it can go, what
@@ -319,7 +337,7 @@ export global App {
     callback wake();
     // Swipe down on the player opens the screensaver chooser (`choosing`),
     // which shows the scene picked: 0 the Earth, 1 the Nautilus, 2 the solar tour,
-    // 3 the observatory, 4 the microscope, -1 any.
+    // 3 the observatory, 4 the microscope, 5 the porthole, -1 any.
     in-out property <bool> choosing: false;
     callback show-visualizer(int);
     // Run every scene through everything it shows, timing each, and write

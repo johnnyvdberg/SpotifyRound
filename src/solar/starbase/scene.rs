@@ -2,89 +2,83 @@
 //! for it, and every mesh placed.
 
 use glam::{Quat, Vec3};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use super::super::layout::*;
-use super::super::models::{Instance, Key};
+use super::super::models::{self, Instance, Key};
 use super::super::tour::starbase::{
-    BEND, BERTH, BORE, CRADLE, FUNNEL, LOCK, LOCK_SEGMENTS, SEGMENT, SEGMENTS, SERVICE,
-    TUNNEL_LENGTH, bend, far_lock, far_wall, tunnel_end,
+    FUNNEL, HAB_RADIUS, HAB_START, LOCK, SERVICE, THROAT, cradle_z, hab_end,
 };
 use super::super::tour::{BaseScene, BaseStage};
+use super::arms::{arc, arms, elbow, tips};
+use super::mesh::bay::{BERTHS, TOOL};
+use super::mesh::habitat::{CITY_LENGTH, CITY_RINGS, CITY_VARIANTS};
 use super::mesh::piece;
-use super::{deep, port, smoothstep, traffic, world};
+use super::{hash, smoothstep};
 
-/// Segments drawn either side of the camera: the fog hides the rest.
-const REACH: i32 = 11;
-/// Panes in a segment: three bands of two bays (`mesh::tunnel`).
-pub const PANES: u32 = 6;
-/// Vertices of a pane: four facets of two triangles round its band.
-pub const PANE_VERTICES: u32 = 24;
 /// The megastructure and its entrance are drawn from this far out, metres:
 /// from the orbit, where it is a few pixels across.
 const SEEN_FROM: f64 = 6_000_000.0;
+/// Beyond this, metres from the camera, a band of city or an end wall is
+/// drawn plainer (`mesh::distant`).
+const CITY_NEAR: f32 = 1900.0;
+/// Half the angle across the round frame and half a degree, its cosine and
+/// sine; and the room `band_seen` leaves round each point it tries, metres:
+/// half the way across a cell of them.
+const HALF_FRAME: (f32, f32) = (0.9026, 0.4305);
+const SAMPLE_ROOM: f32 = 185.0;
+/// What is this many metres behind the camera is out of the round frame,
+/// whatever its height over the city and the little its nose is down.
+const BEHIND: f32 = 200.0;
 
-/// The cradle, where the ship rests in the port.
+/// The cradle, where the ship rests in the bay.
 pub(super) fn cradle() -> Vec3 {
-    Vec3::new(BEND as f32, 0.0, (tunnel_end() + CRADLE) as f32)
-}
-
-/// The port: the tunnel's exit into it.
-pub(super) fn hall() -> Vec3 {
-    Vec3::new(BEND as f32, 0.0, tunnel_end() as f32)
+    Vec3::new(0.0, 0.0, cradle_z() as f32)
 }
 
 pub(super) fn ship(b: &BaseScene) -> Vec3 {
     Vec3::new(b.ship[0] as f32, b.ship[1] as f32, b.ship[2] as f32)
 }
 
-/// Whether a ball of `radius` at `at` can show on the frame: in front of
-/// the camera and within its field (the round frame's, and a margin).
-pub(super) fn seen(b: &BaseScene, at: Vec3, radius: f32) -> bool {
-    let heading = Vec3::new(
-        b.heading[0] as f32,
-        b.heading[1] as f32,
-        b.heading[2] as f32,
-    );
-    let d = at - ship(b);
-    let along = d.dot(heading);
-    if along < -radius {
-        return false;
+/// Whether something between depths `z0` and `z1` can show: not behind the
+/// camera, once that looks along the way in or out.
+fn ahead(b: &BaseScene, z0: f32, z1: f32) -> bool {
+    let z = b.ship[2] as f32;
+    if b.heading[2] > 0.9 {
+        z1 > z - BEHIND
+    } else if b.heading[2] < -0.9 {
+        z0 < z + BEHIND
+    } else {
+        true
     }
-    let aside = (d.length_squared() - along * along).max(0.0).sqrt();
-    aside < (along + radius) * 0.6 + radius * 1.2
 }
 
-/// The segments in view: the first and how many.
-pub fn segments(b: &BaseScene) -> (u32, u32) {
-    // None while the airlock's inner door is shut: nothing past it shows.
-    if !b.inside || b.doors[1] <= 0.0 {
-        return (0, 0);
+/// How near to the camera at `at`, looking along `heading`, the band of city
+/// about `angle` round the habitat from depth `z0` on shows, metres: points
+/// over it, on the ground and as high as its towers, tried against the round
+/// frame's cone, each with room for what lies between it and the next. None
+/// if none of it shows.
+fn band_seen(at: Vec3, heading: Vec3, angle: f32, z0: f32) -> Option<f32> {
+    let mut near: Option<f32> = None;
+    for i in 0..=12 {
+        let a = angle + TAU / 3.0 * (i as f32 / 12.0 - 0.5);
+        for j in 0..=6 {
+            let z = z0 + CITY_LENGTH * j as f32 / 6.0;
+            for up in [0.0, 230.0, 460.0] {
+                let r = HAB_RADIUS as f32 - up;
+                let to = Vec3::new(r * a.cos(), r * a.sin(), z) - at;
+                let d = to.length();
+                // How far outside the cone's side it is.
+                let ahead = to.dot(heading);
+                let aside = (d * d - ahead * ahead).max(0.0).sqrt();
+                let out = aside * HALF_FRAME.0 - ahead * HALF_FRAME.1;
+                if d < SAMPLE_ROOM || (out < SAMPLE_ROOM && ahead > -SAMPLE_ROOM) {
+                    near = Some(near.map_or(d, |n| n.min(d)));
+                }
+            }
+        }
     }
-    let at = ((b.ship[2] - FUNNEL) / SEGMENT).floor() as i32;
-    let first = (at - REACH).clamp(LOCK_SEGMENTS as i32, SEGMENTS as i32);
-    let last = (at + REACH + 1).clamp(0, SEGMENTS as i32);
-    (first as u32, (last - first).max(0) as u32)
-}
-
-/// Whether the world in the open shows round the camera (`vs_shell`):
-/// from the tunnel's end on, while the way to it is open.
-pub fn world_shown(b: &BaseScene) -> bool {
-    b.inside && !b.far && b.doors[1] > 0.0 && b.ship[2] >= tunnel_end() - 2500.0
-}
-
-/// Whether the port is in view: in it, and until the crossing has left it
-/// well behind.
-pub fn port_shown(b: &BaseScene) -> bool {
-    world_shown(b) && b.ship[2] < tunnel_end() + (CRADLE + port::LENGTH as f64) + 3000.0
-}
-
-/// Whether the ship's own bow is drawn, below the cockpit: while it
-/// berths, is serviced and leaves.
-pub(super) fn bow_shown(b: &BaseScene) -> bool {
-    matches!(
-        b.stage,
-        BaseStage::Berth | BaseStage::Service | BaseStage::Undock
-    )
+    near
 }
 
 /// The shaders' rows for the base (`EV_BASE` and the frame's own).
@@ -103,33 +97,19 @@ pub fn rows(b: &BaseScene, ev: &mut [[f32; 4]; EV_ROWS]) {
         _ => 0.0,
     };
     ev[EV_BASE] = [
-        // Drawn over its world, alone, or alone with the ship's own bow in
-        // the frame (`vs_shell`).
-        match (b.inside, bow_shown(b)) {
-            (true, true) => 3.0,
-            (true, false) => 2.0,
-            _ => 1.0,
-        },
+        // Drawn over its world, or alone.
+        if b.inside { 2.0 } else { 1.0 },
         b.clock as f32,
         (b.seed % 997) as f32,
         serviced as f32,
     ];
-    ev[EV_BASE + 1] = [
-        FUNNEL as f32,
-        TUNNEL_LENGTH as f32,
-        BEND as f32,
-        BORE as f32,
-    ];
-    let (first, count) = segments(b);
-    ev[EV_BASE + 2] = [
-        SEGMENT as f32,
-        first as f32,
-        count as f32,
-        tunnel_end() as f32,
-    ];
-    // The depth resolves a few hundred metres inside, kilometres above
-    // the city.
-    // above the megastructure, more the further out.
+    ev[EV_BASE + 1] = match arc(b) {
+        Some((at, flash)) => [at.x, at.y, at.z, flash],
+        None => [0.0; 4],
+    };
+    ev[EV_BASE + 2] = [0.0; 4];
+    // The depth resolves a few hundred metres inside, kilometres above the
+    // megastructure, more the further out.
     let far = (b.ship[0].powi(2) + b.ship[1].powi(2) + b.ship[2].powi(2)).sqrt();
     let reach = if b.ship[2] < -100.0 {
         (far * 0.3).max(15_000.0)
@@ -151,33 +131,22 @@ pub(super) fn base(piece: u32) -> Key {
     Key::Base { piece }
 }
 
-/// How far the clamps have closed, 0..1.
-pub(super) fn clamped(b: &BaseScene) -> f32 {
-    (match b.stage {
-        BaseStage::Berth => smoothstep(BERTH - 2.2, BERTH - 1.2, b.local),
-        BaseStage::Service => 1.0,
-        BaseStage::Undock => 1.0 - smoothstep(0.1, 1.0, b.local),
-        _ => 0.0,
-    }) as f32
-}
-
 /// Every mesh of the base placed for this moment, into `out`: the
 /// megastructure and the entrance from outside and on the way down; the
-/// airlock; the tunnel round the
-/// camera and what flies past its windows; the port, its catwalks and the
-/// ships along them.
+/// airlock and its doors; the habitat, its end walls and its city; the bay,
+/// the ships in its berths and its service arms.
 pub fn instances(b: &BaseScene, out: &mut Vec<(Key, Instance)>) {
-    let z = b.ship[2];
     let at = ship(b);
+    let z = b.ship[2];
     let none = [0.0; 4];
-    let far = (b.ship[0].powi(2) + b.ship[1].powi(2) + z * z).sqrt();
-    // The megastructure and the entrance, but from in the airlock with its
-    // outer door shut.
-    let sealed = b.doors[0] <= 0.0 && z > FUNNEL;
-    if !sealed && z < FUNNEL + 400.0 && far < SEEN_FROM {
-        for part in [piece::PLATING, piece::STRUCTURE, piece::ENTRANCE] {
-            out.push((base(part), instance(Vec3::ZERO, 1.0, Quat::IDENTITY, none)));
-        }
+    let far = at.length() as f64;
+    let whole = |piece| (base(piece), instance(Vec3::ZERO, 1.0, Quat::IDENTITY, none));
+    // The megastructure and the entrance; from below, on the way out, the
+    // entrance alone, through the open doors.
+    if z < FUNNEL + 400.0 && far < SEEN_FROM {
+        out.extend([piece::PLATING, piece::STRUCTURE, piece::ENTRANCE].map(whole));
+    } else if b.stage == BaseStage::Outbound && b.doors[0] > 0.0 {
+        out.push(whole(piece::ENTRANCE));
     }
     if !b.inside {
         // What orbits the world, with its livery's tone (`look.y`): drawn
@@ -188,140 +157,107 @@ pub fn instances(b: &BaseScene, out: &mut Vec<(Key, Instance)>) {
                 instance(o.at, o.size, o.turn, [0.0, o.tone, 0.0, 0.0]),
             ));
         }
-        return;
     }
-    // The airlock: its chamber, the status lamps green once the inner door
-    // is open, and its two doors' leaves, drawn apart as they open.
-    if z < FUNNEL + 2500.0 {
-        let status = if b.doors[1] >= 1.0 { 1.0 } else { 0.0 };
-        out.push((
-            base(piece::LOCK),
-            instance(
-                Vec3::new(0.0, 0.0, LOCK as f32),
-                1.0,
-                Quat::IDENTITY,
-                [status, 0.0, 0.0, 0.0],
-            ),
-        ));
-        let length = (SEGMENT * LOCK_SEGMENTS as f64) as f32;
-        for (open, depth) in [
-            (b.doors[0], FUNNEL as f32 + 1.5),
-            (b.doors[1], FUNNEL as f32 + length - 1.5),
-        ] {
-            let slide = open as f32 * (BORE as f32 + 6.0);
-            for (side, turn) in [
-                (1.0f32, Quat::IDENTITY),
-                (-1.0, Quat::from_rotation_z(std::f32::consts::PI)),
-            ] {
-                out.push((
-                    base(piece::LEAF),
-                    instance(Vec3::new(side * slide, 0.0, depth), 1.0, turn, none),
-                ));
-            }
-        }
-    }
-    let (first, count) = segments(b);
-    for s in first..first + count {
-        let zc = FUNNEL + (s as f64 + 0.5) * SEGMENT;
-        let (x, slope) = bend(zc);
-        out.push((
-            base(piece::SEGMENT),
-            instance(
-                Vec3::new(x as f32, 0.0, zc as f32),
-                1.0,
-                Quat::from_rotation_y(slope.atan() as f32),
-                none,
-            ),
-        ));
-    }
-    if count > 0 {
-        traffic::cavern(b, out);
-    }
-    if b.doors[1] > 0.0 && !b.far {
-        world::towns(b, out);
-    }
-    deep::features(b, out);
-    far_airlock(b, out);
-    if !port_shown(b) {
-        return;
-    }
-    out.push((
-        base(piece::HUB),
-        instance(hall(), 1.0, Quat::IDENTITY, none),
-    ));
-    port::berths(b, out);
-    traffic::port(b, out);
-    let c = cradle();
-    let status = match b.stage {
-        BaseStage::Service if b.local > SERVICE * 0.85 => 1.0,
-        BaseStage::Undock => 1.0,
-        _ => 0.0,
-    };
-    out.push((
-        base(piece::CRADLE),
-        instance(c, 1.0, Quat::IDENTITY, [status, 0.0, 0.0, 0.0]),
-    ));
-    // The clamps round the deck, swung out from their hinges until they
-    // close on the hull.
-    let open = (1.0 - clamped(b)) * 70f32.to_radians();
-    for (sx, sz) in [(-1.0f32, -1.0f32), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
-        let foot = c + Vec3::new(sx * 30.0, -34.0, sz * 35.0);
-        let face = if sx < 0.0 { 0.0 } else { std::f32::consts::PI };
-        out.push((
-            base(piece::CLAMP),
-            instance(
-                foot,
-                1.0,
-                Quat::from_rotation_y(face) * Quat::from_rotation_z(open),
-                none,
-            ),
-        ));
-    }
-    // The ship's own bow, below the cockpit.
-    if bow_shown(b) {
-        let heading =
-            Vec3::new(b.heading[0] as f32, 0.0, b.heading[2] as f32).normalize_or(Vec3::Z);
-        out.push((
-            base(piece::BOW),
-            instance(at, 1.0, Quat::from_rotation_arc(Vec3::Z, heading), none),
-        ));
-    }
-}
-
-/// The far wall's airlock, from the crossing until the scene turns: its
-/// chamber turned end for end (the world's door first), its doors' leaves.
-fn far_airlock(b: &BaseScene, out: &mut Vec<(Key, Instance)>) {
-    if !b.inside || b.far || !matches!(b.stage, BaseStage::Crossing | BaseStage::Egress) {
-        return;
-    }
-    // Where the wall is drawn, the scene drawn back along the world.
-    let (wall, lock) = ((far_wall() - b.fold) as f32, (far_lock() - b.fold) as f32);
-    if (b.ship[2] as f32) < wall - 6000.0 {
-        return;
-    }
-    let x = BEND as f32;
-    let status = if b.doors[0] >= 1.0 { 1.0 } else { 0.0 };
-    out.push((
-        base(piece::LOCK),
-        instance(
-            Vec3::new(x, 0.0, lock),
-            1.0,
-            Quat::from_rotation_y(std::f32::consts::PI),
-            [status, 0.0, 0.0, 0.0],
-        ),
-    ));
-    let length = (SEGMENT * LOCK_SEGMENTS as f64) as f32;
-    for (open, depth) in [(b.doors[1], wall + 1.5), (b.doors[0], wall + length - 1.5)] {
-        let slide = open as f32 * (BORE as f32 + 6.0);
-        for (side, turn) in [
-            (1.0f32, Quat::IDENTITY),
-            (-1.0, Quat::from_rotation_z(std::f32::consts::PI)),
-        ] {
+    // The doors' leaves, each pair slid apart as they open: seen from the
+    // corridor on, the outer ones from outside too.
+    let mut leaves = |piece, way: Vec3, slide: f64| {
+        for k in 0..2 {
+            let turn = Quat::from_rotation_z(PI * k as f32);
             out.push((
-                base(piece::LEAF),
-                instance(Vec3::new(x + side * slide, 0.0, depth), 1.0, turn, [0.0; 4]),
+                base(piece),
+                instance(turn * way * slide as f32, 1.0, turn, none),
             ));
         }
+    };
+    let lock_shown = z > -40_000.0 && ahead(b, 0.0, HAB_START as f32);
+    if lock_shown {
+        leaves(piece::OUTER_LEAF, Vec3::X, THROAT * 1.3 * b.doors[0]);
+        leaves(piece::INNER_LEAF, Vec3::Y, THROAT * b.doors[1]);
+        out.push(whole(piece::AIRLOCK));
+    }
+    // The habitat, once its doors are open.
+    if !b.inside || (b.doors[1] <= 0.01 && z < LOCK) {
+        return;
+    }
+    let (start, end) = (HAB_START as f32, hab_end() as f32);
+    for (wall, z) in [(piece::NEAR_WALL, start), (piece::FAR_WALL, end)] {
+        if ahead(b, z - 200.0, z + 200.0) {
+            let far = (at.z - z).abs() > CITY_NEAR;
+            out.push(whole(wall + u32::from(far)));
+        }
+    }
+    // The city, a band of it a piece: three bands round, a light trough
+    // between each, the first below the way in.
+    let heading = Vec3::new(
+        b.heading[0] as f32,
+        b.heading[1] as f32,
+        b.heading[2] as f32,
+    );
+    for ring in 0..CITY_RINGS {
+        let z0 = start + CITY_LENGTH * ring as f32;
+        for band in 0..3u32 {
+            let angle = -FRAC_PI_2 + TAU / 3.0 * band as f32;
+            let Some(near) = band_seen(at, heading, angle, z0) else {
+                continue;
+            };
+            let lod = u32::from(near > CITY_NEAR);
+            let roll = hash((b.seed as u32) ^ ((ring * 3 + band) * 0x9e37));
+            let variant = ((roll * CITY_VARIANTS as f32) as u32).min(CITY_VARIANTS - 1);
+            out.push((
+                base(piece::CITY + variant * 2 + lod),
+                instance(
+                    Vec3::new(0.0, 0.0, z0),
+                    1.0,
+                    Quat::from_rotation_z(angle),
+                    none,
+                ),
+            ));
+        }
+    }
+    // The bay: too far off to make out from the near half of the way in.
+    if (b.stage == BaseStage::Tunnel && z < hab_end() - 3500.0) || !ahead(b, end, end + 500.0) {
+        return;
+    }
+    out.push(whole(piece::BAY));
+    // Ships in the other berths, nose to the walls.
+    for (k, &(x, bz)) in BERTHS.iter().enumerate() {
+        let side = x.signum();
+        let mut rng = super::super::system::Rng::new(b.seed ^ 0xbe47 ^ k as u64);
+        let key = Key::Ship {
+            design: (rng.next() % models::DESIGNS as u64) as u32,
+            role: 1,
+            variant: (rng.next() % models::VARIANTS as u64) as u32,
+        };
+        let turn = Quat::from_rotation_y(-side * FRAC_PI_2);
+        out.push((key, instance(Vec3::new(x, -168.0, bz), 45.0, turn, none)));
+    }
+    // The service arms, reaching their tools to their work: a joint at
+    // each end of each link.
+    for (arm, (tip, _)) in arms().iter().zip(tips(b)) {
+        let way = (tip - arm.base).normalize_or(Vec3::NEG_Y);
+        let wrist = tip - way * TOOL;
+        let knee = elbow(arm.base, wrist);
+        let reach = |from: Vec3, to: Vec3| {
+            Quat::from_rotation_arc(Vec3::Z, (to - from).normalize_or(Vec3::Z))
+        };
+        out.push((
+            base(piece::UPPER),
+            instance(arm.base, 1.0, reach(arm.base, knee), none),
+        ));
+        out.push((
+            base(piece::LOWER),
+            instance(knee, 1.0, reach(knee, wrist), none),
+        ));
+        for joint in [arm.base, knee, wrist] {
+            out.push((
+                base(piece::JOINT),
+                instance(joint, 1.0, Quat::IDENTITY, none),
+            ));
+        }
+        out.push((
+            base(arm.tool),
+            instance(wrist, 1.0, reach(wrist, tip), none),
+        ));
     }
 }
 
@@ -329,56 +265,92 @@ fn far_airlock(b: &BaseScene, out: &mut Vec<(Key, Instance)>) {
 mod tests {
     use super::super::test_scene;
     use super::*;
+    use crate::solar::MODEL_INSTANCES;
 
-    #[test]
-    fn the_tunnel_is_drawn_round_the_camera() {
-        let mut b = test_scene(BaseStage::Tunnel, 5.0, [0.0, 0.0, FUNNEL + 3000.0]);
-        let (first, count) = segments(&b);
-        assert!(first > 0 && count == 2 * REACH as u32 + 1);
+    fn pieces(b: &BaseScene) -> Vec<u32> {
         let mut placed = Vec::new();
-        instances(&b, &mut placed);
-        let segments_placed = placed
-            .iter()
-            .filter(|(k, _)| *k == base(piece::SEGMENT))
-            .count();
-        assert_eq!(segments_placed, count as usize);
-        // Ships and cars fly past its windows.
-        assert!(placed.iter().any(|(k, _)| *k == base(piece::CAR)));
-        assert!(placed.iter().any(|(k, _)| matches!(k, Key::Ship { .. })));
-        b.inside = false;
-        assert_eq!(segments(&b), (0, 0));
+        instances(b, &mut placed);
+        assert!(placed.len() <= MODEL_INSTANCES, "{} placed", placed.len());
+        placed
+            .into_iter()
+            .filter_map(|(k, _)| match k {
+                Key::Base { piece } => Some(piece),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
-    fn the_city_is_drawn_on_the_way_down_and_the_port_at_the_end() {
-        let mut placed = Vec::new();
-        let mut b = test_scene(BaseStage::Approach, 5.0, [0.0, 0.0, -50_000.0]);
+    fn each_place_draws_what_can_be_seen_from_it() {
+        let city = |p: &u32| (piece::CITY..piece::ORBIT_STATION).contains(p);
+        // Out on the corridor: the megastructure and the doors, no city.
+        let mut b = test_scene(BaseStage::Approach, 5.0, [0.0, 0.0, -20_000.0]);
         b.inside = false;
-        instances(&b, &mut placed);
-        assert!(placed.iter().any(|(k, _)| *k == base(piece::STRUCTURE)));
-        assert!(placed.iter().any(|(k, _)| *k == base(piece::ENTRANCE)));
-        placed.clear();
-        let dock = [BEND, 0.0, tunnel_end() + CRADLE];
-        instances(&test_scene(BaseStage::Service, 3.0, dock), &mut placed);
-        let count = |p: u32| placed.iter().filter(|(k, _)| *k == base(p)).count();
-        assert_eq!(count(piece::HUB), 1);
-        assert_eq!(count(piece::CLAMP), 4);
-        assert!(count(piece::CATWALK) > 10);
-        assert!(count(piece::MOORING) >= 2);
-        // Battle ships among what is moored, none of them the cube's.
-        let ships: Vec<u32> = placed
-            .iter()
-            .filter_map(|(k, _)| match k {
-                Key::Ship { design, .. } => Some(*design),
-                _ => None,
-            })
-            .collect();
-        assert!(ships.len() >= 3);
-        assert!(ships.iter().all(|&d| d < port::DESIGNS));
-        assert!(
-            placed.len() < crate::solar::MODEL_INSTANCES,
-            "{} placed",
-            placed.len()
-        );
+        let out = pieces(&b);
+        assert!(out.contains(&piece::STRUCTURE) && out.contains(&piece::ENTRANCE));
+        assert!(out.contains(&piece::OUTER_LEAF));
+        assert!(!out.iter().any(city));
+        // Over the city on the way in: what lies ahead of it, near bands in
+        // detail and far ones not, and nothing of the outside.
+        let mid = pieces(&test_scene(
+            BaseStage::Tunnel,
+            20.0,
+            [0.0, -500.0, HAB_START + 1600.0],
+        ));
+        let bands = mid.iter().filter(|p| city(p)).count();
+        assert!(bands >= 9 && bands < 3 * CITY_RINGS as usize, "{bands}");
+        for lod in [0, 1] {
+            assert!(mid.iter().any(|p| city(p) && (p - piece::CITY) % 2 == lod));
+        }
+        assert!(!mid.contains(&piece::ENTRANCE) && !mid.contains(&piece::NEAR_WALL));
+        assert!(mid.contains(&(piece::FAR_WALL + 1)));
+        // Docked: the bay and three arms, the city behind.
+        let docked = pieces(&test_scene(
+            BaseStage::Service,
+            10.0,
+            [0.0, 0.0, cradle_z()],
+        ));
+        assert!(docked.contains(&piece::BAY) && !docked.iter().any(city));
+        assert_eq!(docked.iter().filter(|&&p| p == piece::UPPER).count(), 3);
+        // On the way out, the doors open and the entrance beyond them.
+        let mut b = test_scene(BaseStage::Outbound, 20.0, [0.0, 0.0, HAB_START + 100.0]);
+        b.heading = [0.0, 0.0, -1.0];
+        let leaving = pieces(&b);
+        assert!(leaving.contains(&piece::ENTRANCE) && leaving.contains(&piece::AIRLOCK));
+        assert!(!leaving.contains(&piece::BAY));
+    }
+
+    #[test]
+    fn no_band_in_the_frame_is_left_out() {
+        // Every point of a band within the round frame (tan 25 degrees), from
+        // places and headings the visit has: its band is drawn.
+        let (start, tan) = (HAB_START as f32, 0.4663f32);
+        for (at, heading) in [
+            ([0.0, 0.0, 7800.0], [0.0, 0.0, -1.0f32]),
+            ([200.0, 480.0, 6000.0], [0.0, 0.0, -1.0]),
+            ([0.0, -560.0, 3000.0], [0.0, -0.07, 1.0]),
+            ([0.0, 0.0, 7940.0], [-0.8, 0.0, -0.3]),
+        ] {
+            let (at, h) = (Vec3::from(at), Vec3::from(heading).normalize());
+            for ring in 0..CITY_RINGS {
+                for band in 0..3 {
+                    let angle = -FRAC_PI_2 + TAU / 3.0 * band as f32;
+                    let z0 = start + CITY_LENGTH * ring as f32;
+                    let mut shown = false;
+                    for k in 0..40_000u32 {
+                        let a = angle + TAU / 3.0 * (hash(k) - 0.5);
+                        let r = HAB_RADIUS as f32 - 460.0 * hash(k + 50_000);
+                        let z = z0 + CITY_LENGTH * hash(k + 90_000);
+                        let to = Vec3::new(r * a.cos(), r * a.sin(), z) - at;
+                        let ahead = to.dot(h);
+                        shown |= ahead > 0.0 && (to - h * ahead).length() < tan * ahead;
+                    }
+                    assert!(
+                        !shown || band_seen(at, h, angle, z0).is_some(),
+                        "ring {ring} band {band} from {at}"
+                    );
+                }
+            }
+        }
     }
 }

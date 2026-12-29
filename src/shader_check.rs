@@ -90,6 +90,11 @@ mod tests {
     }
 
     #[test]
+    fn the_porthole_shader_is_valid() {
+        validate("porthole", crate::porthole::SHADER);
+    }
+
+    #[test]
     fn the_progress_ring_shader_is_valid() {
         validate("ring", crate::ring::SHADER);
     }
@@ -146,6 +151,11 @@ mod tests {
                 "microscope Params",
                 struct_size(crate::microscope::SHADER, "Params"),
                 size_of::<crate::microscope::Params>(),
+            ),
+            (
+                "porthole Params",
+                struct_size(crate::porthole::SHADER, "Params"),
+                size_of::<crate::porthole::Params>(),
             ),
             (
                 "ring Uniforms",

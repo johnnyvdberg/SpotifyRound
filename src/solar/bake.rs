@@ -48,9 +48,12 @@ pub(super) fn paint_rings(gpu: &Graphics, texture: &wgpu::Texture, system: &Syst
             data[row * RING_TEXELS as usize + t] = (density * 255.0).round() as u8;
         }
     }
-    gpu.queue.write_texture(
-        texture.as_image_copy(),
-        &data,
+    // Frames still being submitted use it.
+    gpu.write_texture(
+        texture,
+        0,
+        wgpu::Origin3d::ZERO,
+        data,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(RING_TEXELS),
@@ -170,69 +173,31 @@ pub(super) fn bake_storm(
     )
 }
 
-/// Texels across each of a starbase's maps (`bake_city`), and down it,
-/// as `CITY_WIDTH` and `CITY_HEIGHT` in `starbase/world.wesl`.
-pub(super) const CITY_WIDTH: u32 = 2048;
-pub(super) const CITY_HEIGHT: u32 = 1024;
-/// Its layers: the ground inside, the tile of blocks, the clouds inside,
-/// the megastructure's dish, the ground's relief, and the metals
-/// (`write_metals`).
-const CITY_LAYERS: u32 = 6;
+/// Texels across each of a starbase's maps (`bake_base`), and down it, as
+/// `MAP_WIDTH` and `MAP_HEIGHT` in `starbase/maps.wesl`.
+pub(super) const BASE_WIDTH: u32 = 2048;
+pub(super) const BASE_HEIGHT: u32 = 1024;
+/// Its layers: the megastructure's dish, and the metals (`write_metals`).
+const BASE_LAYERS: u32 = 2;
 
-/// A starbase's maps, baked once (`fs_bake_city`, `starbase/world.wesl`):
-/// the ground of the hollow world inside it, all the way round and tiling
-/// along it, and the clouds over that; the city planet's surface round its
-/// mouth; and a tile of blocks laid over both. With every mip level.
-/// `fs_pane` reads the world's where the view's ray meets the cylinder,
-/// each base from its own place along it; `fs_plating` the surface's.
-///
-/// Its cities come from a table worked out once (`starbase::city`), read
-/// from a buffer of the bake's own (group 3: the frame's own groups are
-/// not bound here).
-pub(super) fn bake_city(
+/// A starbase's maps, baked once (`fs_bake_base`, `starbase/maps.wesl`),
+/// with every mip level: the face of the megastructure's dish
+/// (`fs_plating`), and room for the metals.
+pub(super) fn bake_base(
     gpu: &Graphics,
     shader: &wgpu::ShaderModule,
     noise: &crate::noise3d::Noise3d,
 ) -> wgpu::Texture {
-    use wgpu::util::DeviceExt;
-    let device = &gpu.device;
-    let table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Solar city table"),
-        contents: &super::starbase::city::city().table(),
-        usage: wgpu::BufferUsages::STORAGE,
-    });
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("Solar city table"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        }],
-    });
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Solar city table"),
-        layout: &layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: table.as_entire_binding(),
-        }],
-    });
     bake_sized(
         gpu,
         shader,
         noise,
-        "Solar city",
-        "fs_bake_city",
-        (CITY_WIDTH, CITY_HEIGHT, CITY_LAYERS),
+        "Solar base maps",
+        "fs_bake_base",
+        (BASE_WIDTH, BASE_HEIGHT, BASE_LAYERS),
         wgpu::TextureFormat::Rgba8UnormSrgb,
-        CITY_HEIGHT.ilog2() + 1,
-        Some("CITY_LAYER"),
-        Some((&layout, &group)),
+        BASE_HEIGHT.ilog2() + 1,
+        Some("BASE_LAYER"),
     )
 }
 
@@ -258,7 +223,6 @@ pub(super) fn bake(
         format,
         1,
         None,
-        None,
     )
 }
 
@@ -267,8 +231,7 @@ pub(super) fn bake(
 /// layer; or, given `layered` (the name of an override the shader takes its
 /// layer from), a pipeline is made a layer. Each coarser level is the box
 /// mean of the one above (`stream::MipChain`): the map's function is worked
-/// out once a texel, not again (and four times over) at every level, which
-/// unrolled four times was what made the city's ground spill.
+/// out once a texel, not again (and four times over) at every level.
 #[allow(clippy::too_many_arguments)]
 fn bake_sized(
     gpu: &Graphics,
@@ -280,7 +243,6 @@ fn bake_sized(
     format: wgpu::TextureFormat,
     mips: u32,
     layered: Option<&str>,
-    table: Option<(&wgpu::BindGroupLayout, &wgpu::BindGroup)>,
 ) -> wgpu::Texture {
     let device = &gpu.device;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -302,7 +264,7 @@ fn bake_sized(
     // It reads the noise volume alone.
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(label),
-        bind_group_layouts: &[None, Some(&noise.layout), None, table.map(|t| t.0)],
+        bind_group_layouts: &[None, Some(&noise.layout)],
         immediate_size: 0,
     });
     let pipeline = |layer: u32| {
@@ -338,6 +300,7 @@ fn bake_sized(
         None => vec![pipeline(0)],
     };
     let mut encoder = device.create_command_encoder(&Default::default());
+    let scope = gpu.begin_profiled(label, &mut encoder);
     for layer in 0..layers {
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2),
@@ -365,9 +328,6 @@ fn bake_sized(
         });
         pass.set_pipeline(&pipelines[if layered.is_some() { layer as usize } else { 0 }]);
         pass.set_bind_group(1, &noise.group, &[]);
-        if let Some((_, group)) = table {
-            pass.set_bind_group(3, group, &[]);
-        }
         let instance = if layered.is_some() { 0 } else { layer };
         pass.draw(0..3, instance..instance + 1);
     }
@@ -377,12 +337,13 @@ fn bake_sized(
             chain.build(device, &mut encoder, &texture, layer, format);
         }
     }
+    gpu.end_profiled(scope, &mut encoder);
     gpu.submit(encoder.finish());
     texture
 }
 
 /// The metals a starbase's structures are built of, written into the last
-/// layer of its maps (`METAL_LAYER` in `starbase/world.wesl`: the frame has
+/// layer of its maps (`METAL_LAYER` in `starbase/maps.wesl`: the frame has
 /// no texture binding to spare for a texture of their own, 16 a stage on
 /// the Pi). Three tiling photographs from ambientCG (CC0,
 /// `assets/textures/CREDITS.md`), each near enough grey to keep as a shade
@@ -399,7 +360,7 @@ pub(super) fn write_metals(gpu: &Graphics, maps: &wgpu::Texture) {
             .expect("a metal's photograph")
             .to_luma8()
     });
-    let full = image::RgbaImage::from_fn(CITY_WIDTH, CITY_HEIGHT, |x, y| {
+    let full = image::RgbaImage::from_fn(BASE_WIDTH, BASE_HEIGHT, |x, y| {
         let at = |k: usize| {
             let shade = &shades[k];
             shade.get_pixel(x % shade.width(), y % shade.height()).0[0]
@@ -407,21 +368,19 @@ pub(super) fn write_metals(gpu: &Graphics, maps: &wgpu::Texture) {
         image::Rgba([at(0), at(1), at(2), 255])
     });
     for mip in 0..maps.mip_level_count() {
-        let (width, height) = ((CITY_WIDTH >> mip).max(1), (CITY_HEIGHT >> mip).max(1));
+        let (width, height) = ((BASE_WIDTH >> mip).max(1), (BASE_HEIGHT >> mip).max(1));
         let level =
             image::imageops::resize(&full, width, height, image::imageops::FilterType::Triangle);
-        gpu.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: maps,
-                mip_level: mip,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: 0,
-                    z: CITY_LAYERS - 1,
-                },
-                aspect: wgpu::TextureAspect::All,
+        // The bake of the other layers may still be being submitted.
+        gpu.write_texture(
+            maps,
+            mip,
+            wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: BASE_LAYERS - 1,
             },
-            &level,
+            level.into_raw(),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(4 * width),

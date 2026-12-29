@@ -1,91 +1,65 @@
 //! The starbase's pieces as meshes (`models::Key::Base`), built from flat
-//! quads rather than distance fields: a tunnel segment meshed by surface
-//! nets would be some 50,000 triangles, and a score are in view; built
-//! from its own rings and openings it is under 2,000.
+//! quads and smooth tubes rather than distance fields, in the base's own
+//! frame: the megastructure and its entrance outside, the airlock below
+//! them, the habitat's end walls and the bands of its city, and the bay.
 //!
 //! Every surface faces the way it is seen from, wound counter-clockwise
 //! from that side, as every model is (`fs_model` culls the other). Sizes
-//! are metres and the placing's scale 1, but for the craft and the world's
-//! towers, which are a unit long and scaled to their length.
+//! are metres and the placing's scale 1; the city's bands are turned about
+//! the axis and moved along it.
 //!
 //! A vertex carries its part (`models::part`, and `parts` here) and a tone
-//! 0..255 the part's shading reads its own way (`base_surface`): which
-//! tower a facade belongs to, a neon's colour.
+//! 0..255 the part's shading reads its own way (`base_structure`): which
+//! tower a facade belongs to, how a building is built, a beacon.
 
 use glam::Vec3;
+use std::f32::consts::{PI, TAU};
 
-use super::super::models::{Mesh, ShipVertex};
+use super::super::models::{Mesh, ShipVertex, part};
 
-mod city;
-mod craft;
-mod deep;
+mod airlock;
+pub mod bay;
 mod entrance;
-mod lock;
+pub mod habitat;
 mod megastructure;
 pub mod orbit;
-pub mod port;
-mod service;
-mod spire;
-pub mod tunnel;
 
 /// The starbase's pieces (`Key::Base { piece }`).
 pub mod piece {
     /// The entrance: the stepped pit down from the mouth, its apron and
     /// the pylons round it.
     pub const ENTRANCE: u32 = 0;
-    /// A segment of the tunnel.
-    pub const SEGMENT: u32 = 1;
-    /// The hub the tunnel comes out of into the port.
-    pub const HUB: u32 = 2;
-    /// The ship's own dock, and its clamps.
-    pub const CRADLE: u32 = 3;
-    pub const CLAMP: u32 = 4;
-    /// The ship's own bow, seen from its cockpit.
-    pub const BOW: u32 = 5;
     /// The megastructure the mouth is in: its rim, underside and stem,
     /// and what stands on its dish.
-    pub const STRUCTURE: u32 = 6;
-    /// A module of the port's catwalks, and a mooring along one.
-    pub const CATWALK: u32 = 7;
-    pub const MOORING: u32 = 8;
-    /// Craft: a flying car, a freighter, a shuttle and a liner.
-    pub const CAR: u32 = 9;
-    pub const FREIGHTER: u32 = 10;
-    pub const SHUTTLE: u32 = 11;
-    pub const LINER: u32 = 12;
+    pub const STRUCTURE: u32 = 1;
     /// The megastructure's dish, its upper face.
-    pub const PLATING: u32 = 13;
-    /// The airlock: its chamber, and a leaf of its doors.
-    pub const LOCK: u32 = 14;
-    pub const LEAF: u32 = 15;
-    /// The buildings of the world inside: a tower for a town far off,
-    /// three for one near, and a patch of low sprawl.
-    pub const TOWER_FAR: u32 = 16;
-    pub const TOWER_SLAB: u32 = 17;
-    pub const TOWER_TAPER: u32 = 18;
-    pub const TOWER_ROUND: u32 = 19;
-    pub const SPRAWL: u32 = 20;
-    /// The city's needles, blocks and works' sheds (`mesh::city`).
-    pub const TOWER_NEEDLE: u32 = 21;
-    pub const TOWER_BLOCK: u32 = 22;
-    pub const SHED: u32 = 23;
-    /// Deep in the world, for the crossing (`mesh::deep`): its far wall,
-    /// rings braced across it, a wheel of a station, an arcology.
-    pub const FAR_WALL: u32 = 24;
-    pub const SPOKES: u32 = 25;
-    pub const STATION: u32 = 26;
-    pub const ARCOLOGY: u32 = 27;
-    /// A bulkhead's sill over the seam between two lengths of the world's
-    /// map, and the great gate every eighth.
-    pub const SILL: u32 = 28;
-    pub const GATE: u32 = 29;
+    pub const PLATING: u32 = 2;
+    /// The airlock, and a leaf each of its outer and inner doors.
+    pub const AIRLOCK: u32 = 3;
+    pub const OUTER_LEAF: u32 = 4;
+    pub const INNER_LEAF: u32 = 5;
+    /// The bay in the habitat's far end; its service arms' links and
+    /// joints, and their tools.
+    pub const BAY: u32 = 6;
+    pub const UPPER: u32 = 7;
+    pub const LOWER: u32 = 8;
+    pub const JOINT: u32 = 9;
+    pub const WELDER: u32 = 10;
+    pub const COUPLER: u32 = 11;
+    pub const SCANNER: u32 = 12;
+    /// The habitat's end walls, round the airlock and round the bay: each
+    /// for close by, and after it the same for far off (`distant`).
+    pub const NEAR_WALL: u32 = 13;
+    pub const FAR_WALL: u32 = 15;
+    /// The city's bands: `CITY + variant * 2 + lod`.
+    pub const CITY: u32 = 17;
     /// In orbit round the world (`mesh::orbit`): a ring station, a spire
     /// station, a railgun platform and a sensor satellite.
-    pub const ORBIT_STATION: u32 = 30;
-    pub const ORBIT_SPIRE: u32 = 31;
-    pub const ORBIT_PLATFORM: u32 = 32;
-    pub const ORBIT_ARRAY: u32 = 33;
-    pub const COUNT: u32 = 34;
+    pub const ORBIT_STATION: u32 = CITY + 2 * super::habitat::CITY_VARIANTS;
+    pub const ORBIT_SPIRE: u32 = ORBIT_STATION + 1;
+    pub const ORBIT_PLATFORM: u32 = ORBIT_STATION + 2;
+    pub const ORBIT_ARRAY: u32 = ORBIT_STATION + 3;
+    pub const COUNT: u32 = ORBIT_STATION + 4;
 }
 
 /// Whether `piece` orbits the world, shaded apart from the rest
@@ -100,6 +74,18 @@ pub fn outside(piece: u32) -> bool {
     piece == piece::STRUCTURE || piece == piece::ENTRANCE
 }
 
+/// Whether `piece` is the habitat's, its city or its end walls, shaded apart
+/// from the rest (`models::BASE_HABITAT`).
+pub fn habitat(piece: u32) -> bool {
+    (piece::NEAR_WALL..piece::ORBIT_STATION).contains(&piece)
+}
+
+/// Whether `piece` is one of the habitat's for far off
+/// (`models::BASE_DISTANT`): the second of each pair.
+pub fn distant(piece: u32) -> bool {
+    habitat(piece) && (piece - piece::NEAR_WALL) % 2 == 1
+}
+
 /// Parts of the starbase's own, after `models::part`'s.
 pub mod parts {
     /// A lamp, lit by itself.
@@ -110,20 +96,22 @@ pub mod parts {
     pub const TOWER: u8 = 13;
     /// The megastructure's dish (`fs_plating`).
     pub const GROUND: u8 = 14;
-    /// Neon, its colour by its tone (`neon`).
+    /// The beacons on the entrance's pylons.
     pub const NEON: u8 = 15;
+    /// The habitat's (`habitat.wesl`): a building's walls and windows, its
+    /// build by its tone; a roof; the city's ground; a light trough; a red
+    /// light on a mast.
+    pub const FACADE: u8 = 16;
+    pub const ROOF: u8 = 17;
+    pub const STREET: u8 = 18;
+    pub const SUN: u8 = 19;
+    pub const BEACON: u8 = 20;
 }
 
-/// A neon's tone: its colour, or what it does.
+/// A neon's tone: what it does.
 pub mod neon {
-    pub const CYAN: u8 = 20;
-    /// The guide along the tunnel's deck, pulses flowing in.
-    pub const GUIDE: u8 = 210;
-    /// Red, steady (a tail light) and blinking (a beacon).
-    pub const RED: u8 = 238;
+    /// Red, blinking.
     pub const BEACON: u8 = 249;
-    /// A dock's status, from its placing (`Instance::look`).
-    pub const STATUS: u8 = 255;
 }
 
 pub(super) struct Builder {
@@ -240,6 +228,123 @@ impl Builder {
         );
     }
 
+    /// A triangle seen from the side `n` points to.
+    pub fn tri(&mut self, t: [Vec3; 3], n: Vec3, part: u8) {
+        let v = t.map(|p| self.vertex(p, n, part));
+        if (t[1] - t[0]).cross(t[2] - t[0]).dot(n) >= 0.0 {
+            self.indices.extend(v);
+        } else {
+            self.indices.extend([v[0], v[2], v[1]]);
+        }
+    }
+
+    /// A tube from `a` to `b` of radius `r` in `sides`, its sides smooth,
+    /// and its ends capped if `caps`.
+    pub fn tube(&mut self, a: Vec3, b: Vec3, r: f32, sides: usize, part: u8, caps: bool) {
+        let axis = (b - a).normalize_or(Vec3::Y);
+        let u = axis.any_orthonormal_vector();
+        let v = axis.cross(u);
+        let round = |k: usize| {
+            let t = TAU * k as f32 / sides as f32;
+            u * t.cos() + v * t.sin()
+        };
+        for k in 0..sides {
+            let (d0, d1) = (round(k), round(k + 1));
+            self.quad(
+                [a + d0 * r, a + d1 * r, b + d1 * r, b + d0 * r],
+                [d0, d1, d1, d0],
+                part,
+            );
+            if caps {
+                self.tri([a, a + d1 * r, a + d0 * r], -axis, part);
+                self.tri([b, b + d0 * r, b + d1 * r], axis, part);
+            }
+        }
+    }
+
+    /// A sphere of radius `r` about `c`, in rings.
+    pub fn sphere(&mut self, c: Vec3, r: f32, part: u8) {
+        let (rings, sides) = (8, 12);
+        let at = |i: usize, k: usize| {
+            let lat = PI * (i as f32 / rings as f32 - 0.5);
+            let lon = TAU * k as f32 / sides as f32;
+            Vec3::new(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin())
+        };
+        for i in 0..rings {
+            for k in 0..sides {
+                let q = [at(i, k), at(i, k + 1), at(i + 1, k + 1), at(i + 1, k)];
+                if i == 0 || i == rings - 1 {
+                    // The poles: one corner shared, so a fan of triangles.
+                    let t = if i == 0 {
+                        [q[0], q[2], q[3]]
+                    } else {
+                        [q[0], q[1], q[2]]
+                    };
+                    let n = (t[0] + t[1] + t[2]).normalize();
+                    self.tri(t.map(|d| c + d * r), n, part);
+                } else {
+                    self.quad(q.map(|d| c + d * r), q, part);
+                }
+            }
+        }
+    }
+
+    /// A flat quad seen from the side `toward` points to.
+    pub fn facing(&mut self, q: [Vec3; 4], toward: Vec3, part: u8) {
+        let mut n = (q[1] - q[0]).cross(q[2] - q[0]) + (q[2] - q[0]).cross(q[3] - q[0]);
+        if n.dot(toward) < 0.0 {
+            n = -n;
+        }
+        self.quad(q, [n.normalize_or(toward); 4], part);
+    }
+
+    /// A box with corners `c` (the four of its bottom, then the four of its
+    /// top above them, in order round it): its sides and top, seen from
+    /// outside; its bottom too if `bottom`.
+    pub fn hexa(&mut self, c: [Vec3; 8], wall: u8, top: u8, bottom: bool) {
+        let middle = c.iter().copied().sum::<Vec3>() / 8.0;
+        for k in 0..4 {
+            let j = (k + 1) % 4;
+            let q = [c[k], c[j], c[j + 4], c[k + 4]];
+            let out = (q[0] + q[1] + q[2] + q[3]) / 4.0 - middle;
+            self.facing(q, out, wall);
+        }
+        let up = (c[4] + c[5] + c[6] + c[7]) / 4.0 - middle;
+        self.facing([c[4], c[5], c[6], c[7]], up, top);
+        if bottom {
+            self.facing([c[0], c[1], c[2], c[3]], -up, wall);
+        }
+    }
+
+    /// A girder of `w` by `h` from `a` to `b`, `up` its height's way; the
+    /// face toward `up` in part `top`; its ends closed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn girder(&mut self, a: Vec3, b: Vec3, w: f32, h: f32, up: Vec3, side: u8, top: u8) {
+        let along = (b - a).normalize();
+        let across = along.cross(up).normalize() * (w * 0.5);
+        let up = across.cross(along).normalize() * (h * 0.5);
+        let at = |p: Vec3, s: f32, t: f32| p + across * s + up * t;
+        let c = [
+            at(a, -1.0, -1.0),
+            at(a, 1.0, -1.0),
+            at(a, 1.0, 1.0),
+            at(a, -1.0, 1.0),
+            at(b, -1.0, -1.0),
+            at(b, 1.0, -1.0),
+            at(b, 1.0, 1.0),
+            at(b, -1.0, 1.0),
+        ];
+        let middle = (a + b) * 0.5;
+        for (k, part) in [(0usize, side), (1, side), (2, top), (3, side)] {
+            let j = (k + 1) % 4;
+            let q = [c[k], c[j], c[j + 4], c[k + 4]];
+            let out = (q[0] + q[1] + q[2] + q[3]) / 4.0 - middle;
+            self.facing(q, out, part);
+        }
+        self.facing([c[0], c[1], c[2], c[3]], -along, side);
+        self.facing([c[4], c[5], c[6], c[7]], along, side);
+    }
+
     fn mesh(self) -> Mesh {
         Mesh {
             vertices: self.vertices,
@@ -248,13 +353,47 @@ impl Builder {
     }
 }
 
-/// Round the tunnel's axis: the point at radius `r`, angle `a`, depth `z`,
-/// and the way in toward the axis there.
+/// Round the way in's axis: the point at radius `r`, angle `a`, depth `z`.
 pub(super) fn round(r: f32, a: f32, z: f32) -> Vec3 {
     Vec3::new(r * a.cos(), r * a.sin(), z)
 }
-pub(super) fn inward(a: f32) -> Vec3 {
-    -Vec3::new(a.cos(), a.sin(), 0.0)
+
+/// The airlock's octagon: how far from the axis its wall is at angle `a`,
+/// for an apothem of `apothem` (flat sides facing up, down and to the
+/// sides).
+fn octagon(apothem: f32, a: f32) -> f32 {
+    let sector = PI / 4.0;
+    let off = (a + sector * 0.5).rem_euclid(sector) - sector * 0.5;
+    apothem / off.cos()
+}
+
+/// A ring of quads between two outlines round the axis (`r0` at `z0` and
+/// `r1` at `z1`, each a radius by angle), `sides` round, seen from the side
+/// `toward` (by angle) points to.
+#[allow(clippy::too_many_arguments)]
+fn band(
+    b: &mut Builder,
+    sides: usize,
+    r0: &dyn Fn(f32) -> f32,
+    z0: f32,
+    r1: &dyn Fn(f32) -> f32,
+    z1: f32,
+    toward: &dyn Fn(f32) -> Vec3,
+    part: u8,
+) {
+    for k in 0..sides {
+        let (a0, a1) = (
+            TAU * k as f32 / sides as f32,
+            TAU * (k + 1) as f32 / sides as f32,
+        );
+        let q = [
+            round(r0(a0), a0, z0),
+            round(r0(a1), a1, z0),
+            round(r1(a1), a1, z1),
+            round(r1(a0), a0, z1),
+        ];
+        b.facing(q, toward((a0 + a1) * 0.5), part);
+    }
 }
 
 /// The mesh of piece `piece` (`piece::*`).
@@ -262,39 +401,27 @@ pub fn build(piece: u32) -> Mesh {
     let mut b = Builder::new();
     match piece {
         piece::ENTRANCE => entrance::entrance(&mut b),
-        piece::SEGMENT => tunnel::segment(&mut b),
-        piece::HUB => port::hub(&mut b),
-        piece::CRADLE => service::cradle(&mut b),
-        piece::CLAMP => service::clamp(&mut b),
-        piece::BOW => service::bow(&mut b),
         piece::STRUCTURE => megastructure::structure(&mut b),
-        piece::CATWALK => port::catwalk(&mut b),
-        piece::MOORING => port::mooring(&mut b),
-        piece::CAR => craft::car(&mut b),
-        piece::FREIGHTER => craft::freighter(&mut b),
-        piece::SHUTTLE => craft::shuttle(&mut b),
         piece::PLATING => megastructure::plating(&mut b),
-        piece::LOCK => lock::chamber(&mut b),
-        piece::LEAF => lock::leaf(&mut b),
-        piece::TOWER_FAR => spire::far(&mut b),
-        piece::TOWER_SLAB => spire::slab(&mut b),
-        piece::TOWER_TAPER => spire::taper(&mut b),
-        piece::TOWER_ROUND => spire::round(&mut b),
-        piece::SPRAWL => spire::sprawl(&mut b),
-        piece::TOWER_NEEDLE => city::needle(&mut b),
-        piece::TOWER_BLOCK => city::block(&mut b),
-        piece::SHED => city::shed(&mut b),
-        piece::FAR_WALL => deep::wall(&mut b),
-        piece::SPOKES => deep::spokes(&mut b),
-        piece::STATION => deep::station(&mut b),
-        piece::ARCOLOGY => deep::arcology(&mut b),
-        piece::SILL => deep::sill(&mut b),
-        piece::GATE => deep::gate(&mut b),
+        piece::AIRLOCK => airlock::airlock(&mut b),
+        piece::OUTER_LEAF => airlock::outer_leaf(&mut b),
+        piece::INNER_LEAF => airlock::inner_leaf(&mut b),
+        piece::BAY => bay::bay(&mut b),
+        piece::UPPER => b.tube(Vec3::ZERO, Vec3::Z * bay::UPPER, 1.5, 16, part::HULL, false),
+        piece::LOWER => b.tube(Vec3::ZERO, Vec3::Z * bay::LOWER, 1.2, 16, part::HULL, false),
+        piece::JOINT => b.sphere(Vec3::ZERO, 2.2, part::ACCENT),
+        piece::WELDER | piece::COUPLER | piece::SCANNER => bay::head(&mut b, piece - piece::WELDER),
+        p if (piece::NEAR_WALL..piece::CITY).contains(&p) => {
+            habitat::end_wall(&mut b, p >= piece::FAR_WALL)
+        }
         piece::ORBIT_STATION => orbit::station(&mut b),
         piece::ORBIT_SPIRE => orbit::spire(&mut b),
         piece::ORBIT_PLATFORM => orbit::platform(&mut b),
         piece::ORBIT_ARRAY => orbit::array(&mut b),
-        _ => craft::liner(&mut b),
+        p => {
+            let k = p - piece::CITY;
+            habitat::city(&mut b, k / 2, k % 2);
+        }
     }
     b.mesh()
 }
@@ -309,15 +436,21 @@ mod tests {
             let m = build(p);
             let triangles = m.indices.len() / 3;
             assert!(triangles > 0, "piece {p}");
-            let most = 8000;
+            let most = if habitat(p) { 16_000 } else { 9000 };
             assert!(triangles < most, "piece {p}: {triangles} triangles");
             assert!(m.indices.iter().all(|&i| (i as usize) < m.vertices.len()));
             // Wound counter-clockwise seen from the side it faces.
             for t in m.indices.chunks(3) {
                 let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(m.vertices[t[k] as usize].position));
                 let n = Vec3::from(m.vertices[t[0] as usize].normal);
+                let face = (b - a).cross(c - a);
+                // Slivers (a sphere's poles) say nothing of their side.
+                let e = (b - a).length().max((c - a).length());
+                if face.length() < 1e-4 * e * e.max(1.0) {
+                    continue;
+                }
                 assert!(
-                    (b - a).cross(c - a).dot(n) >= -1e-3,
+                    face.dot(n) >= -1e-3 * face.length(),
                     "piece {p}: {a} {b} {c} {n}"
                 );
             }

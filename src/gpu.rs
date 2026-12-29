@@ -117,6 +117,38 @@ impl Graphics {
         });
     }
 
+    /// Write `data` into `texture` on the UI thread, in order with what
+    /// [`Graphics::submit`] hands it: after the work submitted before, and
+    /// before the work submitted after.
+    ///
+    /// For any texture that submitted work may use. `Queue::write_texture`
+    /// locks the texture's state and then the device's; a submission that uses
+    /// the texture locks them the other way round. From two threads at once
+    /// each can wait for the other for good, and the UI freezes with them
+    /// (wgpu-core 30.0.1). A texture nothing submitted has used yet can be
+    /// written from any thread.
+    pub fn write_texture(
+        &self,
+        texture: &wgpu::Texture,
+        mip_level: u32,
+        origin: wgpu::Origin3d,
+        data: Vec<u8>,
+        layout: wgpu::TexelCopyBufferLayout,
+        size: wgpu::Extent3d,
+    ) {
+        let queue = self.queue.clone();
+        let texture = texture.clone();
+        self.on_ui_thread(move || {
+            let at = wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level,
+                origin,
+                aspect: wgpu::TextureAspect::All,
+            };
+            queue.write_texture(at, &data, layout, size);
+        });
+    }
+
     /// Call `done` with the time from submission once the GPU has finished
     /// everything submitted so far, including what [`Graphics::submit`] has
     /// handed the UI thread. Called from a later poll of the device.
@@ -174,8 +206,9 @@ impl Graphics {
         }
     }
 
-    /// The last Nautilus pass's GPU time in milliseconds, when timer queries
-    /// are available. The V3D has none; [`GpuLoad`] reads its engine counters.
+    /// The last profiled submission's GPU time in milliseconds (its
+    /// [`Graphics::profiled`] scopes together), when timer queries are
+    /// available. The V3D has none; [`GpuLoad`] reads its engine counters.
     pub fn gpu_ms(&self) -> Option<f32> {
         self.profiler.as_ref()?;
         *self
@@ -242,19 +275,36 @@ impl Graphics {
         encoder: &mut wgpu::CommandEncoder,
         f: impl FnOnce(&mut wgpu::CommandEncoder) -> R,
     ) -> R {
-        let Some(profiler) = &self.profiler else {
-            return f(encoder);
+        let scope = self.begin_profiled(label, encoder);
+        let result = f(encoder);
+        self.end_profiled(scope, encoder);
+        result
+    }
+
+    /// Open a profiler scope over what is recorded into `encoder` until
+    /// [`Graphics::end_profiled`], for work too long or too tangled to put
+    /// in a closure for [`Graphics::profiled`]. Every scope opened must be
+    /// ended, and the encoder submitted.
+    pub fn begin_profiled(&self, label: &str, encoder: &mut wgpu::CommandEncoder) -> Profiled {
+        Profiled(self.profiler.as_ref().map(|profiler| {
+            profiler
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .begin_query(label, encoder)
+        }))
+    }
+
+    /// Close `scope` and resolve its queries into `encoder`.
+    pub fn end_profiled(&self, scope: Profiled, encoder: &mut wgpu::CommandEncoder) {
+        let (Some(profiler), Some(query)) = (&self.profiler, scope.0) else {
+            return;
         };
         let mut guard = profiler
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let result = {
-            let mut scope = guard.scope(label, encoder);
-            f(&mut scope)
-        };
+        guard.end_query(encoder, query);
         guard.resolve_queries(encoder);
         self.profile_pending.store(true, Ordering::Release);
-        result
     }
 
     fn on_ui_thread(&self, work: impl FnOnce() + Send + 'static) {
@@ -579,21 +629,21 @@ fn pipeline_cache_file(adapter: &wgpu::Adapter) -> Option<PathBuf> {
     Some(dirs.cache_dir().join("pipelines").join(key))
 }
 
-/// The Nautilus scope's GPU time from one finished profiler frame, in
-/// milliseconds. The visualizer opens exactly that scope, so a recursive walk
-/// finds it even if the profiler nests it.
+/// The GPU time of one finished profiler frame, in milliseconds: its
+/// top-level scopes together (the Nautilus' one; the globe's frame; a lens
+/// scene's layer and frame; the solar tour's streaming, stars and frame; or
+/// a bake).
+/// A profiler scope [`Graphics::begin_profiled`] opened: nothing without
+/// timer queries.
+#[must_use = "end it with Graphics::end_profiled"]
+pub struct Profiled(Option<wgpu_profiler::GpuProfilerQuery>);
+
 fn profile_ms(frame: &[wgpu_profiler::GpuTimerQueryResult]) -> Option<f32> {
-    for query in frame {
-        if query.label == "Nautilus"
-            && let Some(time) = &query.time
-        {
-            return Some(((time.end - time.start) * 1e3) as f32);
-        }
-        if let Some(ms) = profile_ms(&query.nested_queries) {
-            return Some(ms);
-        }
-    }
-    None
+    frame
+        .iter()
+        .filter_map(|query| query.time.as_ref())
+        .map(|time| ((time.end - time.start) * 1e3) as f32)
+        .reduce(|a, b| a + b)
 }
 
 /// The Raspberry Pi's V3D busy counters, read from

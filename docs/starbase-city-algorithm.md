@@ -1,5 +1,9 @@
 # A city generator for the world inside the starbase: research notes
 
+**No longer in the app.** The world this drew was replaced on 2026-12-29 by a smaller habitat whose city
+is real geometry (`starbase/mesh/habitat.rs`); the last commit with it is `2d0aaf2`. The files named
+below are as of that commit.
+
 Implemented 2026-11-16 in `starbase/city.rs` (Rust: the table, the buildings) and
 `shaders/solar/starbase/city.wesl` + `ground.wesl` (the map). These are the findings of a research pass (2026-11-16) into an algorithm for
 realistic cities and urban sprawl that fits how the world inside the base is drawn

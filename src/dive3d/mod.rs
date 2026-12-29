@@ -66,7 +66,9 @@ const ICE_BAKE_HALF: f32 = ICE_BAKE_SIZE * 0.5;
 /// first leg seen from the bow and from the stern, and the first crossing
 /// between windows, as the shutters close (the salon drawn and the sea
 /// round it at the eye's wide view, the dearest frame of a crossing) and
-/// with them all shut.
+/// with them all shut. Then every other moment of the circuit with the
+/// shutters partly shut, closing and opening: the slowest frames of the
+/// voyage, by how much depending on the seas either side.
 fn salon_steps(seed: f32, order: &[usize]) -> Vec<(String, f64)> {
     use crate::voyage::{LEG, leg_seconds};
     use helm::windows::{Window, crossing, first_change, window};
@@ -81,11 +83,24 @@ fn salon_steps(seed: f32, order: &[usize]) -> Vec<(String, f64)> {
             ));
         }
     }
-    if let Some(b) = first_change(seed, legs) {
-        let at = |s: f64| leg_seconds(0, crossing(b, s) / LEG);
-        let way = format!("{:?} to {:?}", window(seed, b - 1), window(seed, b)).to_lowercase();
-        steps.push((format!("salon, shutters closing · {way}"), at(0.30)));
-        steps.push((format!("salon, shuttered · {way}"), at(0.50)));
+    let at = |b: i64, s: f64| leg_seconds(0, crossing(b, s) / LEG);
+    let way = |b: i64| format!("{:?} to {:?}", window(seed, b - 1), window(seed, b)).to_lowercase();
+    let first = first_change(seed, legs);
+    if let Some(b) = first {
+        steps.push((format!("salon, shutters closing · {}", way(b)), at(b, 0.30)));
+        steps.push((format!("salon, shuttered · {}", way(b)), at(b, 0.50)));
+    }
+    for b in (1..legs).filter(|&b| window(seed, b - 1) != window(seed, b)) {
+        for (what, s) in [("closing", 0.30), ("opening", 0.70)] {
+            // The first crossing's closing is timed above.
+            if what == "closing" && first == Some(b) {
+                continue;
+            }
+            steps.push((
+                format!("salon, shutters {what} into {} · {}", title(b), way(b)),
+                at(b, s),
+            ));
+        }
     }
     steps
 }
@@ -3277,14 +3292,12 @@ impl Nautilus {
         if stale {
             let origin = [camera[0] - ICE_BAKE_HALF, camera[1] - ICE_BAKE_HALF];
             let data = world::ice_bake(&world, origin, ICE_BAKE_SIZE, ICE_BAKE_RES);
-            gpu.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.ice_bake,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &data,
+            // Frames still being submitted use it.
+            gpu.write_texture(
+                &self.ice_bake,
+                0,
+                wgpu::Origin3d::ZERO,
+                data,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(ICE_BAKE_RES * 4),
@@ -4768,7 +4781,13 @@ mod tests {
         use helm::windows::{Window, look};
         let seabed = Seabed::new(0, seed_of(0));
         let steps = salon_steps(seabed.seed, &seabed.order);
-        assert_eq!(steps.len(), 4, "{steps:?}");
+        let changes = (1..seabed.order.len() as i64)
+            .filter(|&b| {
+                let window = |leg| helm::windows::window(seabed.seed, leg);
+                window(b - 1) != window(b)
+            })
+            .count();
+        assert_eq!(steps.len(), 4 + 2 * changes - 1, "{steps:?}");
         let at = |clock: f64| look(seabed.seed, crate::voyage::base(clock));
         let bow = at(steps[0].1);
         assert!(bow.settled() && bow.to == Window::Bow, "{bow:?}");
@@ -4779,6 +4798,16 @@ mod tests {
         assert!((0.25..0.35).contains(&closing.s), "{closing:?}");
         let shut = at(steps[3].1);
         assert!(shut.blind(), "{shut:?}");
+        for (label, clock) in &steps[4..] {
+            let look = at(*clock);
+            let s = if label.contains("closing") {
+                0.30
+            } else {
+                0.70
+            };
+            assert!(!look.settled() && !look.blind(), "{label}: {look:?}");
+            assert!((look.s - s).abs() < 0.05, "{label}: {look:?}");
+        }
     }
 
     fn leg(n: f64) -> f64 {

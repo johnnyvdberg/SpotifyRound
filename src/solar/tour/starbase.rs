@@ -1,17 +1,10 @@
 //! A visit to a starbase the size of a moon: in place of an orbit, the
 //! ship calls approach control, is cleared to dock (or told to hold while
 //! priority traffic goes in first), lines up on its corridor, flies in
-//! through the mouth and down a tunnel to a bay, docks, is serviced, then
-//! undocks and flies on through the whole of the world inside, along its
-//! axis, to a second airlock in the wall at its far end, and leaves by it
-//! from the far side of the base, climbing back into the orbit from there,
-//! from where the tour goes on as after any other orbit.
-//!
-//! The far side is the near side turned about: while both of the far
-//! lock's doors are shut and nothing but its chamber is drawn, the scene
-//! changes to the frame of a mouth on the far side of the base (`far`), in
-//! which the ship stands in the near lock's place facing out; so the way out
-//! is the way in, flown backward, with nothing new to draw.
+//! through the mouth and an airlock, low over the city on the inner wall of
+//! its habitat to a bay in the far end, docks, is serviced, then undocks,
+//! turns about, flies back over the city and out, and climbs back into the
+//! orbit it left, from where the tour goes on as after any other orbit.
 //!
 //! The way in is staged like a drive spooling up: one segment
 //! (`BaseStage::Approach`) whose steps (contact, clearance, the hold,
@@ -21,9 +14,10 @@
 //!
 //! Outside, the camera is placed round the base's centre as it moves; from
 //! the corridor in, in the base's own frame, in metres: the mouth at the
-//! origin, +z into the base (down the tunnel), +y up and +x to the right.
+//! origin, +z into the base, +y up and +x to the right.
 //! Like the rest of the tour, everything is a pure function of the time.
 
+use super::super::layout;
 use super::super::system::{KM, Rng, Stop, System, forced_starbase};
 use super::{Phase, Tour, add, cross, dot, hermite, length, normalize, scale, smoothstep, sub};
 
@@ -38,15 +32,12 @@ pub const HOLD: f64 = 18.0;
 pub const ALIGN: f64 = 12.0;
 pub const FINAL: f64 = 12.0;
 /// The rest of the visit, seconds each.
-/// The airlock: down the entrance to a stop in the lock, the outer door
-/// shut behind and the inner one opened ahead.
-pub const AIRLOCK: f64 = 14.0;
-pub const TUNNEL: f64 = 25.0;
+/// In through the airlock and across the habitat (`Tunnel`), and back.
+pub const TUNNEL: f64 = 40.0;
 pub const BERTH: f64 = 15.0;
 pub const SERVICE: f64 = 40.0;
 pub const UNDOCK: f64 = 12.0;
-pub const CROSSING: f64 = 180.0;
-pub const EGRESS: f64 = 24.0;
+pub const OUTBOUND: f64 = 30.0;
 pub const CLIMB: f64 = 24.0;
 /// The chance another ship is given priority and goes in first.
 pub const TRAFFIC_CHANCE: f64 = 0.2;
@@ -57,30 +48,43 @@ const METRE: f64 = 1.0 / (KM * 1000.0);
 /// fast the ship passes through it, metres a second.
 const CORRIDOR: f64 = 60_000.0;
 const MOUTH_SPEED: f64 = 250.0;
-/// The shaft from the mouth down to the tunnel, metres deep; its width at
-/// the mouth is `FUNNEL_TOP` across the middle.
-pub const FUNNEL: f64 = 1000.0;
+/// The pit from the mouth down to the airlock's doors, metres deep; its
+/// width at the mouth is `FUNNEL_TOP` across the middle.
+pub const FUNNEL: f64 = DOOR;
 pub const FUNNEL_TOP: f64 = 1000.0;
-/// The tunnel: segments of `SEGMENT` metres, `SEGMENTS` of them, round a
-/// bore `BORE` metres in radius; how far its S-bend carries it to the side.
-pub const SEGMENT: f64 = 160.0;
-pub const SEGMENTS: u32 = 38;
-pub const TUNNEL_LENGTH: f64 = SEGMENT * SEGMENTS as f64;
-pub const BORE: f64 = 120.0;
-pub const BEND: f64 = 400.0;
-/// The airlock, at the head of the tunnel: the segments it takes the place
-/// of, and where the ship stops in it, metres in from the mouth.
-pub const LOCK_SEGMENTS: u32 = 2;
-pub const LOCK: f64 = FUNNEL + SEGMENT * LOCK_SEGMENTS as f64 * 0.5;
+/// The base's way in, below that pit: at `DOOR` the outer doors, then the
+/// airlock, an octagonal hall `THROAT` metres to its walls' middles, to the
+/// inner doors at `LOCK`; past those the habitat, a cylinder `HAB_RADIUS`
+/// round from `HAB_START` to `hab_end()`, the city on its inner wall; in its
+/// far end the bay, `BAY_RADIUS` round and `BAY_LENGTH` deep, the cradle
+/// `CRADLE` into it.
+pub const DOOR: f64 = layout::BASE_DOOR as f64;
+pub const LOCK: f64 = layout::BASE_LOCK as f64;
+pub const THROAT: f64 = layout::BASE_THROAT as f64;
+pub const HAB_START: f64 = layout::BASE_HAB_START as f64;
+pub const HAB_RADIUS: f64 = layout::BASE_HAB_RADIUS as f64;
+pub const HAB_LENGTH: f64 = (layout::BASE_HAB_END - layout::BASE_HAB_START) as f64;
+pub const BAY_RADIUS: f64 = layout::BASE_BAY_RADIUS as f64;
+pub const BAY_LENGTH: f64 = 500.0;
+pub const CRADLE: f64 = 250.0;
+/// How far the ship backs out of the cradle before it turns about.
+pub const BACK_OUT: f64 = 60.0;
+/// Where the airlock's run in ends, metres in, and how fast the ship is
+/// going there, as the inner doors finish opening; how long that takes.
+const LOCK_STOP: f64 = LOCK - 150.0;
+const LOCK_SPEED: f64 = 90.0;
+const LOCK_TIME: f64 = 8.5;
+/// How fast the ship comes into the bay, metres a second.
+const BAY_SPEED: f64 = 40.0;
+/// How low over the city the ship flies on the way in, metres below the
+/// axis; on the way out, how far toward the second band it drifts.
+const DIP: f64 = 560.0;
+const DRIFT: f64 = 520.0;
+/// The turn that puts the second band under the ship on the way out.
+const ROLL_OUT: f64 = 2.0 * std::f64::consts::FRAC_PI_3;
 /// How high over its world the base's mouth stands, metres: the top of
 /// the megastructure it is in (`starbase::mesh::megastructure`).
 pub const ELEVATION: f64 = 30_000.0;
-/// How fast the ship comes out of the tunnel into the bay, metres a second.
-const BAY_SPEED: f64 = 60.0;
-/// The cradle: this far into the bay past the tunnel's end, and this far
-/// below its line, metres.
-pub const CRADLE: f64 = 520.0;
-pub const CRADLE_DROP: f64 = 15.0;
 /// The base's surface round the mouth as a mesh, this far out from it,
 /// metres: armour plating and the blocks on it (`starbase::mesh::city`).
 pub const CITY: f64 = 32_000.0;
@@ -92,67 +96,34 @@ const INSIDE_FROM: f64 = CORRIDOR + 2000.0;
 const INSIDE_UNTIL: f64 = 2000.0;
 /// How fast the ship leaves through the mouth, metres a second.
 const EXIT_SPEED: f64 = 400.0;
-/// The crossing: how high the ship lifts out of the cradle and how far it
-/// creeps on, metres, and how fast it is going then; how far beyond the
-/// cradle the world's far wall stands, metres, and how fast the ship comes
-/// up to its lock; how long it takes to come up to its cruise along the
-/// world, and to slow from it.
-const LIFT: f64 = 55.0;
-const CREEP: f64 = 90.0;
-const CREEP_SPEED: f64 = 25.0;
-pub const WORLD_LENGTH: f64 = 2_000_000.0;
-const WALL_SPEED: f64 = 50.0;
-const RAMP: f64 = 30.0;
-/// The scene is drawn this many metres back along the world while the ship
-/// is deep in it, so its coordinates stay small enough for `f32`: whole
-/// lengths of the world's map (`starbase::city::ALONG`), eight of them
-/// (`starbase::sections`), so what repeats with them is drawn the same.
-pub const FOLD: f64 = 8.0 * 13_194.0;
-/// How far past the cradle the scene is first drawn back.
-const FOLD_FROM: f64 = 70_000.0;
-/// Seconds into the way out: stopped in the far lock, the door behind
-/// shut, the scene turned to the far side, the door ahead begun to open and
-/// open, and out of the lock up the entrance.
-const FAR_STOPPED: f64 = 7.0;
-const FAR_SHUT: f64 = 9.0;
-pub const FLIP: f64 = 9.5;
-const FAR_OPENING: f64 = 10.5;
-const FAR_OPEN: f64 = 13.0;
-
 /// Where in a starbase visit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BaseStage {
     /// Calling in, cleared (or holding), lining up and flying the corridor
     /// to the mouth: one segment, in steps.
     Approach,
-    /// Down the entrance into the airlock, and through it.
-    Airlock,
-    /// Along the tunnel, the world inside through its windows.
+    /// Through the airlock and across the habitat, over its city.
     Tunnel,
     /// Into the bay and the cradle, clamped.
     Berth,
     /// Docked, the crews at work.
     Service,
-    /// Released, lifted out of the cradle and on.
+    /// Released, backed out and turned about.
     Undock,
-    /// On along the world's axis, the whole of it, to its far wall.
-    Crossing,
-    /// Into the far wall's airlock, through it and up its entrance.
-    Egress,
+    /// Back over the city and out to the mouth.
+    Outbound,
     /// Out of the mouth, climbing back into orbit.
     Climb,
 }
 
 impl BaseStage {
-    pub const ALL: [BaseStage; 9] = [
+    pub const ALL: [BaseStage; 7] = [
         BaseStage::Approach,
-        BaseStage::Airlock,
         BaseStage::Tunnel,
         BaseStage::Berth,
         BaseStage::Service,
         BaseStage::Undock,
-        BaseStage::Crossing,
-        BaseStage::Egress,
+        BaseStage::Outbound,
         BaseStage::Climb,
     ];
 
@@ -166,13 +137,11 @@ impl BaseStage {
     pub fn name(self) -> &'static str {
         match self {
             BaseStage::Approach => "approach",
-            BaseStage::Airlock => "airlock",
             BaseStage::Tunnel => "tunnel",
             BaseStage::Berth => "berth",
             BaseStage::Service => "service",
             BaseStage::Undock => "undock",
-            BaseStage::Crossing => "crossing",
-            BaseStage::Egress => "egress",
+            BaseStage::Outbound => "outbound",
             BaseStage::Climb => "climb",
         }
     }
@@ -332,13 +301,11 @@ impl Base {
             .map(|stage| {
                 let length = match stage {
                     BaseStage::Approach => self.approach(),
-                    BaseStage::Airlock => AIRLOCK,
                     BaseStage::Tunnel => TUNNEL,
                     BaseStage::Berth => BERTH,
                     BaseStage::Service => SERVICE,
                     BaseStage::Undock => UNDOCK,
-                    BaseStage::Crossing => CROSSING,
-                    BaseStage::Egress => EGRESS,
+                    BaseStage::Outbound => OUTBOUND,
                     BaseStage::Climb => CLIMB,
                 };
                 (stage, length)
@@ -363,95 +330,73 @@ struct Frame {
     radius: f64,
 }
 
-/// Where the tunnel ends and the bay begins, metres in from the mouth.
-pub const fn tunnel_end() -> f64 {
-    FUNNEL + TUNNEL_LENGTH
+/// Where the habitat ends and the bay begins, metres in from the mouth.
+pub const fn hab_end() -> f64 {
+    HAB_START + HAB_LENGTH
 }
 
-/// The world's far wall, metres in from the mouth, and the middle of the
-/// airlock in it (as long as the near one, on the port's line).
-pub const fn far_wall() -> f64 {
-    tunnel_end() + CRADLE + WORLD_LENGTH
-}
-pub const fn far_lock() -> f64 {
-    far_wall() + SEGMENT * LOCK_SEGMENTS as f64 * 0.5
+/// Where the cradle is, metres in.
+pub const fn cradle_z() -> f64 {
+    hab_end() + CRADLE
 }
 
-/// How far back along the world the scene is drawn with the ship `z`
-/// metres in (in the near frame): a whole number of `FOLD`s, none until
-/// it is well clear of the port.
-pub fn fold(z: f64) -> f64 {
-    let past = z - (tunnel_end() + CRADLE + FOLD_FROM);
-    if past <= 0.0 {
-        0.0
+/// How far in the ship is `local` seconds into the way in: slowing through
+/// the airlock as its inner doors open, then across the habitat to the bay.
+pub fn inbound_z(local: f64) -> f64 {
+    if local < LOCK_TIME {
+        ease(0.0, MOUTH_SPEED, LOCK_STOP, LOCK_SPEED, LOCK_TIME, local)
     } else {
-        (past / FOLD).floor() * FOLD
+        ease(
+            LOCK_STOP,
+            LOCK_SPEED,
+            hab_end(),
+            BAY_SPEED,
+            TUNNEL - LOCK_TIME,
+            local - LOCK_TIME,
+        )
     }
 }
 
-/// How far the ship has come `local` seconds into the crossing, metres
-/// past where it set out: its speed eased up from the creep to a cruise
-/// over `RAMP` seconds, held, and eased down to `WALL_SPEED` for the lock.
-pub fn crossing_way(local: f64) -> f64 {
-    let length = far_wall() - 300.0 - (tunnel_end() + CRADLE + CREEP);
-    let cruise = (length - (CREEP_SPEED + WALL_SPEED) * RAMP * 0.5) / (CROSSING - RAMP);
-    // The distance under a speed eased from `v0` to `v1` over `RAMP`, `t`
-    // seconds into it (the integral of a smoothstep).
-    let ramp = |v0: f64, v1: f64, t: f64| {
-        let s = (t / RAMP).clamp(0.0, 1.0);
-        v0 * t + (v1 - v0) * RAMP * (s * s * s - 0.5 * s * s * s * s)
-    };
-    let t = local.clamp(0.0, CROSSING);
-    let up = ramp(CREEP_SPEED, cruise, t.min(RAMP));
-    let held = cruise * (t.min(CROSSING - RAMP) - RAMP).max(0.0);
-    let down = if t > CROSSING - RAMP {
-        ramp(cruise, WALL_SPEED, t - (CROSSING - RAMP))
-    } else {
-        0.0
-    };
-    up + held + down
-}
-
-/// Whether the scene is in the frame of the far side's mouth: from when
-/// the far lock is sealed on.
-pub fn far_side(stage: BaseStage, local: f64) -> bool {
-    match stage {
-        BaseStage::Egress => local >= FLIP,
-        BaseStage::Climb => true,
-        _ => false,
-    }
-}
-
-/// Where the ship is in the far lock's chamber `local` seconds into the way
-/// out, before the scene turns (in the near frame): coming in from the
-/// world at `WALL_SPEED` to a stop in its middle.
-fn far_depth(local: f64) -> f64 {
+/// How far in the ship is `local` seconds into the way out.
+pub fn outbound_z(local: f64) -> f64 {
     ease(
-        far_wall() - 300.0,
-        WALL_SPEED,
-        far_lock(),
+        cradle_z() - BACK_OUT,
         0.0,
-        FAR_STOPPED,
+        0.0,
+        -EXIT_SPEED,
+        OUTBOUND,
         local,
     )
 }
 
-/// The tunnel's line: how far to the right at depth `z`, metres, and how
-/// fast that changes with depth. Straight down the funnel, then an S-bend
-/// along the tunnel, so its far end is never in view.
-pub fn bend(z: f64) -> (f64, f64) {
-    let z = z - FUNNEL;
-    if z <= 0.0 {
-        return (0.0, 0.0);
+/// How far below the axis the ship flies at depth `z` on the way in: down
+/// over the city once clear of the end wall, up again for the bay.
+pub fn dip(z: f64) -> f64 {
+    DIP * smoothstep(HAB_START + 250.0, HAB_START + 1900.0, z)
+        * (1.0 - smoothstep(hab_end() - 2000.0, hab_end() - 450.0, z))
+}
+
+/// On the way out, `u` of the way along: how far it has turned toward the
+/// second band, 0..1.
+pub fn roll_out(u: f64) -> f64 {
+    smoothstep(0.08, 0.38, u) * (1.0 - smoothstep(0.6, 0.8, u))
+}
+
+/// How far open the airlock's doors are, 0..1, the outer and the inner, with
+/// the ship at `z` in `stage`: the outer opened on the way down the corridor
+/// and the inner in the airlock; the outer shut while the ship is inside, and
+/// opened again ahead of it on its way out.
+pub fn doors(stage: BaseStage, z: f64) -> [f64; 2] {
+    match stage {
+        BaseStage::Approach => [smoothstep(-22_000.0, -6000.0, z), 0.0],
+        BaseStage::Tunnel => [1.0, smoothstep(DOOR - 50.0, LOCK_STOP - 200.0, z)],
+        BaseStage::Berth | BaseStage::Service | BaseStage::Undock => [0.0, 1.0],
+        BaseStage::Outbound => [
+            1.0 - smoothstep(HAB_START + 150.0, HAB_START + 1500.0, z),
+            1.0,
+        ],
+        BaseStage::Climb => [1.0, 1.0],
     }
-    if z >= TUNNEL_LENGTH {
-        return (BEND, 0.0);
-    }
-    let a = std::f64::consts::TAU * z / TUNNEL_LENGTH;
-    (
-        BEND * (z / TUNNEL_LENGTH - a.sin() / std::f64::consts::TAU),
-        BEND / TUNNEL_LENGTH * (1.0 - a.cos()),
-    )
 }
 
 /// A cubic from `p0` at speed `v0` to `p1` at speed `v1` over `length`
@@ -465,38 +410,6 @@ fn ease(p0: f64, v0: f64, p1: f64, v1: f64, length: f64, local: f64) -> f64 {
         s * s * s - s * s,
     );
     h00 * p0 + h10 * v0 * length + h01 * p1 + h11 * v1 * length
-}
-
-/// Seconds into the airlock stage: the ship stopped in the lock, the outer
-/// door shut, and the inner door begun to open and open.
-const LOCK_STOPPED: f64 = 7.0;
-const LOCK_SHUT: f64 = 9.0;
-const LOCK_OPENING: f64 = 10.5;
-
-/// Metres in from the mouth `local` seconds into the airlock stage: down
-/// the entrance, slowing to a stop in the lock.
-pub(super) fn lock_depth(local: f64) -> f64 {
-    ease(0.0, MOUTH_SPEED, LOCK, 0.0, LOCK_STOPPED, local)
-}
-
-/// How far open the airlock's doors are, 0..1, the outer and the inner:
-/// the outer open and the inner shut until the ship is in; shut behind it,
-/// then the inner opened, and so through the visit; both open for the way
-/// out.
-pub fn doors(stage: BaseStage, local: f64) -> [f64; 2] {
-    match stage {
-        BaseStage::Approach | BaseStage::Climb => [1.0, 0.0],
-        BaseStage::Airlock => [
-            1.0 - smoothstep(LOCK_STOPPED - 1.0, LOCK_SHUT, local),
-            smoothstep(LOCK_OPENING, AIRLOCK - 0.5, local),
-        ],
-        // The far lock's, as the near one's: the door toward space first,
-        // the world's second. Sealed behind the ship, the scene turned, and
-        // the door to the far entrance opened.
-        BaseStage::Egress if local < FLIP => [0.0, 1.0 - smoothstep(FAR_STOPPED, FAR_SHUT, local)],
-        BaseStage::Egress => [smoothstep(FAR_OPENING, FAR_OPEN, local), 0.0],
-        _ => [0.0, 1.0],
-    }
 }
 
 /// Metres to the mouth `local` seconds into the final approach: falling
@@ -539,7 +452,7 @@ pub(super) struct Placed {
 }
 
 /// A moment of a visit to a starbase as its interior is drawn
-/// (`interior.rs`): where the camera is in the base's frame, metres (the
+/// (`starbase`): where the camera is in the base's frame, metres (the
 /// mouth at the origin, +z in, +y up, +x right), and that frame's axes in
 /// the world; the stage, how far into it and into the whole visit; whether
 /// the interior is drawn in place of the system; and what moves in it.
@@ -563,16 +476,8 @@ pub struct BaseScene {
     pub traffic: Option<[f64; 4]>,
     /// The hull's shudder as the clamps close and let go, 0..1.
     pub shake: f64,
-    /// How far open the airlock's doors are, the outer and the inner: the
-    /// near lock's, or through the crossing and into the way out the far
-    /// lock's, the door toward space first.
+    /// How far open the airlock's doors are, the outer and the inner.
     pub doors: [f64; 2],
-    /// Whether this is the far side's frame (`far_side`).
-    pub far: bool,
-    /// How far back along the world the scene is drawn (`fold`): `ship` is
-    /// that much short of where the ship truly is, and everything placed
-    /// at a true depth is drawn that much short of it.
-    pub fold: f64,
     /// The world under the base: its radius, and how deep its centre lies
     /// below the mouth (+z), metres; what orbits it (`starbase::orbiters`).
     pub world: f64,
@@ -612,22 +517,6 @@ impl Tour {
             sub(self.orbit_rel(stop, t + h), self.orbit_rel(stop, t - h)),
             0.5 / h,
         )
-    }
-
-    /// The frame of the near mouth, or of the far one: the near turned
-    /// about its up, on the far side of the base.
-    fn frame_for(&self, base: &Base, far: bool) -> Frame {
-        let f = self.base_frame(base);
-        if far {
-            Frame {
-                out: scale(f.out, -1.0),
-                up: f.up,
-                right: scale(f.right, -1.0),
-                radius: f.radius,
-            }
-        } else {
-            f
-        }
     }
 
     /// The base's frame: the mouth faces where the orbit is as the ship
@@ -679,7 +568,7 @@ impl Tour {
     /// base at `stop` (`t` into the visit).
     fn base_place(&self, stop: Stop, stage: BaseStage, local: f64, t: f64) -> Pose {
         let base = self.base_at(stop);
-        let frame = self.frame_for(base, far_side(stage, local));
+        let frame = self.base_frame(base);
         let centre = self.system.centre(stop, t);
         let inward = scale(frame.out, -1.0);
         let at = |rel: [f64; 3]| add(centre, rel);
@@ -689,11 +578,7 @@ impl Tour {
             forward: normalize(Self::inside_dir(&frame, d)),
             up: frame.up,
         };
-        let tunnel = |z: f64, sense: f64| {
-            let (x, slope) = bend(z);
-            placed([x, 0.0, z], [slope * sense, 0.0, sense])
-        };
-        let cradle_z = tunnel_end() + CRADLE;
+        let cradle_z = cradle_z();
         match stage {
             BaseStage::Approach => {
                 let align = base.align_at();
@@ -729,58 +614,52 @@ impl Tour {
                     up: frame.up,
                 }
             }
-            BaseStage::Airlock => tunnel(lock_depth(local), 1.0),
             BaseStage::Tunnel => {
-                tunnel(ease(LOCK, 0.0, tunnel_end(), BAY_SPEED, TUNNEL, local), 1.0)
+                // In along the axis, then low over the first band and up
+                // again into the bay; the nose following the line, a little
+                // down while low.
+                let z = inbound_z(local);
+                let h = 2.0;
+                let slope = (dip(z + h) - dip(z - h)) / (2.0 * h);
+                let low = dip(z) / DIP;
+                placed([0.0, -dip(z), z], [0.0, -slope - 0.07 * low, 1.0])
             }
             BaseStage::Berth => {
-                let u = local / BERTH;
-                let z = ease(tunnel_end(), BAY_SPEED, cradle_z, 0.0, BERTH, local);
-                placed(
-                    [BEND, -CRADLE_DROP * smoothstep(0.5, 1.0, u), z],
-                    [0.0, 0.0, 1.0],
-                )
+                let z = ease(hab_end(), BAY_SPEED, cradle_z, 0.0, BERTH, local);
+                placed([0.0, 0.0, z], [0.0, 0.0, 1.0])
             }
-            BaseStage::Service => placed([BEND, -CRADLE_DROP, cradle_z], [0.0, 0.0, 1.0]),
+            BaseStage::Service => placed([0.0, 0.0, cradle_z], [0.0, 0.0, 1.0]),
             BaseStage::Undock => {
-                // Lifted out of the cradle, clear of the clamps, and on.
+                // Backed out of the cradle, then turned about, to the left.
                 let u = local / UNDOCK;
-                let rise = smoothstep(0.05, 0.6, u);
-                let z = ease(cradle_z, 0.0, cradle_z + CREEP, CREEP_SPEED, UNDOCK, local);
+                let back = smoothstep(0.0, 0.5, u);
+                let yaw = std::f64::consts::PI * smoothstep(0.35, 1.0, u);
                 placed(
-                    [BEND, -CRADLE_DROP + (CRADLE_DROP + LIFT) * rise, z],
-                    [0.0, 0.0, 1.0],
+                    [0.0, 0.0, cradle_z - BACK_OUT * back],
+                    [-yaw.sin(), 0.0, yaw.cos()],
                 )
             }
-            BaseStage::Crossing => {
-                // On along the axis through the whole of the world, at a
-                // cruise in its middle, slowing to the far wall's lock;
-                // easing down to its line on the way.
-                let z = cradle_z + CREEP + crossing_way(local);
-                let y = LIFT * (1.0 - smoothstep(CROSSING - 20.0, CROSSING, local));
-                placed([BEND, y, z], [0.0, 0.0, 1.0])
-            }
-            BaseStage::Egress if local < FLIP => {
-                placed([BEND, 0.0, far_depth(local)], [0.0, 0.0, 1.0])
-            }
-            BaseStage::Egress => {
-                // Turned: in the near lock's place on the far side, facing
-                // out, up the entrance and out of the mouth.
-                let z = ease(
-                    LOCK,
-                    0.0,
-                    0.0,
-                    -EXIT_SPEED,
-                    EGRESS - FAR_OPENING,
-                    local - FAR_OPENING,
-                );
-                placed([0.0, 0.0, z], [0.0, 0.0, -1.0])
+            BaseStage::Outbound => {
+                // Back along the axis, drifting out over the second band and
+                // turning so that it lies below, then back to the axis and
+                // level for the airlock.
+                let u = local / OUTBOUND;
+                let r = roll_out(u);
+                let angle = std::f64::consts::FRAC_PI_2 + ROLL_OUT * r;
+                let up_b = [angle.cos(), angle.sin(), 0.0];
+                let z = outbound_z(local);
+                let p = [-up_b[0] * DRIFT * r, -up_b[1] * DRIFT * r, z];
+                Pose {
+                    position: at(Self::inside_rel(&frame, p)),
+                    forward: normalize(Self::inside_dir(&frame, [0.0, 0.0, -1.0])),
+                    up: normalize(Self::inside_dir(&frame, up_b)),
+                }
             }
             BaseStage::Climb => {
-                // Out of the far mouth, up and round the base to the orbit
-                // as it would be had the ship never left it: along a great
-                // circle from the far mouth's way out to the orbit's, high
-                // over the surface in the middle.
+                // Out of the mouth, up and round the base to the orbit as it
+                // would be had the ship never left it: along a great circle
+                // from the mouth's way out to the orbit's, high over the
+                // surface in the middle.
                 let (_, end) = self.base_span(stop, BaseStage::Climb);
                 let p1 = self.orbit_rel(stop, end);
                 let r1 = length(p1);
@@ -817,13 +696,9 @@ impl Tour {
     /// base at `stop` (`t` into the visit), and the interior as drawn then.
     pub(super) fn base_view(&self, stop: Stop, stage: BaseStage, local: f64, t: f64) -> Placed {
         let base = self.base_at(stop);
-        let far = far_side(stage, local);
-        let frame = self.frame_for(base, far);
+        let frame = self.base_frame(base);
         let pose = self.base_place(stop, stage, local, t);
-        let mut ship = self.to_base(&frame, base.stop, pose.position, t);
-        // Drawn back along the world while deep in it (`fold`).
-        let fold = if far { 0.0 } else { fold(ship[2]) };
-        ship[2] -= fold;
+        let ship = self.to_base(&frame, base.stop, pose.position, t);
         // Inside from where the funnel fills the view, down and back up.
         let reach = if stage == BaseStage::Climb {
             INSIDE_UNTIL
@@ -855,6 +730,7 @@ impl Tour {
             BaseStage::Undock => 0.6 * thud(0.3),
             _ => 0.0,
         };
+        let doors = doors(stage, ship[2]);
         Placed {
             position: pose.position,
             forward: pose.forward,
@@ -867,17 +743,12 @@ impl Tour {
                 local,
                 clock: t - start,
                 inside,
-                sky: inside
-                    && heading[2] < 0.3
-                    && ship[2] < FUNNEL + 1500.0
-                    && doors(stage, local)[0] > 0.0,
+                sky: inside && heading[2] < 0.3 && doors[0] > 0.0,
                 sun,
                 seed: self.system.seed,
                 traffic: self.traffic_at(base, &frame, stage, local, t),
                 shake,
-                doors: doors(stage, local),
-                far,
-                fold,
+                doors,
                 world: self.world(stop).radius / METRE,
                 centre: frame.radius / METRE,
             },
@@ -977,10 +848,35 @@ mod tests {
         assert!((speed - MOUTH_SPEED).abs() < 1.0, "{speed}");
         let start = (closing(0.0) - closing(h)) / h;
         assert!((start - corridor_speed()).abs() < 2.0, "{start}");
-        // The tunnel's bend starts and ends straight.
-        assert_eq!(bend(0.0), (0.0, 0.0));
-        assert_eq!(bend(FUNNEL), (0.0, 0.0));
-        assert!(bend(FUNNEL + TUNNEL_LENGTH * 0.5).1 > 0.0);
-        assert!((bend(tunnel_end() - 1e-6).0 - BEND).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_way_through_the_habitat_is_smooth_and_the_doors_open_ahead() {
+        // In: from the mouth at speed, through the lock, to the bay's door.
+        assert!(inbound_z(0.0).abs() < 1e-6);
+        assert!((inbound_z(LOCK_TIME) - LOCK_STOP).abs() < 1e-6);
+        assert!((inbound_z(TUNNEL) - hab_end()).abs() < 1e-6);
+        assert!(outbound_z(OUTBOUND).abs() < 1e-6);
+        let h = 0.05;
+        let mut t = 0.0;
+        while t < TUNNEL - h {
+            assert!(inbound_z(t + h) > inbound_z(t), "back at {t:.2}");
+            // Never through a door that is not open yet.
+            let z = inbound_z(t);
+            if z > LOCK - 40.0 {
+                assert_eq!(doors(BaseStage::Tunnel, z), [1.0, 1.0], "at {z:.0} m");
+            }
+            t += h;
+        }
+        t = 0.0;
+        while t < OUTBOUND - h {
+            assert!(outbound_z(t + h) <= outbound_z(t) + 1e-9, "back at {t:.2}");
+            let z = outbound_z(t);
+            if z < DOOR + 100.0 {
+                assert_eq!(doors(BaseStage::Outbound, z)[0], 1.0, "at {z:.0} m");
+            }
+            t += h;
+        }
+        assert_eq!(doors(BaseStage::Approach, 0.0), [1.0, 0.0]);
     }
 }

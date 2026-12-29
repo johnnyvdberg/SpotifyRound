@@ -91,7 +91,31 @@ const HISTORY_DEPTH: usize = 16;
 /// Further into a track than this, Spotify restarts it instead of skipping back.
 const PREVIOUS_RESTART_MS: u64 = 3_000;
 
+/// `spotify-round benchmark`: the display with nothing on it but the
+/// benchmark, which starts by itself, and quits when its report is written.
+/// An error if there is no whole report.
+pub fn benchmark(settings: Settings) -> Result<()> {
+    let (done, ended) = std::sync::mpsc::channel();
+    start(settings, Some(done))?;
+    let outcome = ended
+        .try_recv()
+        .context("the window closed before the benchmark was done")?;
+    let report = outcome.report.context("the report could not be written")?;
+    println!("{}", report.display());
+    anyhow::ensure!(!outcome.aborted, "the benchmark was stopped before its end");
+    Ok(())
+}
+
 pub fn run(settings: Settings) -> Result<()> {
+    start(settings, None)
+}
+
+/// The display; `benchmark` is told how the benchmark went, where that is
+/// all it is to do.
+fn start(
+    settings: Settings,
+    benchmark: Option<std::sync::mpsc::Sender<crate::diagnostics::Outcome>>,
+) -> Result<()> {
     let graphics = gpu::install()?;
     let window = ui::create_window(settings.fullscreen, settings.show_fps)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -105,6 +129,7 @@ pub fn run(settings: Settings) -> Result<()> {
         settings,
         runtime.handle().clone(),
         graphics.clone(),
+        benchmark,
     )?);
     shared.bind(&window);
     visuals::spawn(
@@ -121,7 +146,7 @@ pub fn run(settings: Settings) -> Result<()> {
     );
 
     runtime.block_on(shared.bootstrap());
-    {
+    if shared.benchmark.is_none() {
         let weak = Arc::downgrade(&shared);
         crate::home_assistant::spawn(
             runtime.handle(),
@@ -153,6 +178,8 @@ pub fn run(settings: Settings) -> Result<()> {
 
 struct Shared {
     ui: slint::Weak<AppWindow>,
+    /// Set if the app only runs the benchmark: whom to tell how it went.
+    benchmark: Option<std::sync::mpsc::Sender<crate::diagnostics::Outcome>>,
     settings: Settings,
     rt: Handle,
     source: Option<Source>,
@@ -266,7 +293,8 @@ struct IdleState {
     stopped_since: Option<Instant>,
     /// Opened by the downward swipe.
     manual: bool,
-    /// The scene picked after that swipe, until the visualizer takes it up.
+    /// The scene picked after that swipe, or at start-up for the first time
+    /// it shows, until the visualizer takes it up.
     chosen: Option<Scene>,
     /// Closed by a tap; sticks until playback resumes.
     dismissed: bool,
@@ -963,8 +991,12 @@ impl Shared {
         settings: Settings,
         rt: Handle,
         graphics: gpu::Graphics,
+        benchmark: Option<std::sync::mpsc::Sender<crate::diagnostics::Outcome>>,
     ) -> Result<Self> {
-        let (source, auth, initial_auth) = if settings.mock {
+        let (source, auth, initial_auth) = if benchmark.is_some() {
+            // Nothing playing, and nothing asked of Spotify.
+            (None, None, AUTH_READY)
+        } else if settings.mock {
             (Some(Source::Mock(Mock::new())), None, AUTH_READY)
         } else {
             match settings.client_id.clone() {
@@ -986,14 +1018,27 @@ impl Shared {
             }
         };
 
+        // The first screensaver's scene, drawn now: it is then built first and
+        // there when wanted. Drawn when the screensaver comes up, seconds after
+        // start-up, it would be whichever scene was built by then: the globe.
+        // The benchmark's begins, like every run of it, with the first.
+        let first = if benchmark.is_some() {
+            Scene::ALL[0]
+        } else {
+            Scene::random(0)
+        };
+        let mut model = Model::new();
+        model.idle.chosen = Some(first);
+
         Ok(Self {
             ui,
+            benchmark,
             settings,
             rt,
             source,
             auth,
             artwork: Artwork::new()?,
-            state: Mutex::new(Model::new()),
+            state: Mutex::new(model),
             motion: Mutex::new(Motion::new()),
             last_tick: Mutex::new(Instant::now()),
             poke: Notify::new(),
@@ -1002,7 +1047,7 @@ impl Shared {
             visualizer_active: Arc::new(AtomicBool::new(false)),
             asleep: AtomicBool::new(false),
             awake: tokio::sync::watch::Sender::new(true),
-            idle_scene: Arc::new(AtomicUsize::new(0)),
+            idle_scene: Arc::new(AtomicUsize::new(first.index())),
             idle_scenes: Arc::new(AtomicU64::new(0)),
             idle_travel: Arc::new(AtomicI64::new(0)),
             idle_orders: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -1216,6 +1261,11 @@ impl Shared {
             ui.set_auth_state(self.initial_auth, "");
         }
 
+        if self.benchmark.is_some() {
+            self.show_player();
+            self.run_diagnostics();
+            return;
+        }
         match self.initial_auth {
             AUTH_READY => self.start_session(),
             AUTH_NO_CLIENT_ID => tracing::warn!(
@@ -1227,6 +1277,12 @@ impl Shared {
     }
 
     fn start_session(self: &Arc<Self>) {
+        self.show_player();
+        self.start_polling();
+        self.poke.notify_one();
+    }
+
+    fn show_player(self: &Arc<Self>) {
         {
             let mut model = self.lock();
             model.screen = SCREEN_NOW;
@@ -1244,9 +1300,6 @@ impl Shared {
                 }
             });
         });
-
-        self.start_polling();
-        self.poke.notify_one();
     }
 
     fn start_polling(self: &Arc<Self>) {
@@ -2453,13 +2506,20 @@ impl Shared {
     fn run_diagnostics(self: &Arc<Self>) {
         let dir = crate::diagnostics::folder_for(&self.settings.config_file());
         *self.diagnose.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(crate::diagnostics::Request { dir });
+            Some(crate::diagnostics::Request {
+                dir,
+                done: self.benchmark.clone(),
+            });
         self.show_visualizer(0);
     }
 
     /// A tap on the visuals: back to the player, and stay there until playback
     /// changes.
     fn dismiss_visualizer(self: &Arc<Self>) {
+        // Nor does a tap stop a benchmark that is all the app runs.
+        if self.benchmark.is_some() {
+            return;
+        }
         // A benchmark asked for and not yet begun (the scenes still
         // building) is forgotten, not run at the next screensaver.
         self.diagnose

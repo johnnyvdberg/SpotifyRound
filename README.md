@@ -26,8 +26,9 @@ Spotify **Premium** account.
 - **Playlists** and **queue** screens, navigated by swiping; tap to play.
 - **Idle visualisers** when nothing plays: a rotating [Earth](docs/globe.md), the
   [Nautilus](docs/nautilus.md)' undersea voyage, a [tour of invented star systems](docs/solar.md),
-  a night at the [telescope](docs/observatory.md) and pond life under a
-  [microscope](docs/microscope.md), with a now-playing card over each.
+  a night at the [telescope](docs/observatory.md), pond life under a
+  [microscope](docs/microscope.md) and the sea through a ship's [porthole](docs/porthole.md),
+  with a now-playing card over each.
 - **Demo mode** (`--mock`) that needs no Spotify account, for developing on a laptop.
 - **Login from a phone** by QR code (PKCE OAuth), or from the command line.
 - **Home Assistant** over MQTT: a Display switch to sleep and wake it and a Shut down button, so a
@@ -40,7 +41,7 @@ The full list, with the details of each screen, is in [docs/features.md](docs/fe
 | Page | What it covers |
 | --- | --- |
 | [docs/features.md](docs/features.md) | Every feature and how the player behaves |
-| [docs/globe.md](docs/globe.md) · [docs/nautilus.md](docs/nautilus.md) · [docs/solar.md](docs/solar.md) · [docs/observatory.md](docs/observatory.md) · [docs/microscope.md](docs/microscope.md) | The five idle scenes |
+| [docs/globe.md](docs/globe.md) · [docs/nautilus.md](docs/nautilus.md) · [docs/solar.md](docs/solar.md) · [docs/observatory.md](docs/observatory.md) · [docs/microscope.md](docs/microscope.md) · [docs/porthole.md](docs/porthole.md) | The six idle scenes |
 | [docs/architecture.md](docs/architecture.md) | Source layout, threading, the shared wgpu device, rendering choices for the Pi |
 | [docs/benchmarking.md](docs/benchmarking.md) | Measuring GPU cost, the shader-db check, screenshot and benchmark tests |
 
@@ -115,6 +116,19 @@ ssh -t <user>@<pi> 'cd spotify-round/target/release && mv spotify-round.new spot
 `--tests` also builds the test binary, `target/pi/spotify-round-tests`, to run the benchmarks on the
 Pi without a Rust toolchain there, for example `./spotify-round-tests dive3d::tests::frame_time
 --ignored --nocapture`. Arguments after `--` go to cargo: `deploy/build-for-pi.sh -- --features kms`.
+
+### Builds from CI
+
+Every push that touches the code is also built for the Pi on GitHub's arm64 runners, in the same
+Debian 13 container (`.github/workflows/pi-build.yml`): the app and the test binary, kept for two
+weeks as the run's artifact `spotify-round-pi`. On the Pi, with the GitHub CLI signed in
+(`gh auth login`), fetch the build of the checkout's commit into `target/pi/` instead of building:
+
+```bash
+deploy/fetch-pi-build.sh            # the build of HEAD, once CI has finished it
+deploy/fetch-pi-build.sh --latest   # or the newest successful build of the branch
+deploy/benchmark.sh                 # measure it, hands off (docs/benchmarking.md)
+```
 
 Debug builds are usable too: `Cargo.toml` keeps the app at `opt-level = 1` with line tables but
 optimizes every dependency (`opt-level = 2`). Unoptimized Slint/Skia/wgpu cannot repaint a
@@ -467,7 +481,7 @@ Handy environment variables:
 | `SLINT_FULLSCREEN` | `1` to start full screen (the app already does, unless run with `--windowed`) |
 | `SLINT_SCALE_FACTOR` | Render the 1080 px design at another physical size |
 | `SPOTIFY_ROUND_LOG` | `tracing` filter, e.g. `spotify_round=debug` |
-| `SPOTIFY_ROUND_SCENE` | `globe`, `nautilus`, `solar`, `observatory` or `microscope`: show that idle scene from the start |
+| `SPOTIFY_ROUND_SCENE` | `globe`, `nautilus`, `solar`, `observatory`, `microscope` or `porthole`: show that idle scene from the start |
 | `SPOTIFY_ROUND_FULL_SPEED` | Render as fast as possible and log the frame rate |
 | `WGPU_BACKEND` | `vulkan` or `gl` |
 
