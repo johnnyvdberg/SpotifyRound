@@ -624,7 +624,7 @@ impl Observatory {
             }),
             None,
             None,
-            None,
+            &[],
         );
         Ok(Self {
             lens,

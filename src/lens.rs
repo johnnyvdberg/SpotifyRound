@@ -35,6 +35,8 @@ const SLOTS: usize = crate::visuals::SLOTS;
 const SIDES: u32 = 16;
 /// What a baked layer is kept in: linear light, soft or bright.
 const BAKE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// What an outlook is kept in: half as much to store and to sample.
+const OUTLOOK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 
 /// `OUTSIDE` in `prelude.wgsl` as `encode` writes it: what the corners
 /// outside the polygon are cleared to.
@@ -86,12 +88,13 @@ struct Outside {
 
 /// What is drawn over the frame, in its pass: small quads, instanced
 /// (`vertex`), each redoing the frame's pixels where something on the glass
-/// changes them (`entry`, one pipeline for each of `variants`), so no other
-/// pixel pays for looking.
+/// changes them, or laid over them by its alpha (`blend`), so no other pixel
+/// pays for looking. One pipeline.
 pub struct Overlay<'a> {
     pub vertex: &'a str,
     pub entry: &'a str,
-    pub variants: &'a [&'a [(&'a str, f64)]],
+    pub blend: bool,
+    pub constants: &'a [(&'a str, f64)],
 }
 
 /// What to draw a frame with: the frame's pipeline, the layer's shapes (a
@@ -158,8 +161,8 @@ impl Lens {
     /// a texture its parts' entry points draw into ([`Lens::bake`]) and
     /// `fs_main` reads at bindings 1 and 2; without,
     /// they are bound to a texel that is never read. With `layer`, the
-    /// layer's texture at binding 3, likewise; with `outlook`, its at 4. `overlay` is
-    /// drawn over the frame.
+    /// layer's texture at binding 3, likewise; with `outlook`, its at 4. `overlays`
+    /// are drawn over the frame.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         gpu: &Graphics,
@@ -170,7 +173,7 @@ impl Lens {
         bake: Option<Baking>,
         layer: Option<Layering>,
         outlook: Option<Outlook>,
-        overlay: Option<Overlay>,
+        overlays: &[Overlay],
     ) -> Self {
         let device = &gpu.device;
         // A test can try a shader without building it in.
@@ -436,7 +439,7 @@ impl Lens {
             let view = texture(
                 label,
                 [outlook.side, outlook.side],
-                BAKE_FORMAT,
+                OUTLOOK_FORMAT,
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             );
             let pipelines = outlook
@@ -448,7 +451,7 @@ impl Lens {
                         &format!("{label} {} #{i}", outlook.entry),
                         "vs_main",
                         outlook.entry,
-                        BAKE_FORMAT,
+                        OUTLOOK_FORMAT,
                         None,
                         constants,
                     )
@@ -460,19 +463,28 @@ impl Lens {
                 view,
             }
         });
-        let over = overlay.map_or_else(Vec::new, |overlay| {
-            let made = overlay.variants.iter().enumerate().map(|(i, constants)| {
+        let over = overlays
+            .iter()
+            .enumerate()
+            .map(|(i, overlay)| {
                 pipeline(
                     &format!("{label} {} #{i}", overlay.entry),
                     overlay.vertex,
                     overlay.entry,
                     wgpu::TextureFormat::Rgba8Unorm,
-                    None,
-                    constants,
+                    overlay.blend.then_some(wgpu::BlendState {
+                        color: wgpu::BlendState::ALPHA_BLENDING.color,
+                        // The frame stays opaque.
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    overlay.constants,
                 )
-            });
-            made.collect()
-        });
+            })
+            .collect();
         let bind_group = group(
             baked,
             layer.as_ref().map_or(&stand_in, |l| &l.view),

@@ -574,7 +574,7 @@ impl Microscope {
             None,
             None,
             None,
-            None,
+            &[],
         );
         Ok(Self {
             lens,

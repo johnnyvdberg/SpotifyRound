@@ -841,13 +841,23 @@ struct Pipeline {
 }
 
 /// The lens' pipelines a [`Pipeline`] is drawn with: the frame's, the
-/// outlook's if it has one, and the drops' if there are any.
+/// outlook's if it has one, and that of what is over the frame.
 #[derive(Clone, Copy, Debug)]
 struct DrawnWith {
     glass: usize,
     outside: Option<usize>,
-    drops: Option<usize>,
+    over: Option<(Over, usize)>,
 }
+
+/// What is drawn over the frame: the drops on the glass, or the snow outside.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Over {
+    Drops,
+    Flakes,
+}
+
+/// The cells `vs_flake` looks for a flake in, over its three depths.
+const FLAKES: u32 = 21 * 21 + 38 * 38 + 55 * 55;
 
 impl Pipeline {
     /// The pipelines that come up: for each condition, what of the sky is
@@ -1241,13 +1251,13 @@ impl Porthole {
         // Each kind of glass and each outlook once, however many share it.
         let mut glasses: Vec<Pipeline> = Vec::new();
         let mut outlooks: Vec<Pipeline> = Vec::new();
-        let mut overlays: Vec<Pipeline> = Vec::new();
-        let once = |list: &mut Vec<Pipeline>, p: Pipeline| {
-            list.iter().position(|&q| q == p).unwrap_or_else(|| {
+        let mut overlays: Vec<(Over, Pipeline)> = Vec::new();
+        fn once<T: PartialEq>(list: &mut Vec<T>, p: T) -> usize {
+            list.iter().position(|q| *q == p).unwrap_or_else(|| {
                 list.push(p);
                 list.len() - 1
             })
-        };
+        }
         let drawn_with: Vec<DrawnWith> = pipelines
             .iter()
             .map(|p| {
@@ -1258,7 +1268,14 @@ impl Porthole {
                 DrawnWith {
                     glass: once(&mut glasses, p.glass()),
                     outside: p.outside().map(|o| once(&mut outlooks, o)),
-                    drops: p.drops.then(|| once(&mut overlays, wet)),
+                    over: if p.drops {
+                        Some((Over::Drops, once(&mut overlays, (Over::Drops, wet))))
+                    } else if p.condition == Condition::Snow {
+                        let flakes = (Over::Flakes, p.glass());
+                        Some((Over::Flakes, once(&mut overlays, flakes)))
+                    } else {
+                        None
+                    },
                 }
             })
             .collect();
@@ -1266,8 +1283,25 @@ impl Porthole {
         let glasses: Vec<&[(&str, f64)]> = glasses.iter().map(|c| &c[..]).collect();
         let outlooks: Vec<_> = outlooks.iter().map(|p| p.constants()).collect();
         let outlooks: Vec<&[(&str, f64)]> = outlooks.iter().map(|c| &c[..]).collect();
-        let overlays: Vec<_> = overlays.iter().map(|p| p.constants()).collect();
-        let overlays: Vec<&[(&str, f64)]> = overlays.iter().map(|c| &c[..]).collect();
+        let overlays: Vec<_> = overlays
+            .iter()
+            .map(|(what, p)| (*what, p.constants()))
+            .collect();
+        let overlays: Vec<_> = overlays
+            .iter()
+            .map(|(what, constants)| {
+                let (vertex, entry) = match what {
+                    Over::Drops => ("vs_drop", "fs_drop"),
+                    Over::Flakes => ("vs_flake", "fs_flake"),
+                };
+                crate::lens::Overlay {
+                    vertex,
+                    entry,
+                    blend: *what == Over::Flakes,
+                    constants,
+                }
+            })
+            .collect();
         let lens = Lens::new(
             gpu,
             "Porthole",
@@ -1292,11 +1326,7 @@ impl Porthole {
                 variants: &outlooks,
                 side: crate::lens::SIZE,
             }),
-            Some(crate::lens::Overlay {
-                vertex: "vs_drop",
-                entry: "fs_drop",
-                variants: &overlays,
-            }),
+            &overlays,
         );
         Ok(Self {
             lens,
@@ -1418,13 +1448,17 @@ impl Porthole {
         };
         params.bake[0] = -baked;
         params.strip[0] = drift - baked;
+        params.scene_look[0] = f32::from(u8::from(!self.drawn.is_empty()));
         let with = self.drawn_with[self.pipeline];
         let drops = self.glass.drops.len().min(params.drops.len()) as u32;
         let shot = crate::lens::Shot {
             variant: with.glass,
             shapes: &self.drawn,
             outside: with.outside,
-            over: with.drops.map(|at| (at, drops)),
+            over: with.over.map(|(what, at)| match what {
+                Over::Drops => (at, drops),
+                Over::Flakes => (at, FLAKES),
+            }),
         };
         self.lens
             .render_shot(gpu, bytemuck::bytes_of(params), frame, shot)
@@ -1766,7 +1800,12 @@ impl Porthole {
             wave_shift: [bx, bz, cx, cz],
             glint: [glint[0], glint[1], glint[2], weather.smooth],
             foam: [foam[0], foam[1], foam[2], weather.breaking],
-            rain: [rain, (clock % 1000.0) as f32, slant * 0.4, 0.0],
+            rain: [
+                rain,
+                (clock % 1000.0) as f32,
+                (slant * 0.4).cos(),
+                (slant * 0.4).sin(),
+            ],
             drops,
             green: [
                 gale.green.0,
