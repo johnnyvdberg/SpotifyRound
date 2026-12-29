@@ -19,12 +19,20 @@ struct Params {
     // bacteria swarm, how much debris, and the tissue's stain strength.
     slide: vec4<f32>,
     // Per organism, two rows: x, y, its heading's cosine and sine over its
-    // size; then kind, how far out of focus it is (an outline's half-width),
-    // phase, hue. Drawn in order, far ones first.
+    // size; then kind, how far out of focus it is (an outline's half-width in
+    // its sizes), its clock, hue. Drawn in order, far ones first.
     cells: array<vec4<f32>, 32>,
     // For each of the panel's 32 x 32 squares, row by row, which organisms
     // (a bit each) reach into it (`microscope::tiles`).
     tiles: array<vec4<u32>, 256>,
+    // Per organism, what its pixels would else each work out: its size, one
+    // over how far its outline's light spreads, how sharp it shows, and half
+    // one over how far out of focus it is.
+    focus: array<vec4<f32>, 16>,
+    // The first of the bacteria's cells in `swarm`, and of the debris'.
+    grid: vec4<f32>,
+    // One pixel in slide units; half one over a bacterium's blur, in cells.
+    fine: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Params;
@@ -69,7 +77,10 @@ fn organism(q: vec2<f32>, kind: f32, t: f32, hue: f32, blur: f32) -> Look {
         let c = clamp(q.x, -1.0, 1.0) * k;
         var d = length(vec2<f32>(q.x - c, q.y)) - b * sqrt(max(1.0 - c * c / k, 0.0));
         d += select(0.0, 0.05 * exp(-pow((q.x + 0.05) / 0.2, 2.0)), q.y > 0.0);
-        d += 0.0035 * sin(atan2(q.y, q.x) * 90.0 - t * 22.0);
+        // The cilia, where the outline is near enough to show them.
+        if (abs(d) < 6.0 * blur + 0.01) {
+            d += 0.0035 * sin(atan2(q.y, q.x) * 90.0 - t * 22.0);
+        }
         o.d = d;
         if (d < blur) {
             let pulse = 0.6 + 0.4 * sin(t * 1.4);
@@ -286,18 +297,47 @@ fn tissue(p: vec2<f32>, w: f32) -> vec3<f32> {
 }
 
 // Bacteria: rods darting about, each in its own cell of the grid.
-fn bacteria(p: vec2<f32>, w: f32) -> f32 {
-    let g = p * 60.0 + u.look.w * 1.7;
-    let cell = floor(g);
+// Here a cell's: where in it the rod is, and its heading's cosine and sine.
+fn bacterium(cell: vec2<f32>) -> vec4<f32> {
     if (hash21(cell + 1.9) > u.slide.y) {
-        return 0.0;
+        return NOTHING;
     }
     let h = hash22(cell);
     let t = u.frame.w;
-    let at = cell + 0.5 + 0.28 * vec2<f32>(sin(t * (1.0 + 2.0 * h.x) + h.y * 20.0), cos(t * (1.2 + 1.5 * h.y) + h.x * 20.0));
-    let v = rotate(g - at, h.x * TAU + t * (h.y - 0.5) * 2.0);
-    let rod = length(vec2<f32>(max(abs(v.x) - 0.12, 0.0), v.y)) - 0.05;
-    return 1.0 - smoothstep(-w * 60.0, w * 60.0, rod);
+    let at = 0.5 + 0.28 * vec2<f32>(sin(t * (1.0 + 2.0 * h.x) + h.y * 20.0), cos(t * (1.2 + 1.5 * h.y) + h.x * 20.0));
+    let turn = h.x * TAU + t * (h.y - 0.5) * 2.0;
+    return vec4<f32>(at, cos(turn), sin(turn));
+}
+
+// A speck of debris, jiggling in Brownian motion, at its own depth: where in
+// its cell it is, how far its blurred edge reaches, and half one over the
+// blur.
+fn debris(cell: vec2<f32>) -> vec4<f32> {
+    if (hash21(cell + 2.3) >= u.slide.z * select(1.0, 0.45, MODE == 1)) {
+        return NOTHING;
+    }
+    let t = u.frame.w;
+    let h = hash22(cell);
+    let jiggle = 0.06 * vec2<f32>(sin(t * 1.3 + h.x * 40.0), cos(t * 1.1 + h.y * 30.0));
+    let size = 0.0015 + 0.004 * hash21(cell + 5.1);
+    let w = u.fine.x + 0.01 * abs(hash21(cell + 8.0) * 2.0 - 1.0 - u.look.y) + u.stage.z;
+    return vec4<f32>(0.3 + 0.4 * h + jiggle, size + w, 0.5 / w);
+}
+
+// The bacteria and the debris of this frame, a texel each, so a pixel only
+// looks up the one it is near: the bacteria's cells, and right of them the
+// debris'. An empty cell's is far out of it.
+const NOTHING: vec4<f32> = vec4<f32>(99.0, 99.0, 1.0, 0.0);
+const DEBRIS_AT: f32 = 130.0;
+@group(0) @binding(5) var swarm: texture_2d<f32>;
+
+@fragment
+fn fs_swarm(in: Varying) -> @location(0) vec4<f32> {
+    let at = floor(in.position.xy);
+    if (at.x < DEBRIS_AT) {
+        return bacterium(u.grid.xy + at);
+    }
+    return debris(u.grid.zw + at - vec2<f32>(DEBRIS_AT, 0.0));
 }
 
 // The light a dark field scatters off a glassy edge: a rainbow round a
@@ -313,11 +353,10 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
     if (dot(p0, p0) > 1.1) {
         return encode(OUTSIDE);
     }
-    let t = u.frame.w;
     // The objective's zoom: the slide under it, in slide units.
     let zoom = u.glow.w;
     let p = p0 / zoom + u.stage.xy;
-    let px = pixel / zoom;
+    let px = u.fine.x;
     let dark = MODE == 1;
     let phase = MODE == 2;
     let r0 = dot(p0, p0);
@@ -332,22 +371,22 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
         colour *= tissue(p, w);
     }
 
-    // Debris, jiggling in Brownian motion, each speck at its own depth.
+    // Debris.
     let g = p * 34.0 + u.look.w;
     let cell = floor(g);
-    if (hash21(cell + 2.3) < u.slide.z * select(1.0, 0.45, dark)) {
-        let h = hash22(cell);
-        let jiggle = 0.06 * vec2<f32>(sin(t * 1.3 + h.x * 40.0), cos(t * 1.1 + h.y * 30.0));
-        let d = length(g - (cell + 0.3 + 0.4 * h + jiggle)) / 34.0;
-        let size = 0.0015 + 0.004 * hash21(cell + 5.1);
-        let w = px + 0.01 * abs(hash21(cell + 8.0) * 2.0 - 1.0 - u.look.y) + u.stage.z;
-        let speck = 1.0 - smoothstep(size - w, size + w, d);
-        let sharp = clamp(2.0 * px / w, 0.15, 1.0);
-        colour = select(colour * (1.0 - 0.45 * speck * sharp), colour + u.glow.rgb * 0.08 * speck * sharp, dark);
-    }
+    let bit = textureLoad(swarm, vec2<i32>(cell - u.grid.zw + vec2<f32>(DEBRIS_AT, 0.0)), 0);
+    let edge = clamp((bit.z - length(g - cell - bit.xy) / 34.0) * bit.w, 0.0, 1.0);
+    let speck = edge * edge * (3.0 - 2.0 * edge) * clamp(4.0 * px * bit.w, 0.15, 1.0);
+    colour = select(colour * (1.0 - 0.45 * speck), colour + u.glow.rgb * 0.08 * speck, dark);
     if (u.slide.y > 0.0) {
-        let w = px + 0.006 * abs(0.3 - u.look.y) + u.stage.z;
-        let rods = bacteria(p, w);
+        let g = p * 60.0 + u.look.w * 1.7;
+        let cell = floor(g);
+        let rod = textureLoad(swarm, vec2<i32>(cell - u.grid.xy), 0);
+        let d = g - cell - rod.xy;
+        let v = vec2<f32>(rod.z * d.x + rod.w * d.y, rod.z * d.y - rod.w * d.x);
+        let off = length(vec2<f32>(max(abs(v.x) - 0.12, 0.0), v.y)) - 0.05;
+        let x = clamp(0.5 - off * u.fine.y, 0.0, 1.0);
+        let rods = x * x * (3.0 - 2.0 * x);
         colour = select(colour * (1.0 - 0.35 * rods), colour + u.glow.rgb * 0.05 * rods, dark);
     }
 
@@ -364,17 +403,23 @@ fn fs_main(in: Varying) -> @location(0) vec4<f32> {
         let a = u.cells[2 * i];
         let v = p - a.xy;
         let q = vec2<f32>(a.z * v.x + a.w * v.y, a.z * v.y - a.w * v.x);
-        let size = inverseSqrt(dot(a.zw, a.zw));
+        let f = u.focus[i];
         let b = u.cells[2 * i + 1];
         // Out of the focal plane an outline spreads and its structure fades.
-        let w = b.y;
-        let o = organism(q, b.x, t + b.z * 10.0, b.w, w / size);
-        let d = o.d * size;
-        let inside = 1.0 - smoothstep(-w, w, d);
-        let rim = exp(-pow(d / max(w, 0.0025), 2.0));
-        let sharp = clamp(3.0 * px / w, 0.1, 1.0);
+        let o = organism(q, b.x, b.z, b.w, b.y);
+        let d = o.d * f.x;
+        // How far outside the outline, in spreads of its light: past six,
+        // not even its halo shows.
+        let out = d * f.y;
+        if (out > 6.0) {
+            continue;
+        }
+        let x = clamp(0.5 - d * f.w, 0.0, 1.0);
+        let inside = x * x * (3.0 - 2.0 * x);
+        let rim = exp(-out * out);
+        let sharp = f.z;
         let detail = o.detail * sharp * inside;
-        let halo = exp(-pow((d - 3.0 * max(w, 0.0025)) / max(w, 0.0025), 2.0));
+        let halo = exp(-(out - 3.0) * (out - 3.0));
         if (dark) {
             let glass = b.x > 0.5 && b.x < 2.5;
             let glow = select(vec3<f32>(1.0), sheen(b.w + q.x * 0.15), glass && u.glow.r > u.glow.b);

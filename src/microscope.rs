@@ -75,7 +75,14 @@ pub(crate) struct Params {
     /// For each of the panel's [`TILES`]² squares, row by row, which
     /// organisms (a bit each) reach into it: a pixel looks at those alone.
     tiles: [[u32; 4]; TILES * TILES / 4],
+    focus: [[f32; 4]; CELLS],
+    grid: [f32; 4],
+    fine: [f32; 4],
 }
+
+/// The bacteria's and the debris' cells in view at the weakest objective,
+/// side by side: drawn once a frame (`fs_swarm`), a texel a cell.
+const SWARM: [u32; 2] = [208, 130];
 
 /// The panel is split into this many squares a side for [`Params::tiles`].
 const TILES: usize = 32;
@@ -601,7 +608,12 @@ impl Microscope {
             None,
             None,
             None,
-            None,
+            Some(crate::lens::Ahead {
+                entry: "fs_swarm",
+                variants: &[&[("MODE", 0.0)], &[("MODE", 1.0)]],
+                size: SWARM,
+                slices: 1,
+            }),
             &[],
         );
         Ok(Self {
@@ -762,8 +774,37 @@ impl Microscope {
             slide: [tissue, slide.bacteria, slide.debris, 1.0],
             cells,
             tiles: [[0; 4]; TILES * TILES / 4],
+            focus: [[0.0; 4]; CELLS],
+            grid: [0.0; 4],
+            fine: [0.0; 4],
         };
         params.tiles = tiles(&params, &self.cells, &angles);
+        // What would else be worked out for every pixel of an organism.
+        let pixel = 1.0 / (FIELD * zoom);
+        for (i, cell) in self.cells.iter().enumerate() {
+            let row = &mut params.cells[2 * i + 1];
+            let w = row[1];
+            params.focus[i] = [
+                cell.size,
+                1.0 / w.max(0.0025),
+                (3.0 * pixel / w).clamp(0.1, 1.0),
+                0.5 / w,
+            ];
+            row[1] = w / cell.size;
+            row[2] = t + row[2] * 10.0;
+        }
+        // A cell to spare round the view (`fs_main` draws to √1.1 of it).
+        let first = |k: usize, scale: f32, seed: f32| {
+            ((view[k] - 1.1f32.sqrt() / zoom) * scale + seed).floor() - 1.0
+        };
+        params.grid = [
+            first(0, 60.0, debris * 1.7),
+            first(1, 60.0, debris * 1.7),
+            first(0, 34.0, debris),
+            first(1, 34.0, debris),
+        ];
+        let blurred = pixel + 0.006 * (0.3 - focus).abs() + blur;
+        params.fine = [pixel, 0.5 / (60.0 * blurred), 0.0, 0.0];
         params
     }
 
@@ -801,6 +842,17 @@ impl Microscope {
         scene.frame_at(&gpu, seconds, best)
     }
 
+    /// A pipeline a slide; its bacteria and debris drawn first, fewer of the
+    /// latter in dark field.
+    fn shot(&self) -> crate::lens::Shot<'static> {
+        let dark = matches!(SLIDES[self.shown].light, Light::Dark(..));
+        crate::lens::Shot {
+            variant: self.shown,
+            ahead: Some((usize::from(dark), None)),
+            ..Default::default()
+        }
+    }
+
     fn previous(&self, stop: i64) -> i64 {
         if stop == self.offset {
             self.origin
@@ -813,7 +865,7 @@ impl Microscope {
     fn frame_at(&mut self, gpu: &Graphics, seconds: f64, seed: u64) -> Vec<u8> {
         let params = self.params(seconds, seed);
         self.lens
-            .render(gpu, bytemuck::bytes_of(&params), 0, self.shown)
+            .render_shot(gpu, bytemuck::bytes_of(&params), 0, self.shot())
             .expect("a frame");
         self.lens.read_back(gpu, 0)
     }
@@ -826,7 +878,7 @@ impl Visual for Microscope {
         phase.next(tracing::trace_span!("microscope draw"));
         // A pipeline a slide (`Slide::constants`).
         self.lens
-            .render(gpu, bytemuck::bytes_of(&params), frame, self.shown)
+            .render_shot(gpu, bytemuck::bytes_of(&params), frame, self.shot())
     }
 
     fn texture(&self, frame: usize) -> wgpu::Texture {
