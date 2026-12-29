@@ -23,3 +23,13 @@ jobs:
         env:
           SHADERDB_TIMEOUT: "900"
         run: deploy/v3d-shaderdb/check.sh .
+      # The table it compiled, to commit as deploy/v3d-shaderdb/baseline.txt
+      # where Docker is not at hand (the Pi): what `--update` would write.
+      - name: Keep the table
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v3d-shader-table
+          path: /tmp/v3d-check.*
+          retention-days: 14
+          if-no-files-found: ignore
