@@ -25,7 +25,9 @@
 # connection; a reboot clears whatever is left. Needs sudo without a password
 # (or type it at the start). Takes about ten minutes.
 #
-# KIOSK=cage-kiosk (the service), COOL_C=50, MAX_C=80, LIMIT_S=1800.
+# KIOSK=cage-kiosk (the service), COOL_C=50, MAX_C=80, LIMIT_S=1800. CORES=DIR
+# keeps a core dump there if the app crashes (large; the kernel's core_pattern
+# has to be a plain file name).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
@@ -33,6 +35,7 @@ KIOSK=${KIOSK:-cage-kiosk}
 COOL_C=${COOL_C:-50}
 MAX_C=${MAX_C:-80}
 LIMIT_S=${LIMIT_S:-1800}
+CORES=${CORES:+$(realpath -e "$CORES")}
 installed=$root/target/release/spotify-round
 
 die() { echo "benchmark: $*" >&2; exit 1; }
@@ -140,6 +143,7 @@ sudo -n mkdir -p "$dropin"
 printf '[Service]\nExecStart=\nExecStart=/usr/bin/cage -- %s benchmark\nRestart=no\nUnsetEnvironment=%s\n' \
     "$bin" "SPOTIFY_ROUND_SCENE SPOTIFY_ROUND_SEED SPOTIFY_ROUND_FULL_SPEED SPOTIFY_ROUND_PROFILE" |
     sudo -n tee "$conf" > /dev/null
+[[ -z $CORES ]] || printf 'LimitCORE=infinity\nWorkingDirectory=%s\n' "$CORES" | sudo -n tee -a "$conf" > /dev/null
 sudo -n systemctl daemon-reload
 started=$(date +%s)
 sudo -n systemctl start "$KIOSK"
@@ -171,6 +175,8 @@ while [[ $(systemctl is-active "$KIOSK") =~ ^(active|activating|deactivating)$ ]
     fi
 done
 after=$(throttled)
+# Read before the kiosk is started again; 128 and over is a signal (139 a crash).
+code=$(systemctl show -p ExecMainStatus --value "$KIOSK")
 [[ -z $stopped ]] || die "stopped: $stopped"
 
 # Its report is beside the config of whoever the kiosk runs as.
@@ -180,7 +186,7 @@ dir=${SPOTIFY_ROUND_CONFIG_DIR:-$home/.config/spotify-round}/diagnostics
 report=$(find "$dir" -name 'bench-*.json' -newermt "@$started" 2> /dev/null | sort | tail -1)
 if [[ -z $report ]]; then
     journalctl -t cage --since "@$started" -o cat --no-pager | tail -15 >&2
-    die "it wrote no report; the last of its log is above"
+    die "it wrote no report and ended with status $code$( ((code < 128)) || echo " (it crashed: signal $((code - 128)))"); the last of its log is above"
 fi
 say "done; at most $hottest °C, throttling flags $after"
 echo
