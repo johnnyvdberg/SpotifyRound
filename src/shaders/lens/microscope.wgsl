@@ -334,10 +334,12 @@ const DEBRIS_AT: f32 = 130.0;
 @fragment
 fn fs_swarm(in: Varying) -> @location(0) vec4<f32> {
     let at = floor(in.position.xy);
+    // The floor keeps a cell's number whole: added up in another order, it
+    // would round otherwise, and hash to another speck as the slide moves.
     if (at.x < DEBRIS_AT) {
-        return bacterium(u.grid.xy + at);
+        return bacterium(floor(u.grid.xy + at + 0.5));
     }
-    return debris(u.grid.zw + at - vec2<f32>(DEBRIS_AT, 0.0));
+    return debris(floor(u.grid.zw + at - vec2<f32>(DEBRIS_AT, 0.0) + 0.5));
 }
 
 // The light a dark field scatters off a glassy edge: a rainbow round a

@@ -1289,9 +1289,19 @@ fn rocket(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind
     let up = 1.25 * u.min(1.3).powf(1.7);
     let lean = -bearing.signum() * dice.range(0.28, 0.4);
     let gone = smooth(length, length - 9.0, age);
+    // No wider than its trail, its light and their glow reach, and no higher.
+    const GLOW: f32 = 0.4;
+    let head = base[0] + lean * up * up;
+    let (left, right) = (base[0].min(head) - GLOW, base[0].max(head) + GLOW);
+    let top = (middle[1] + half[1]).min(base[1] + up + GLOW);
+    let low = middle[1] - half[1];
+    let (left, right) = (left.max(-half[0]), right.min(half[0]));
+    if left >= right {
+        return;
+    }
     if let Some(shape) = eye.shape(
-        middle,
-        half,
+        [(left + right) * 0.5, (top + low) * 0.5],
+        [(right - left) * 0.5, (top - low) * 0.5],
         [base[0], base[1], up, lean],
         [age, gone, dice.range(0.0, 100.0), 0.0],
         [0.0; 4],

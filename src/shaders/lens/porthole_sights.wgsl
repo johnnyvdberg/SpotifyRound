@@ -1240,7 +1240,7 @@ fn fs_sight_rocket(in: SightVarying) -> @location(0) vec4<f32> {
     // The flame at its foot.
     let o = p - vec2<f32>(head.x, s.a.y + up);
     let r = length(o);
-    light += (vec3<f32>(1.0, 0.86, 0.62) * (exp(-r * r / 0.00006) * 4.0 + exp(-r / 0.02) * 0.9) + vec3<f32>(1.0, 0.6, 0.3) * exp(-r / 0.11) * 0.22) * bright;
+    light += (vec3<f32>(1.0, 0.86, 0.62) * (exp(-r * r / 0.00006) * 4.0 + exp(-r / 0.02) * 0.9) + vec3<f32>(1.0, 0.6, 0.3) * exp(-r / 0.11) * 0.22 * smoothstep(0.4, 0.15, r)) * bright;
     // Its exhaust in thin air: a bell opening behind it, bright at its rim,
     // rings running out through it.
     let high = smoothstep(0.42, 0.85, up);
