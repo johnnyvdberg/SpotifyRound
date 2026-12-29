@@ -498,15 +498,15 @@ fn beacon(az: f32, e: f32) -> vec3<f32> {
 fn lightning(az: f32, e: f32, traced: bool) -> vec3<f32> {
     let towards = exp(-abs(az - 0.5 * (u.flash.z + u.flash.w)) * 3.0);
     var light = u.flash.y * towards;
-    if (!traced) {
-        let last = u32(u.green.w);
-        let pair = u.bolt[last / 2u];
-        let foot = select(pair.xy, pair.zw, (last & 1u) == 1u);
+    if (!traced && az > u.flash.z - 0.06 && az < u.flash.w + 0.06) {
+        // The last point holds its foot, however few it has.
+        let foot = u.bolt[7].zw;
         let top = u.bolt[0].xy;
         let k = clamp((top.y - e) / max(top.y - foot.y, 1e-4), 0.0, 1.0);
         let near = abs(az - mix(top.x, foot.x, k));
         light += u.flash.x * (exp(-near / 0.0022) * 3.0 + exp(-near / 0.012) * 0.4);
-    } else if (az > u.flash.z - 0.03 && az < u.flash.w + 0.03) {
+    }
+    if (traced && az > u.flash.z - 0.03 && az < u.flash.w + 0.03) {
         var near = 1e3;
         let at = vec2<f32>(az, e);
         // Its points are evenly spaced down to the sea: only the segments
@@ -589,9 +589,12 @@ fn sea(d: vec3<f32>) -> Sea {
     var foam = smoothstep(0.0, 0.12, crest - u.foam.w) * (0.4 + 0.6 * small.z);
     if (gale()) {
         // Foam blown into long streaks down the wind, over the backs of
-        // the waves.
-        let streak = wave_tile(at * vec2<f32>(0.08, 0.6) * u.waves.w + u.wave_shift.zw * 0.3);
-        foam = max(foam, smoothstep(0.62, 0.8, streak.w) * smoothstep(0.3, 0.7, big.w) * 0.7);
+        // the waves; lost in the mist as it comes over them.
+        let clear = 1.0 - smoothstep(0.2, 0.5, u.mist.w) * step(2.0, u.mist_edge.x);
+        if (clear > 0.0) {
+            let streak = wave_tile(at * vec2<f32>(0.08, 0.6) * u.waves.w + u.wave_shift.zw * 0.3);
+            foam = max(foam, smoothstep(0.62, 0.8, streak.w) * smoothstep(0.3, 0.7, big.w) * 0.7 * clear);
+        }
     }
     out.foam = foam * far_big;
     // The wash along the hull: water churned white in streaks streaming
@@ -1116,17 +1119,26 @@ fn fs_drop(in: DropVarying) -> @location(0) vec4<f32> {
     return glass(field_position(in.position.xy, u.frame), drop, EITHER);
 }
 
+struct MistVarying {
+    @builtin(position) position: vec4<f32>,
+    // Its colour, encoded.
+    @location(0) @interpolate(flat) colour: vec3<f32>,
+    // The way out through the glass (`way`).
+    @location(1) @interpolate(linear) out_: vec3<f32>,
+};
+
 // The mist over the glass: a milky veil in soft billows that drift, thick
 // here and thin there, lit through by the sun or the moon behind it; laid
 // over the frame and all that is drawn on it. A fan of quads
 // (`porthole::RING`) no wider than the mist is.
 @vertex
-fn vs_mist(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
-    return Varying(round_glass(ring(index, i, 0.0, min(u.mist_edge.x + 0.25, 1.0))));
+fn vs_mist(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> MistVarying {
+    let p = ring(index, i, 0.0, min(u.mist_edge.x + 0.25, 1.0));
+    return MistVarying(round_glass(p), encode(u.mist.rgb).rgb, way(p));
 }
 
 @fragment
-fn fs_mist(in: Varying) -> @location(0) vec4<f32> {
+fn fs_mist(in: MistVarying) -> @location(0) vec4<f32> {
     let p = field_position(in.position.xy, u.frame);
     let t = u.scene_look.w;
     // Two depths of it, drifting apart.
@@ -1140,11 +1152,13 @@ fn fs_mist(in: Varying) -> @location(0) vec4<f32> {
     // The deeper it lies the less comes through; closed over at its height,
     // for the weather to change behind it.
     let cover = 1.0 - exp(-2.3 * much * (0.3 + 1.4 * body)) * (1.0 - smoothstep(0.3, 1.0, much));
-    let towards = max(dot(ray(p), u.light.xyz), 0.0);
-    let through = towards * towards * towards * towards;
+    let towards = max(dot(in.out_, u.light.xyz), 0.0);
+    let two = towards * towards / dot(in.out_, in.out_);
+    let through = two * two;
     let glow = u.light.w * (0.18 * through + 0.4 * through * through * through * through);
     let lit = 0.92 + 0.42 * (body - 0.5) + glow;
-    return vec4<f32>(encode(u.mist.rgb * lit).rgb, cover);
+    // Near enough the encoding of it.
+    return vec4<f32>(in.colour * sqrt(lit), cover);
 }
 
 // The billows at `at` (tile units), baked (`fs_bake_mist`).
