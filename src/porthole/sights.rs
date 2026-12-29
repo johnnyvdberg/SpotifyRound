@@ -1312,15 +1312,23 @@ fn lighthouse(
     };
     let turn = (t as f64 / 9.0).rem_euclid(1.0) as f32 * std::f32::consts::TAU;
     let a = [level[0], level[1], k, 0.0];
+    // How much the beams point across the view, and how much one blinds,
+    // coming round to the eye.
+    let c = [
+        turn.sin().abs().max(0.02),
+        turn.cos().abs().powi(40),
+        0.0,
+        0.0,
+    ];
     let b = [turn, shown, t % 1000.0, dice.range(0.0, 100.0)];
     // The beams, as wide as the glass, round the lamp.
     let lamp = level[1] + 46.5 * k;
-    if let Some(shape) = eye.shape([0.0, lamp], [1.12, 50.0 * k], a, b, [0.0; 4]) {
+    if let Some(shape) = eye.shape([0.0, lamp], [1.12, 44.0 * k], a, b, c) {
         out.push((Kind::Sweep, shape));
     }
     // The tower on its rock, and a little of the sea.
     let middle = [level[0] - 3.0 * k, level[1] + 16.0 * k];
-    if let Some(shape) = eye.shape(middle, [44.0 * k, 38.0 * k], a, b, [0.0; 4]) {
+    if let Some(shape) = eye.shape(middle, [44.0 * k, 38.0 * k], a, b, c) {
         out.push((Kind::Lighthouse, shape));
     }
 }

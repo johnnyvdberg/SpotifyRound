@@ -1267,23 +1267,24 @@ const LAMP: vec2<f32> = vec2<f32>(-4.0, 46.5);
 
 // A lighthouse's beams going round (`a`: its rock's middle at the waterline,
 // field units a metre; `b`: how far round its lamp has turned, how much
-// shows, seconds): long when they point across, short and wide as one comes
+// shows, seconds; `c`: how much they point across, how much one blinds):
+// long when they point across, short and wide as one comes
 // round to the eye, when it blinds. Only light.
 @fragment
 fn fs_sight_sweep(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
     let o = local(in, s.a) - LAMP;
-    let across = max(abs(sin(s.b.x)), 0.02);
-    let blind = pow(abs(cos(s.b.x)), 40.0);
+    let across = s.c.x;
+    let blind = s.c.y;
     let r = length(o);
     let run = abs(o.x) / across;
     // Rain drifting through them.
     let rain = 0.5 + 1.1 * wave_tile(vec2<f32>(o.x * 0.012 + s.b.z * 0.05, o.y * 0.03 + s.b.z * 0.23)).w;
     let spread = o.y / (1.1 + run * 0.045);
-    let beam = exp(-spread * spread) * exp(-run / 230.0) * rain * smoothstep(0.03, 0.3, across);
+    let beam = exp(-spread * spread - run / 230.0) * rain * smoothstep(0.03, 0.3, across);
     let glow = exp(-r / 3.0) * 1.3 + exp(-r / 13.0) * (0.16 + 1.7 * blind) + exp(-r / 34.0) * 0.55 * blind;
     // Gone by the edge of its quad.
-    let end = smoothstep(49.0, 26.0, abs(o.y));
+    let end = smoothstep(43.0, 24.0, abs(o.y));
     return vec4<f32>(vec3<f32>(1.0, 0.93, 0.76) * (beam * 0.72 + glow) * end * s.b.y, 0.0);
 }
 
@@ -1297,7 +1298,7 @@ fn fs_sight_lighthouse(in: SightVarying) -> @location(0) vec4<f32> {
     let q = (level(f) - s.a.xy) / s.a.z;
     let w = u.frame.w / s.a.z;
     let t = s.b.z;
-    let blind = pow(abs(cos(s.b.x)), 40.0);
+    let blind = s.c.y;
     if (q.y < 0.0) {
         // The lamp's light on the water.
         let sea_ = shine(f);
