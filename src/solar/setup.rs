@@ -870,6 +870,7 @@ impl Solar {
             let fs = match family {
                 models::BASE_PLATING => "fs_plating",
                 models::BASE_HABITAT => "fs_habitat",
+                models::BASE_DISTANT => "fs_distant",
                 models::BASE | models::BASE_SURFACE | models::BASE_ORBIT => "fs_base",
                 _ => "fs_model",
             };

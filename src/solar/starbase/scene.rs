@@ -19,8 +19,14 @@ use super::{hash, smoothstep};
 /// The megastructure and its entrance are drawn from this far out, metres:
 /// from the orbit, where it is a few pixels across.
 const SEEN_FROM: f64 = 6_000_000.0;
-/// Beyond this, metres from the camera, a band of city is drawn plainer.
-const CITY_NEAR: f32 = 2300.0;
+/// Beyond this, metres from the camera, a band of city or an end wall is
+/// drawn plainer (`mesh::distant`).
+const CITY_NEAR: f32 = 1900.0;
+/// Half the angle across the round frame and half a degree, its cosine and
+/// sine; and the room `band_seen` leaves round each point it tries, metres:
+/// half the way across a cell of them.
+const HALF_FRAME: (f32, f32) = (0.9026, 0.4305);
+const SAMPLE_ROOM: f32 = 185.0;
 /// What is this many metres behind the camera is out of the round frame,
 /// whatever its height over the city and the little its nose is down.
 const BEHIND: f32 = 200.0;
@@ -45,6 +51,34 @@ fn ahead(b: &BaseScene, z0: f32, z1: f32) -> bool {
     } else {
         true
     }
+}
+
+/// How near to the camera at `at`, looking along `heading`, the band of city
+/// about `angle` round the habitat from depth `z0` on shows, metres: points
+/// over it, on the ground and as high as its towers, tried against the round
+/// frame's cone, each with room for what lies between it and the next. None
+/// if none of it shows.
+fn band_seen(at: Vec3, heading: Vec3, angle: f32, z0: f32) -> Option<f32> {
+    let mut near: Option<f32> = None;
+    for i in 0..=12 {
+        let a = angle + TAU / 3.0 * (i as f32 / 12.0 - 0.5);
+        for j in 0..=6 {
+            let z = z0 + CITY_LENGTH * j as f32 / 6.0;
+            for up in [0.0, 230.0, 460.0] {
+                let r = HAB_RADIUS as f32 - up;
+                let to = Vec3::new(r * a.cos(), r * a.sin(), z) - at;
+                let d = to.length();
+                // How far outside the cone's side it is.
+                let ahead = to.dot(heading);
+                let aside = (d * d - ahead * ahead).max(0.0).sqrt();
+                let out = aside * HALF_FRAME.0 - ahead * HALF_FRAME.1;
+                if d < SAMPLE_ROOM || (out < SAMPLE_ROOM && ahead > -SAMPLE_ROOM) {
+                    near = Some(near.map_or(d, |n| n.min(d)));
+                }
+            }
+        }
+    }
+    near
 }
 
 /// The shaders' rows for the base (`EV_BASE` and the frame's own).
@@ -146,24 +180,27 @@ pub fn instances(b: &BaseScene, out: &mut Vec<(Key, Instance)>) {
         return;
     }
     let (start, end) = (HAB_START as f32, hab_end() as f32);
-    if ahead(b, start, start + 200.0) {
-        out.push(whole(piece::NEAR_WALL));
-    }
-    if ahead(b, end - 200.0, end) {
-        out.push(whole(piece::FAR_WALL));
+    for (wall, z) in [(piece::NEAR_WALL, start), (piece::FAR_WALL, end)] {
+        if ahead(b, z - 200.0, z + 200.0) {
+            let far = (at.z - z).abs() > CITY_NEAR;
+            out.push(whole(wall + u32::from(far)));
+        }
     }
     // The city, a band of it a piece: three bands round, a light trough
     // between each, the first below the way in.
-    let r = HAB_RADIUS as f32 - 60.0;
+    let heading = Vec3::new(
+        b.heading[0] as f32,
+        b.heading[1] as f32,
+        b.heading[2] as f32,
+    );
     for ring in 0..CITY_RINGS {
         let z0 = start + CITY_LENGTH * ring as f32;
-        if !ahead(b, z0, z0 + CITY_LENGTH) {
-            continue;
-        }
         for band in 0..3u32 {
             let angle = -FRAC_PI_2 + TAU / 3.0 * band as f32;
-            let middle = Vec3::new(r * angle.cos(), r * angle.sin(), z0 + CITY_LENGTH * 0.5);
-            let lod = u32::from((middle - at).length() > CITY_NEAR);
+            let Some(near) = band_seen(at, heading, angle, z0) else {
+                continue;
+            };
+            let lod = u32::from(near > CITY_NEAR);
             let roll = hash((b.seed as u32) ^ ((ring * 3 + band) * 0x9e37));
             let variant = ((roll * CITY_VARIANTS as f32) as u32).min(CITY_VARIANTS - 1);
             out.push((
@@ -261,11 +298,12 @@ mod tests {
             [0.0, -500.0, HAB_START + 1600.0],
         ));
         let bands = mid.iter().filter(|p| city(p)).count();
-        assert!(bands >= 15 && bands < 3 * CITY_RINGS as usize, "{bands}");
+        assert!(bands >= 9 && bands < 3 * CITY_RINGS as usize, "{bands}");
         for lod in [0, 1] {
             assert!(mid.iter().any(|p| city(p) && (p - piece::CITY) % 2 == lod));
         }
         assert!(!mid.contains(&piece::ENTRANCE) && !mid.contains(&piece::NEAR_WALL));
+        assert!(mid.contains(&(piece::FAR_WALL + 1)));
         // Docked: the bay and three arms, the city behind.
         let docked = pieces(&test_scene(
             BaseStage::Service,
@@ -280,5 +318,39 @@ mod tests {
         let leaving = pieces(&b);
         assert!(leaving.contains(&piece::ENTRANCE) && leaving.contains(&piece::AIRLOCK));
         assert!(!leaving.contains(&piece::BAY));
+    }
+
+    #[test]
+    fn no_band_in_the_frame_is_left_out() {
+        // Every point of a band within the round frame (tan 25 degrees), from
+        // places and headings the visit has: its band is drawn.
+        let (start, tan) = (HAB_START as f32, 0.4663f32);
+        for (at, heading) in [
+            ([0.0, 0.0, 7800.0], [0.0, 0.0, -1.0f32]),
+            ([200.0, 480.0, 6000.0], [0.0, 0.0, -1.0]),
+            ([0.0, -560.0, 3000.0], [0.0, -0.07, 1.0]),
+            ([0.0, 0.0, 7940.0], [-0.8, 0.0, -0.3]),
+        ] {
+            let (at, h) = (Vec3::from(at), Vec3::from(heading).normalize());
+            for ring in 0..CITY_RINGS {
+                for band in 0..3 {
+                    let angle = -FRAC_PI_2 + TAU / 3.0 * band as f32;
+                    let z0 = start + CITY_LENGTH * ring as f32;
+                    let mut shown = false;
+                    for k in 0..40_000u32 {
+                        let a = angle + TAU / 3.0 * (hash(k) - 0.5);
+                        let r = HAB_RADIUS as f32 - 460.0 * hash(k + 50_000);
+                        let z = z0 + CITY_LENGTH * hash(k + 90_000);
+                        let to = Vec3::new(r * a.cos(), r * a.sin(), z) - at;
+                        let ahead = to.dot(h);
+                        shown |= ahead > 0.0 && (to - h * ahead).length() < tan * ahead;
+                    }
+                    assert!(
+                        !shown || band_seen(at, h, angle, z0).is_some(),
+                        "ring {ring} band {band} from {at}"
+                    );
+                }
+            }
+        }
     }
 }

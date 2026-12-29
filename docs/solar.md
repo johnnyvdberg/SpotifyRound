@@ -119,12 +119,14 @@ frames, and into the habitat: a cylinder six kilometres long and nearly three ac
 its inner wall, all the way round (`starbase/mesh/habitat.rs`). The buildings are real geometry, in
 blocks between streets, in three bands with a trough of light between each; `fs_habitat`
 (`starbase/habitat.wesl`) draws their windows, shopfronts, street lamps and cars. A band of city is
-one of four meshes, each with a plainer one for far off. The ship flies low over it to the bay in the
-far end wall and settles into its cradle; the clamps close with a jolt, and arms reach over the nose:
-a welder's arc throwing sparks, a fuel coupling, a scanner's line, while the SERVICE panel ticks
-through hull plating, coolant, reaction mass, the drive's coil and nav sync (and puts right what went
-wrong aboard earlier in the visit). Then it backs out, turns about, rolls over the second band of city
-on its way back to the airlock, and climbs out of the mouth into orbit; the tour goes on from there.
+one of four meshes, each with a plainer one for far off, drawn with a shader that leaves out what is
+finer than a pixel there (`fs_distant`); bands outside the round frame are not drawn. The ship flies
+low over it to the bay in the far end wall and settles into its cradle; the clamps close with a
+jolt, and arms reach over the nose: a welder's arc throwing sparks, a fuel coupling, a scanner's
+line, while the SERVICE panel ticks through hull plating, coolant, reaction mass, the drive's coil
+and nav sync (and puts right what went wrong aboard earlier in the visit). Then it backs out, turns
+about, rolls over the second band of city on its way back to the airlock, and climbs out of the
+mouth into orbit; the tour goes on from there.
 
 `SOLAR_STARBASE=1` puts a starbase in every system with a giant (`hold`: traffic always has priority;
 `clear`: never); `cargo test --release solar::tests::starbase -- --ignored` shoots a visit, and

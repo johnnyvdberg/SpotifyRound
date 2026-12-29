@@ -47,11 +47,12 @@ pub mod piece {
     pub const WELDER: u32 = 10;
     pub const COUPLER: u32 = 11;
     pub const SCANNER: u32 = 12;
-    /// The habitat's end walls, round the airlock and round the bay.
+    /// The habitat's end walls, round the airlock and round the bay: each
+    /// for close by, and after it the same for far off (`distant`).
     pub const NEAR_WALL: u32 = 13;
-    pub const FAR_WALL: u32 = 14;
+    pub const FAR_WALL: u32 = 15;
     /// The city's bands: `CITY + variant * 2 + lod`.
-    pub const CITY: u32 = 15;
+    pub const CITY: u32 = 17;
     /// In orbit round the world (`mesh::orbit`): a ring station, a spire
     /// station, a railgun platform and a sensor satellite.
     pub const ORBIT_STATION: u32 = CITY + 2 * super::habitat::CITY_VARIANTS;
@@ -77,6 +78,12 @@ pub fn outside(piece: u32) -> bool {
 /// from the rest (`models::BASE_HABITAT`).
 pub fn habitat(piece: u32) -> bool {
     (piece::NEAR_WALL..piece::ORBIT_STATION).contains(&piece)
+}
+
+/// Whether `piece` is one of the habitat's for far off
+/// (`models::BASE_DISTANT`): the second of each pair.
+pub fn distant(piece: u32) -> bool {
+    habitat(piece) && (piece - piece::NEAR_WALL) % 2 == 1
 }
 
 /// Parts of the starbase's own, after `models::part`'s.
@@ -404,8 +411,9 @@ pub fn build(piece: u32) -> Mesh {
         piece::LOWER => b.tube(Vec3::ZERO, Vec3::Z * bay::LOWER, 1.2, 16, part::HULL, false),
         piece::JOINT => b.sphere(Vec3::ZERO, 2.2, part::ACCENT),
         piece::WELDER | piece::COUPLER | piece::SCANNER => bay::head(&mut b, piece - piece::WELDER),
-        piece::NEAR_WALL => habitat::end_wall(&mut b, false),
-        piece::FAR_WALL => habitat::end_wall(&mut b, true),
+        p if (piece::NEAR_WALL..piece::CITY).contains(&p) => {
+            habitat::end_wall(&mut b, p >= piece::FAR_WALL)
+        }
         piece::ORBIT_STATION => orbit::station(&mut b),
         piece::ORBIT_SPIRE => orbit::spire(&mut b),
         piece::ORBIT_PLATFORM => orbit::platform(&mut b),

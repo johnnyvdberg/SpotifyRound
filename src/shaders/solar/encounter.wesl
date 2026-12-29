@@ -45,6 +45,7 @@ import package::solar::frame::{
     through,
 };
 import package::solar::starbase::common::{base_depth, base_reach};
+import package::solar::starbase::habitat::distant_vertex;
 import package::solar::starbase::surface::base_light;
 import constants::{
     EV_EVENT, EV_SHIP, EV_X, EV_Y, EV_Z, EV_OBJECT, EV_ROT, EV_EXTRA, EV_STATE, EV_HIT, EV_FLEET,
@@ -1689,6 +1690,9 @@ fn vs_model(v: ModelIn) -> ModelOut {
     if (MODEL >= 6) {
         out.lit = base_light(rel + ev_ship(), out.normal);
     }
+    if (MODEL == 11) {
+        return distant_vertex(v, rel + ev_ship(), out);
+    }
     if (MODEL == 3) {
         // Which face of the cube a block's top lies across (0..5: +x, -x,
         // +y, ...), or 6 for a wall: the same at a quad's every corner.
@@ -2020,7 +2024,7 @@ fn fs_model(in: ModelOut) -> @location(0) vec4<f32> {
         }
     } else if (MODEL >= 6) {
         // A starbase's meshes have entry points of their own (`fs_base`,
-        // `fs_plating`, `fs_habitat`).
+        // `fs_plating`, `fs_habitat`, `fs_distant`).
         colour = in.lit.rgb;
     } else {
         // Debris: torn plates of hull, the derelict's grey or a fleet's own

@@ -4,7 +4,7 @@
 
 import package::solar::noise::{PI, TAU};
 import package::solar::frame::{hash_cell, smoothstep01};
-import package::solar::encounter::{ModelOut, ev_ship, ev_t};
+import package::solar::encounter::{ModelIn, ModelOut, ev_ship, ev_t};
 import package::solar::starbase::common::{BASE_HAZE, base_haze};
 import package::solar::starbase::surface::orbit_band;
 import constants::{
@@ -45,11 +45,20 @@ fn hab_light(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return HAB_SUN * HAB_SUN_POWER * sun + bounce;
 }
 
-// A wall of windows: `u` metres along it, `h` up, a pixel `px` metres
-// across; style `id` (0..255) picks its build (glass curtain, concrete,
-// stone, banded panels), its bays and floors, how many windows are lit and
-// how warm. `light` falls on it, `v` toward the camera.
-fn hab_facade(u: f32, h: f32, id: f32, n: vec3<f32>, v: vec3<f32>, light: vec3<f32>, px: f32) -> vec3<f32> {
+// How a building of style `id` (0..255) is built: glass curtain, concrete,
+// stone, banded panels, dark glass or tile; its bays and floors and the
+// windows' share of them, how many are lit and how warm.
+struct Build {
+    albedo: vec3<f32>,
+    bay: f32,
+    warm: vec3<f32>,
+    floor_h: f32,
+    size: vec2<f32>,
+    lit_share: f32,
+    glassy: f32,
+};
+
+fn hab_build(id: f32) -> Build {
     let build = i32(id) % 6;
     var albedo = vec3<f32>(0.1, 0.11, 0.13);
     var bay = 3.0;
@@ -101,26 +110,38 @@ fn hab_facade(u: f32, h: f32, id: f32, n: vec3<f32>, v: vec3<f32>, light: vec3<f
     let tint = vec3<f32>(0.92 + 0.16 * r1, 0.92 + 0.16 * r2, 0.92 + 0.16 * r3);
     albedo *= tint * (0.75 + 0.5 * r3);
     lit_share *= 0.35 + 1.3 * fract(id * 0.4142 + 0.1);
-    let g = vec2<f32>(u / bay, h / floor_h);
+    let warm = mix(vec3<f32>(1.0, 0.7, 0.4), vec3<f32>(0.78, 0.88, 1.0), step(0.6, fract(id * 0.137)));
+    return Build(albedo, bay, warm, floor_h, size, lit_share, glassy);
+}
+
+// Its unlit glass: the haze and the troughs' glow, more at a `glance`.
+fn hab_glass(light: vec3<f32>, glance: f32, glassy: f32) -> vec3<f32> {
+    return vec3<f32>(0.03, 0.035, 0.05) * light + (BASE_HAZE * 1.4 + HAB_SUN * 0.06) * (0.15 + 0.85 * glance) * glassy;
+}
+
+// A wall of windows: `u` metres along it, `h` up, a pixel `px` metres
+// across, of style `id` (`hab_build`). `light` falls on it, `v` toward the
+// camera.
+fn hab_facade(u: f32, h: f32, id: f32, n: vec3<f32>, v: vec3<f32>, light: vec3<f32>, px: f32) -> vec3<f32> {
+    let b = hab_build(id);
+    let g = vec2<f32>(u / b.bay, h / b.floor_h);
     let cell = floor(g);
     let f = g - cell;
-    let fw = px / vec2<f32>(bay, floor_h);
+    let fw = px / vec2<f32>(b.bay, b.floor_h);
     let far = smoothstep01(0.35, 1.1, max(fw.x, fw.y));
     // Every eighteenth floor plant, without windows.
     let plant = step(cell.y - floor(cell.y / 18.0) * 18.0, 0.5) * step(3.0, cell.y);
-    let pane = orbit_band(f.x, size.x, fw.x) * orbit_band(f.y, size.y, fw.y) * (1.0 - plant);
+    let pane = orbit_band(f.x, b.size.x, fw.x) * orbit_band(f.y, b.size.y, fw.y) * (1.0 - plant);
     // Lit: by window, and some whole floors (offices); warmer or cooler by
     // building, each window its own shade.
     let whole = step(hash_cell(vec3<f32>(0.0, cell.y, id)), 0.12);
-    let one = step(hash_cell(vec3<f32>(cell, id + 0.5)), lit_share);
+    let one = step(hash_cell(vec3<f32>(cell, id + 0.5)), b.lit_share);
     let shade = 0.55 + 0.6 * hash_cell(vec3<f32>(cell, id + 1.5));
-    let lit = mix(max(whole, one) * shade, (lit_share + 0.1) * 0.85, far);
-    let warm = mix(vec3<f32>(1.0, 0.7, 0.4), vec3<f32>(0.78, 0.88, 1.0), step(0.6, fract(id * 0.137)));
-    // Unlit glass shows the haze and the troughs' glow, more at a glance.
+    let lit = mix(max(whole, one) * shade, (b.lit_share + 0.1) * 0.85, far);
     let glance = pow(1.0 - abs(dot(v, n)), 4.0);
-    let glass = vec3<f32>(0.03, 0.035, 0.05) * light + (BASE_HAZE * 1.4 + HAB_SUN * 0.06) * (0.15 + 0.85 * glance) * glassy;
-    let window = mix(glass, warm * 1.3, lit);
-    var colour = mix(albedo * light, window, pane);
+    let glass = hab_glass(light, glance, b.glassy);
+    let window = mix(glass, b.warm * 1.3, lit);
+    var colour = mix(b.albedo * light, window, pane);
     // Shopfronts along the street, and a sign over some.
     if (h < 6.0) {
         let shop = (1.0 - step(4.6, h)) * step(0.6, h);
@@ -276,4 +297,111 @@ fn fs_habitat(in: ModelOut) -> @location(0) vec4<f32> {
         colour = vec3<f32>(0.05, 0.05, 0.06) * light;
     }
     return vec4<f32>(base_haze(colour, distance), 1.0);
+}
+
+// ---------------------------------------------------------------------------
+// The same from far off (`models::BASE_DISTANT`), where a window is a pixel
+// or less: each surface's colour worked out at its vertices, and only what
+// still reads from there (floors, streets, the troughs' mullions) per pixel.
+// ---------------------------------------------------------------------------
+
+// Fills `out` in for `vs_model`: `turn` a surface's colour (and a wall's
+// floors' height), `look` what it shows by itself (a wall's windows, and
+// how much of a floor they take up), `size` how much of a wall's length
+// they do, `tone` its height, or how far round the habitat it is.
+fn distant_vertex(v: ModelIn, p: vec3<f32>, given: ModelOut) -> ModelOut {
+    var out = given;
+    let part = i32(out.part + 0.5);
+    let id = floor(out.ao * 255.0 + 0.5);
+    let r = length(p.xy);
+    let near = p.z < 0.5 * f32(BASE_HAB_START + BASE_HAB_END);
+    let off_wall = select(f32(BASE_HAB_END) - p.z, p.z - f32(BASE_HAB_START), near);
+    out.look = vec4<f32>(0.0);
+    var albedo = vec3<f32>(0.3, 0.31, 0.33);
+    if (part == 16) {
+        let on_wall = id > 204.5 && id < 249.5;
+        let b = hab_build(select(id, (id - 205.0) * 4.0 + 1.0, on_wall));
+        out.tone = select(f32(BASE_HAB_RADIUS) - r, off_wall, on_wall);
+        out.turn = vec4<f32>(b.albedo, b.floor_h);
+        out.size = b.size.x;
+        out.look = vec4<f32>(mix(hab_glass(out.lit.rgb, 0.1, b.glassy), b.warm * 1.3, (b.lit_share + 0.1) * 0.85), b.size.y);
+        return out;
+    } else if (part == 7) {
+        out.tone = select(100.0 + abs(p.z - f32(BASE_HAB_START)), r, abs(v.normal.z) > 0.7);
+        return out;
+    } else if (part == 18) {
+        out.tone = atan2(v.position.y, v.position.x) * f32(BASE_HAB_RADIUS);
+        return out;
+    } else if (part == 19) {
+        let terrace = abs(v.normal.z) > 0.7;
+        out.tone = atan2(v.position.y, v.position.x) * select(f32(BASE_HAB_RADIUS), r, terrace);
+        out.size = select(0.0, 1.0, terrace);
+        return out;
+    } else if (part == 17) {
+        let roll = fract(id * 0.731);
+        albedo = vec3<f32>(0.17, 0.17, 0.18) * (0.8 + 0.4 * hash_cell(vec3<f32>(id, 1.0, 2.0)));
+        albedo = select(albedo, vec3<f32>(0.42, 0.42, 0.4), roll < 0.35);
+        albedo = select(albedo, vec3<f32>(0.06, 0.1, 0.045), roll < 0.15);
+    } else if (part == 20) {
+        let on = step(fract(ev_t() * 0.9 + fract(dot(p, vec3<f32>(0.013, 0.017, 0.011)))), 0.2);
+        out.look = vec4<f32>(vec3<f32>(2.0, 0.1, 0.05) * (0.08 + on), 0.0);
+        albedo = vec3<f32>(0.0);
+    } else if (part == 11) {
+        out.look = vec4<f32>(1.1, 1.15, 1.25, 0.0);
+        albedo = vec3<f32>(0.0);
+    } else if (part == 1) {
+        albedo = vec3<f32>(0.17, 0.175, 0.19);
+    } else if (part == 2) {
+        albedo = vec3<f32>(0.05, 0.05, 0.06);
+    }
+    out.turn = vec4<f32>(albedo, 0.0);
+    return out;
+}
+
+@fragment
+fn fs_distant(in: ModelOut) -> @location(0) vec4<f32> {
+    let part = i32(in.part + 0.5);
+    let light = in.lit.rgb;
+    let z = ev_ship().z - in.toward.z;
+    let ft = fwidth(in.tone);
+    let fz = fwidth(z);
+    var colour = in.turn.rgb * light + in.look.rgb;
+    if (part == 16) {
+        let h = in.tone;
+        let pane = orbit_band(fract(h / in.turn.w), in.look.w, ft / in.turn.w) * in.size;
+        colour = mix(in.turn.rgb * light * (0.55 + 0.45 * smoothstep01(0.0, 30.0, h)), in.look.rgb, pane);
+        // Its shopfronts.
+        colour = mix(vec3<f32>(0.9, 0.7, 0.45), colour, select(1.0, 0.45, h < 4.6));
+    } else if (part == 18) {
+        // Streets between the blocks, their lamps and traffic a glow along
+        // them; the parkways by the troughs.
+        let s = in.tone;
+        let g = vec2<f32>(s / f32(BASE_BLOCK_ROUND), (z - f32(BASE_HAB_START)) / f32(BASE_BLOCK_ALONG));
+        let off = abs(g - floor(g + 0.5)) * vec2<f32>(f32(BASE_BLOCK_ROUND), f32(BASE_BLOCK_ALONG));
+        let half = vec2<f32>(f32(BASE_STREET_ROUND), f32(BASE_STREET_ALONG)) * 0.5;
+        let street = clamp((half - off) / max(vec2<f32>(ft, fz), vec2<f32>(0.6)) + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+        let road = vec3<f32>(0.035, 0.035, 0.04) * light + vec3<f32>(0.088, 0.048, 0.026);
+        colour = mix(vec3<f32>(0.16, 0.16, 0.17) * light, road, max(street.x, street.y));
+        if (abs(s) > f32(BASE_HAB_RADIUS) * PI / 3.0 - f32(BASE_TROUGH) - 46.0) {
+            colour = vec3<f32>(0.045, 0.07, 0.035) * light;
+        }
+    } else if (part == 19) {
+        let run = select(z, length((ev_ship() - in.toward).xy), in.size > 0.5);
+        let across = orbit_band(fract(run / 30.0), 0.9, max(fz, 1.5) / 30.0);
+        colour = HAB_SUN * (0.25 + 2.6 * across * orbit_band(fract(in.tone / 22.0), 0.85, ft / 22.0));
+    } else if (part == 7) {
+        // The end wall's own windows, two builds in turn a terrace
+        // (`fs_habitat`): known ahead, so worked out by the compiler.
+        let ring = fract(floor(length((ev_ship() - in.toward).xy) / 280.0) * 0.5) > 0.25;
+        let a = hab_build(43.0);
+        let b = hab_build(136.0);
+        let floor_h = select(a.floor_h, b.floor_h, ring);
+        let size = select(a.size, b.size, ring);
+        let glassy = select(a.glassy, b.glassy, ring);
+        let warm = select(a.warm * (a.lit_share + 0.1), b.warm * (b.lit_share + 0.1), ring) * 1.1;
+        let pane = orbit_band(fract(in.tone / floor_h), size.y, ft / floor_h) * size.x;
+        let share = select(a.lit_share, b.lit_share, ring) * 0.85 + 0.085;
+        colour = mix(select(a.albedo, b.albedo, ring) * light, hab_glass(light, 0.1, glassy) * (1.0 - share) + warm, pane);
+    }
+    return vec4<f32>(base_haze(colour, length(in.toward)), 1.0);
 }
