@@ -597,19 +597,22 @@ fn sea(d: vec3<f32>) -> Sea {
     // The wash along the hull: water churned white in streaks streaming
     // past, and on a clear night glowing where it is broken.
     let hull = smoothstep(16.0, 5.0, reach);
-    if (hull > 0.0) {
+    var lit = 0.0;
+    // Without the branch the glowing sea fits four threads.
+    if (glowing() || hull > 0.0) {
         let churn = wave_tile(at * vec2<f32>(0.05, 0.4) + u.wave_shift.xy * vec2<f32>(6.0, 0.0));
         let wash = hull * smoothstep(0.5, 0.85, churn.z) * smoothstep(0.3, 0.7, churn.w);
         out.foam = 1.0 - (1.0 - out.foam) * (1.0 - 0.55 * wash);
         if (glowing()) {
-            out.over += vec3<f32>(0.03, 0.55, 0.62) * (wash * 0.5);
+            lit += wash * 0.6;
         }
     }
     if (glowing()) {
         // Lit from within where it is stirred: along the crests of the
         // chop, and in clouds under them, dying away into the distance.
         let stirred = smoothstep(0.36, 0.66, small.w) * (0.25 + 0.75 * small.z) + 0.16 * smoothstep(0.25, 0.7, big.w);
-        out.over += vec3<f32>(0.02, 0.42, 0.62) * stirred * exp(-reach * 0.020) * far_small * 0.7;
+        lit += stirred * exp(-reach * 0.020) * far_small * 0.7;
+        out.over = vec3<f32>(0.02, 0.44, 0.62) * lit;
     }
     out.haze = 1.0 - exp(-reach * u.horizon.w);
     return out;

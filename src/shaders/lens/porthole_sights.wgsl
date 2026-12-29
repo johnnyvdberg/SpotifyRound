@@ -1153,8 +1153,8 @@ fn vs_lantern(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) ->
         let q = vec2<f32>(x, s.a.x - y * 0.62 - 0.01) + c * reach;
         return BitVarying(on_glass(q), index, c, vec4<f32>(shown * flicker * exp(-y * 1.1), size, 1.0, 0.0));
     }
-    let q = vec2<f32>(x, s.a.x + y) + c * size * 3.4;
-    return BitVarying(on_glass(q), index, c * 3.4, vec4<f32>(shown * flicker, size, 0.0, 0.0));
+    let q = vec2<f32>(x, s.a.x + y) + c * size * 2.9;
+    return BitVarying(on_glass(q), index, c * 2.9, vec4<f32>(shown * flicker, size, 0.0, 0.0));
 }
 
 @fragment
@@ -1177,7 +1177,7 @@ fn fs_sight_lanterns(in: BitVarying) -> @location(0) vec4<f32> {
     let round_ = 1.0 - 0.35 * across * across * across;
     let warm = mix(vec3<f32>(1.0, 0.33, 0.07), vec3<f32>(1.0, 0.72, 0.32), clamp(flame * 1.2 - 0.45, 0.0, 1.0));
     let r2 = dot(o, o);
-    let glow = exp(-r2 * 0.42) * 0.22 * smoothstep(11.5, 6.0, r2);
+    let glow = exp(-r2 * 0.42) * 0.22 * smoothstep(8.4, 4.5, r2);
     let light = warm * body * flame * round_ * 1.55 + vec3<f32>(1.0, 0.42, 0.12) * glow;
     return vec4<f32>(light, body * 0.85) * in.look.x;
 }
@@ -1293,7 +1293,8 @@ const LAMP: vec2<f32> = vec2<f32>(-4.0, 46.5);
 
 // A lighthouse's beams going round (`a`: its rock's middle at the waterline,
 // field units a metre; `b`: how far round its lamp has turned, how much
-// shows, seconds; `c`: how much they point across, how much one blinds):
+// shows, seconds; `c`: how much they point across, how much one blinds,
+// how far above and below the lamp they reach, metres):
 // long when they point across, short and wide as one comes
 // round to the eye, when it blinds. Only light.
 @fragment
@@ -1310,7 +1311,7 @@ fn fs_sight_sweep(in: SightVarying) -> @location(0) vec4<f32> {
     let beam = exp(-spread * spread - run / 230.0) * rain * smoothstep(0.03, 0.3, across);
     let glow = exp(-r / 3.0) * 1.3 + exp(-r / 13.0) * (0.16 + 1.7 * blind) + exp(-r / 34.0) * 0.55 * blind;
     // Gone by the edge of its quad.
-    let end = smoothstep(43.0, 24.0, abs(o.y));
+    let end = smoothstep(s.c.z - 1.0, s.c.z * 0.55, abs(o.y));
     return vec4<f32>(vec3<f32>(1.0, 0.93, 0.76) * (beam * 0.72 + glow) * end * s.b.y, 0.0);
 }
 

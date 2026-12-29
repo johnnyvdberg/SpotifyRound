@@ -1356,16 +1356,15 @@ fn lighthouse(
     let a = [level[0], level[1], k, 0.0];
     // How much the beams point across the view, and how much one blinds,
     // coming round to the eye.
-    let c = [
-        turn.sin().abs().max(0.02),
-        turn.cos().abs().powi(40),
-        0.0,
-        0.0,
-    ];
+    let blind = turn.cos().abs().powi(40);
+    // How far above and below the lamp its light reaches, in metres: further
+    // as a beam comes round.
+    let tall = 27.0 + 17.0 * blind.sqrt();
+    let c = [turn.sin().abs().max(0.02), blind, tall, 0.0];
     let b = [turn, shown, t % 1000.0, dice.range(0.0, 100.0)];
     // The beams, as wide as the glass, round the lamp.
     let lamp = level[1] + 46.5 * k;
-    if let Some(shape) = eye.shape([0.0, lamp], [1.12, 44.0 * k], a, b, c) {
+    if let Some(shape) = eye.shape([0.0, lamp], [1.12, tall * k], a, b, c) {
         out.push((Kind::Sweep, shape));
     }
     // The tower on its rock, and a little of the sea.
