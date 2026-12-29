@@ -449,7 +449,9 @@ fn fs_sight_back(in: SightVarying) -> @location(0) vec4<f32> {
         dist = min(dist, min(stock, blade));
     }
     let alpha = cover(dist, w) * smoothstep(-w, w, q.y);
-    let wet = smoothstep(length_ * 0.02, length_ * 0.06, q.y - arc);
+    // Shining wet along the top of its back, not up its fin.
+    let over = q.y - arc;
+    let wet = smoothstep(length_ * 0.02, length_ * 0.06, over) * (1.0 - smoothstep(length_ * 0.07, length_ * 0.1, over));
     let body = mix(u.cloud_shade.rgb * 0.6, u.cloud_shade.rgb * 0.12, s.c.y);
     let colour = body + u.cloud_lit.rgb * 0.25 * wet;
     return paint(colour, alpha, s.a.w);

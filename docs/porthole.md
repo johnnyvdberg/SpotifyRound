@@ -26,6 +26,15 @@ twice running:
 | Moonlit night | night | stars, the moon | the moon's glitter |
 | High latitude | morning to dusk, night | pale, a low sun; the aurora at night | steel-blue; icebergs on the horizon |
 | Sunset landfall | dusk | orange | gold; an island, a ship hull down off it |
+| Doldrums | midday, afternoon | hazy, fair cumulus | glassy, mirroring the clouds |
+| Starry night | night | no moon; the Milky Way overhead | black |
+| Snow showers | morning to afternoon | grey, low | snow driving past the glass; icebergs |
+| Thunderhead | afternoon, dusk, night | a storm towering far off, its anvil drawn out; lightning in it at night | slight |
+| Thunderstorm | afternoon, dusk, night | black overhead | rough; rain in sheets, lightning |
+| Hurricane | midday, afternoon, night | dark, torn | white with foam, a steep roll, driving rain, green water, lightning |
+
+The storms come in grades: a thunderhead far off, a squall passing, a thunderstorm overhead, a
+gale, and a hurricane.
 
 Between stops a sea mist rolls over the glass for a few seconds and clears on the next. The ship
 rolls and pitches with the swell, more in a gale, where the sea sometimes climbs over the glass.
@@ -40,9 +49,9 @@ log, in the ship's time, when it is first seen.
 
 | | Sights |
 | --- | --- |
-| Common | gulls wheeling and dropping to the water; flying fish gliding in skimming arcs; a barque, a steamer trailing smoke or a trawler, her lamps lit at night; lightning far off; shooting stars and the odd fireball; fish darting through the glowing wake on a moonlit night |
-| Uncommon | dolphins leaping alongside; a whale blowing, rolling and sounding, flukes raised; an albatross gliding on stiff wings; gannets folding into darts and plunging; a halo and sun dogs round a low sun; seals or penguins on a floe, one sliding off |
-| Rare | a whale breaching; a waterspout lowering from a squall; the green flash at sunset or sunrise; the aurora flaring; an iceberg calving; a corked bottle drifting by |
+| Common | gulls wheeling and dropping to the water; flying fish gliding in skimming arcs; a barque, a steamer trailing smoke or a trawler, her lamps lit at night; lightning far off; shooting stars and the odd fireball; fish darting through the glowing wake on a dark night; a satellite crossing the stars; storm petrels fluttering over the crests; puffins whirring past in a string |
+| Uncommon | dolphins leaping alongside; a whale blowing, rolling and sounding, flukes raised; an albatross gliding on stiff wings; gannets folding into darts and plunging; a halo and sun dogs round a low sun; seals or penguins on a floe, one sliding off; a turtle coming up to breathe; a fishing fleet's lamps strung along the horizon; orcas passing, the bull's fin standing high; a shark's fin cutting slowly across |
+| Rare | a whale breaching; a waterspout lowering from a squall; the green flash at sunset or sunrise; the aurora flaring; an iceberg calving; a corked bottle drifting by; a meteor shower flying out from its radiant |
 
 A rainbow stands opposite the sun, and the window always faces it, so the halo and sun dogs, which
 stand round it, take its place.
@@ -59,7 +68,14 @@ stop's weather and position, and each sight as it was first seen. A tap outside 
 
 - **The sky.** The gradient, the sun or the moon (its face baked once, lit for its phase) and
   their glow are worked out each frame; the clouds come from a wide strip baked again each stop
-  and as they drift, the stars from a hash.
+  and as they drift, the stars from a hash. The thunderhead is part of the cloud strip: a column
+  heaped with rounded billows (a cellular pattern, so the light catches each heap) flaring into
+  an anvil. The Milky Way is baked once, in detail (many octaves of noise for its star clouds and
+  dust, and its own faint stars at about a pixel of the frame to a texel), and kept on disk under
+  the user's cache directory, named for the shader that made it, so it is baked once per shader
+  change rather than at every start (`SPOTIFY_ROUND_BAKE_CACHE=0` turns the keeping off); the
+  frame reads it with one lookup. Snow is drawn over the view, three depths of flakes from a
+  hash.
 - **The sea.** Each pixel's view ray meets the sea plane; four rounded wave trains and a small
   baked tile of ripples give its slope, which reflects the sky, the sun's or moon's glitter and,
   where it is steep enough for the weather, foam; haze thickens towards the horizon.

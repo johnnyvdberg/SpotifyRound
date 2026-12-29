@@ -135,8 +135,8 @@ const MOON_AT: vec2<f32> = vec2<f32>(256.0, 512.0);
 const MOON_SIDE: f32 = 128.0;
 
 fn rain_shown() -> bool {
-    // The squall and the gale.
-    return CONDITION == 2 || CONDITION == 3;
+    // The squall, the gale, the thunderstorm and the hurricane.
+    return CONDITION == 2 || CONDITION == 3 || CONDITION == 12 || CONDITION == 13;
 }
 
 fn fog() -> bool {
@@ -155,8 +155,14 @@ fn landfall() -> bool {
     return CONDITION == 7;
 }
 
+// A gale or a hurricane.
 fn gale() -> bool {
-    return CONDITION == 3;
+    return CONDITION == 3 || CONDITION == 13;
+}
+
+// A gale, a hurricane or a thunderstorm.
+fn lightning_shown() -> bool {
+    return gale() || CONDITION == 12;
 }
 
 fn milky_way() -> bool {
@@ -335,7 +341,7 @@ fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
         cloud = mix(u.horizon.rgb, cloud, smoothstep(0.0, 0.12, d.y));
         col = mix(col, cloud, c.x);
     }
-    if (gale() && (EVENTS & 1u) != 0u) {
+    if (lightning_shown() && (EVENTS & 1u) != 0u) {
         col += lightning(az, d.y, c.x);
     }
     // The haze thickens towards the horizon, to fog over everything.
@@ -620,7 +626,7 @@ fn fs_bake_clouds(in: Varying) -> @location(0) vec4<f32> {
     let ey = density(az, e - 1.0 / (STRIP_ROWS * u.strip.z)) - here;
     let cover = u.bake.y;
     let edge = 1.0 - cover;
-    let soft = select(select(0.12, 0.2, u.bake.w == 1.0), 0.3, u.bake.w == 3.0);
+    let soft = select(0.12, 0.2, u.bake.w == 1.0);
     // An overcast closes over: a whole layer, lighter and darker.
     let closed = smoothstep(0.75, 0.95, cover);
     let c = mix(smoothstep(edge - 0.02, edge + soft, here), 1.0, closed);

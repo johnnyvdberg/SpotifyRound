@@ -292,6 +292,7 @@ const ABOUT: [About; 26] = [
             Condition::TradeWinds,
             Condition::MoonlitNight,
             Condition::CalmDawn,
+            Condition::Thunderhead,
         ]),
         when: NIGHT,
         weight: 1.5,
@@ -316,7 +317,12 @@ const ABOUT: [About; 26] = [
     },
     About {
         sight: Sight::StormPetrels,
-        conditions: bits(&[Condition::Gale, Condition::Squall]),
+        conditions: bits(&[
+            Condition::Gale,
+            Condition::Squall,
+            Condition::Thunderstorm,
+            Condition::Hurricane,
+        ]),
         when: DAYLIGHT,
         weight: 2.0,
         length: Lasts::Between(25.0, 40.0),
@@ -883,16 +889,19 @@ fn glowing_wake(age: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape
 /// head lifting to breathe now and then, rings spreading round it.
 fn turtle(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let way = dice.sign();
-    let z = dice.range(14.0, 26.0);
-    let x = dice.range(-0.4, 0.4) * reach(z) + way * 0.35 * (age - length * 0.5);
-    let size = dice.range(0.9, 1.3);
+    let z = dice.range(9.0, 15.0);
+    let x = dice.range(-0.2, 0.2) * reach(z) + way * 3.0 * (age / length - 0.5);
+    let size = dice.range(1.3, 1.8);
     // It comes up for most of the time, and dives again at the end.
     let up = smooth(2.0, 6.0, age) * smooth(length - 2.0, length - 6.0, age);
     let breathe = (age * 0.5).sin().max(0.0).powi(4);
+    if up < 0.05 {
+        return;
+    }
     Body {
         length: size,
         way,
-        dark: 0.45,
+        dark: 0.75,
         fin: 0.0,
         deep: 0.12 - 0.11 * up - 0.03 * breathe,
     }
@@ -906,20 +915,23 @@ fn turtle(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind
 /// A shark's fin cutting slowly across, turning back, a ripple at its
 /// foot, the body under the water.
 fn shark_fin(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
-    let z = dice.range(18.0, 35.0);
-    let centre = dice.range(-0.3, 0.3) * reach(z);
-    let across = dice.range(6.0, 10.0);
+    let z = dice.range(12.0, 22.0);
+    let centre = dice.range(-0.15, 0.15) * reach(z);
+    let across = dice.range(3.0, 6.0);
     let period = dice.range(22.0, 30.0);
     let a = age / period * std::f32::consts::TAU;
     let x = centre + across * a.sin();
     let way = if a.cos() >= 0.0 { 1.0 } else { -1.0 };
     // Sinking at its start and end.
     let up = smooth(0.0, 4.0, age) * smooth(length, length - 4.0, age);
+    if up < 0.05 {
+        return;
+    }
     Body {
         length: 3.0,
         way,
-        dark: 0.85,
-        fin: 0.13 * up,
+        dark: 0.9,
+        fin: 0.16 * up,
         deep: 0.15,
     }
     .back([x, z + 2.5 * a.cos()], 0.5, 0.0, 0.0, eye, out);
@@ -988,11 +1000,11 @@ fn puffins(
 ) {
     let n = 3 + (dice.next() * 6.0) as usize;
     let way = dice.sign();
-    let z = dice.range(15.0, 35.0);
+    let z = dice.range(8.0, 14.0);
     for i in 0..n {
         let lag = i as f32 * dice.range(0.6, 1.4);
-        let lane = [z + dice.range(-4.0, 4.0), dice.range(0.8, 2.5)];
-        let speed = dice.range(14.0, 18.0);
+        let lane = [z + dice.range(-2.0, 3.0), dice.range(0.8, 2.5)];
+        let speed = dice.range(9.0, 12.0);
         // Each crosses the whole view in a few seconds, the string spread
         // over the sight's length.
         let start = lag + dice.range(0.0, length - 10.0);
@@ -1782,11 +1794,11 @@ pub const PREVIEWS: [Preview; 27] = {
         at("aurora-surge", S::AuroraSurge, HighLatitude, NIGHT, 50.0),
         p("calving", S::Calving, HighLatitude, DAY, K::Splash, 5.0, 1.5),
         p("bottle", S::Bottle, TradeWinds, DAY, K::Bottle, 5.0, 40.0),
-        p("turtle", S::Turtle, Doldrums, DAY, K::Back, 8.0, 0.0),
-        p("shark-fin", S::SharkFin, Doldrums, DAY, K::Back, 10.0, 0.0),
-        p("orcas", S::Orcas, HighLatitude, DAY, K::Back, 15.0, 0.8),
-        p("puffins", S::Puffins, HighLatitude, DAY, K::Bird, 5.0, 1.0),
-        p("storm-petrels", S::StormPetrels, Gale, DAY, K::Bird, 10.0, 0.0),
+        p("turtle", S::Turtle, Doldrums, DAY, K::Back, 8.0, 5.0),
+        p("shark-fin", S::SharkFin, Doldrums, DAY, K::Back, 10.0, 5.0),
+        p("orcas", S::Orcas, HighLatitude, DAY, K::Back, 15.0, 18.0),
+        p("puffins", S::Puffins, HighLatitude, DAY, K::Bird, 5.0, 1.5),
+        p("storm-petrels", S::StormPetrels, Gale, DAY, K::Bird, 10.0, 6.0),
         p("satellite", S::Satellite, StarryNight, NIGHT, K::Streak, 20.0, 0.0),
         p("meteor-shower", S::MeteorShower, StarryNight, NIGHT, K::Streak, 20.0, 0.0),
         p("fishing-fleet", S::FishingFleet, StarryNight, NIGHT, K::Ship, 40.0, 0.0),

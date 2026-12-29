@@ -434,6 +434,8 @@ enum Condition {
     StarryNight,
     Snow,
     Thunderhead,
+    Thunderstorm,
+    Hurricane,
 }
 
 /// What a condition is like.
@@ -477,7 +479,7 @@ struct Weather {
     slant: f32,
 }
 
-const WEATHERS: [Weather; 12] = [
+const WEATHERS: [Weather; 14] = [
     Weather {
         condition: Condition::CalmDawn,
         name: "Calm dawn",
@@ -746,7 +748,7 @@ const WEATHERS: [Weather; 12] = [
         condition: Condition::Thunderhead,
         name: "Thunderhead",
         what: "A storm towering far off",
-        when: AFTERNOON | DUSK,
+        when: AFTERNOON | DUSK | NIGHT,
         cover: 0.22,
         cloud_scale: 2.4,
         cloud_kind: 3.0,
@@ -765,6 +767,54 @@ const WEATHERS: [Weather; 12] = [
         breaking: 0.85,
         rain: 0.0,
         slant: 0.0,
+    },
+    Weather {
+        condition: Condition::Thunderstorm,
+        name: "Thunderstorm",
+        what: "Lightning overhead, the rain in sheets",
+        when: AFTERNOON | DUSK | NIGHT,
+        cover: 1.0,
+        cloud_scale: 1.1,
+        cloud_kind: 0.0,
+        overcast: 0.92,
+        force: 7,
+        wind: "SW",
+        sea: "Rough",
+        visibility: 2_500.0,
+        roll: 4.5,
+        period: 8.0,
+        pressure: 996.0,
+        water: [0.006, 0.014, 0.02],
+        haze: [0.36, 0.4, 0.48],
+        waves: [3.0, 0.6, 34.0, 6.0],
+        smooth: 260.0,
+        breaking: 0.66,
+        rain: 0.9,
+        slant: 0.35,
+    },
+    Weather {
+        condition: Condition::Hurricane,
+        name: "Hurricane",
+        what: "The sea white, the air full of spray",
+        when: MIDDAY | AFTERNOON | NIGHT,
+        cover: 1.0,
+        cloud_scale: 0.9,
+        cloud_kind: 2.0,
+        overcast: 0.97,
+        force: 12,
+        wind: "E",
+        sea: "Phenomenal",
+        visibility: 1_300.0,
+        roll: 13.0,
+        period: 11.0,
+        pressure: 952.0,
+        water: [0.008, 0.02, 0.018],
+        haze: [0.4, 0.46, 0.44],
+        waves: [8.5, 1.8, 52.0, 7.5],
+        smooth: 120.0,
+        breaking: 0.3,
+        rain: 0.85,
+        slant: 0.9,
     },
 ];
 
@@ -850,15 +900,17 @@ impl Pipeline {
                                 out.push(p);
                             }
                         };
-                        // The gale's glass is wet by the time the mist clears.
-                        if mist || condition != Condition::Gale {
+                        // A stormy glass is wet by the time the mist clears.
+                        if mist || !condition.lightning() {
                             add(false, 0);
                         }
                         if w.rain > 0.0 {
                             add(true, 0);
                         }
-                        if condition == Condition::Gale {
+                        if condition.lightning() {
                             add(true, 1);
+                        }
+                        if condition.gale() {
                             add(true, 2);
                         }
                     }
@@ -874,7 +926,12 @@ impl Pipeline {
     fn sky(condition: Condition, f: f32) -> (bool, bool, bool) {
         if matches!(
             condition,
-            Condition::Squall | Condition::Gale | Condition::Fog | Condition::Snow
+            Condition::Squall
+                | Condition::Gale
+                | Condition::Fog
+                | Condition::Snow
+                | Condition::Thunderstorm
+                | Condition::Hurricane
         ) {
             return (false, false, false);
         }
@@ -937,6 +994,17 @@ impl Condition {
 
     fn weather(self) -> &'static Weather {
         &WEATHERS[self.index()]
+    }
+
+    /// Whether it blows a gale or worse: foam streaked down the wind, seas
+    /// coming green over the glass (`gale()` in the shader).
+    fn gale(self) -> bool {
+        matches!(self, Condition::Gale | Condition::Hurricane)
+    }
+
+    /// Whether lightning strikes in it (`lightning()` in the shader).
+    fn lightning(self) -> bool {
+        self.gale() || self == Condition::Thunderstorm
     }
 }
 
@@ -1367,11 +1435,16 @@ impl Porthole {
             ]
         };
         let [bx, bz] = travel(long, 0.0);
-        let gale = if condition == Condition::Gale {
-            Gale::at(
+        let gale = if condition.lightning() {
+            let mut gale = Gale::at(
                 into,
                 &Dice::new(seed ^ (stop as u64).wrapping_mul(0x5851_f42d)),
-            )
+            );
+            // Only a gale's seas come green over the glass.
+            if !condition.gale() {
+                gale.green = (-2.0, 0.0);
+            }
+            gale
         } else {
             Gale::none()
         };
@@ -1758,8 +1831,14 @@ impl Porthole {
     pub(crate) fn render_condition(name: &str, seed: u64) -> Vec<u8> {
         let gpu = crate::gpu::headless().expect("a GPU adapter");
         let mut scene = Porthole::new(&gpu).expect("a porthole");
-        let stop = (0..(DAY / HOLD) as i64 * 8)
-            .find(|&k| Self::condition_of(seed, k).weather().name == name)
+        // By day where it comes by day.
+        let stops = || {
+            (0..(DAY / HOLD) as i64 * 8)
+                .filter(|&k| Self::condition_of(seed, k).weather().name == name)
+        };
+        let by_day = stops().find(|&k| part_of_day(middle_of(k)) != NIGHT);
+        let stop = by_day
+            .or_else(|| stops().next())
             .expect("a stop with the condition");
         let seconds = scene.seconds_for(stop as f64 * HOLD + 40.0, seed);
         scene.frame_at(&gpu, seconds, seed)
@@ -2085,12 +2164,15 @@ mod tests {
                 let Some(kind) = preview.kind else {
                     return Some(start);
                 };
-                (0..900).map(|i| start + i as f64 * 0.1).find(|&seconds| {
-                    scene.params(seconds, seed);
-                    scene.drawn.iter().any(|(k, _)| *k == kind as usize)
-                })
+                let mut drawn = |from: f64| {
+                    (0..900).map(|i| from + i as f64 * 0.1).find(|&seconds| {
+                        scene.params(seconds, seed);
+                        scene.drawn.iter().any(|(k, _)| *k == kind as usize)
+                    })
+                };
+                // Then, `after` on, the next moment it is drawn again.
+                drawn(start).and_then(|first| drawn(first + preview.after))
             });
-            let shown = shown.map(|seconds| seconds + preview.after);
             if let Some(seconds) = shown {
                 save(
                     format!("sight-{}", preview.name),
