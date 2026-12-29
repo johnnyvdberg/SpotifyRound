@@ -581,8 +581,8 @@ fn pipeline_cache_file(adapter: &wgpu::Adapter) -> Option<PathBuf> {
 }
 
 /// The GPU time of one finished profiler frame, in milliseconds: its
-/// top-level scopes together (the Nautilus' one; a lens scene's layer and
-/// frame, or its bake).
+/// top-level scopes together (the Nautilus' one; the globe's frame; a lens
+/// scene's layer and frame, or a bake).
 fn profile_ms(frame: &[wgpu_profiler::GpuTimerQueryResult]) -> Option<f32> {
     frame
         .iter()

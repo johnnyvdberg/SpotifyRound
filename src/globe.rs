@@ -29,6 +29,7 @@ use slint::wgpu_30::wgpu;
 
 use crate::etc::Layout;
 use crate::gpu::Graphics;
+use crate::profiling::Phase;
 use crate::visuals::Visual;
 
 /// The maps, compressed by `build.rs` from `assets/earth`.
@@ -392,15 +393,17 @@ impl Globe {
     /// Draw the frame for `seconds` of run time into `frame` and submit it,
     /// without waiting for the GPU.
     fn render(&self, gpu: &Graphics, seconds: f64, frame: usize) -> Result<()> {
+        let mut phase = Phase::new(tracing::trace_span!("globe params"));
         gpu.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms_at(seconds)));
+        phase.next(tracing::trace_span!("globe draw"));
 
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Globe encoder"),
             });
-        {
+        gpu.profiled("Globe frame", &mut encoder, |encoder| {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Globe pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -422,7 +425,7 @@ impl Globe {
                 pass.set_pipeline(pipeline);
                 pass.draw(step.region.vertices(), 0..1);
             }
-        }
+        });
         gpu.submit(encoder.finish());
         Ok(())
     }
@@ -683,12 +686,13 @@ fn draw_geometry(
         multiview_mask: None,
         cache: gpu.pipeline_cache(),
     });
+    let _bake = tracing::trace_span!("globe bake").entered();
     gpu.queue
         .write_buffer(uniforms, 0, bytemuck::bytes_of(&uniforms_at(0.0)));
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("Globe geometry encoder"),
     });
-    {
+    gpu.profiled("Globe bake", &mut encoder, |encoder| {
         let attachment = |view| {
             Some(wgpu::RenderPassColorAttachment {
                 view,
@@ -711,7 +715,7 @@ fn draw_geometry(
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
-    }
+    });
     gpu.submit(encoder.finish());
     // The frames write the same uniforms: let this pass have its own first.
     if gpu.wait(std::time::Duration::from_secs(30)).is_none() {
