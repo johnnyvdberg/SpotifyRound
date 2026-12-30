@@ -713,6 +713,13 @@ impl Solar {
                 let (label, pipeline) = self.pipe(background);
                 pass.set_pipeline(pipeline);
                 crate::gpu::counted_draw(&mut pass, label, full, 0..3, 0..1);
+                if let Pipe::Warp { look, .. } = background
+                    && let Some(streaks) = warp_streaks(look)
+                {
+                    let (label, pipeline) = self.pipe(Pipe::WarpStreaks(look));
+                    pass.set_pipeline(pipeline);
+                    crate::gpu::counted_draw(&mut pass, label, 0, 0..6, 0..streaks);
+                }
             }
             // A stopover: its own draw over the sky (or in place of it), and
             // the rocks round the ship, in front of everything.

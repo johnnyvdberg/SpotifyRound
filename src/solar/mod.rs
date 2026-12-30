@@ -930,6 +930,17 @@ fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// How many cells the streaks of the light of look `look` are drawn from, a
+/// wedge each (`vs_streak`: its layers' columns, `STREAK_ROWS` cells down
+/// each), if they are drawn apart.
+fn warp_streaks(look: u32) -> Option<u32> {
+    match look {
+        1 => Some((260 + 120) * 18),
+        3 => Some((300 + 140 + 90) * 18),
+        _ => None,
+    }
+}
+
 /// Which stage of the drive's preparation `progress` (`Params::spool`'s x) is
 /// in: 0 aligning, before its start-up shows, then each of the pipelines
 /// `fs_spool` has a stage (`STAGE`).
