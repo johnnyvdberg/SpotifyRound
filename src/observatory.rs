@@ -641,6 +641,7 @@ impl Observatory {
                     ("fs_bake_cloud", [0, BAKE, BAKE, CLOUD_ROWS]),
                 ],
                 tile: None,
+                source: None,
             }),
             Some(crate::lens::Layering {
                 kinds: &[("vs_star", "fs_bright_star"), ("vs_star", "fs_field_star")],

@@ -31,6 +31,7 @@ pub use crate::lens::SIZE;
 pub const SHADER: &str = concat!(
     include_str!("shaders/lens/prelude.wgsl"),
     include_str!("shaders/lens/porthole.wgsl"),
+    include_str!("shaders/lens/porthole_clouds.wgsl"),
     include_str!("shaders/lens/porthole_sights.wgsl")
 );
 
@@ -60,6 +61,8 @@ const SUN_RADIUS: f32 = 0.02;
 /// the moon's face below, the Milky Way below them (`BAKE_SIZE` in the
 /// shader).
 const BAKE: [u32; 2] = [1024, 1280];
+/// Where the noise the clouds are made of is baked before they are.
+const PUFFS: [u32; 4] = [0, 0, 512, 512];
 /// The cloud strip's span in azimuth, radians, wider than the view's 60°
 /// so the clouds can drift a while before it is baked again.
 const STRIP: f32 = 1.9;
@@ -105,6 +108,7 @@ pub(crate) struct Params {
     strip: [f32; 4],
     bake: [f32; 4],
     bake_seed: [f32; 4],
+    cloud_sun: [f32; 4],
     waves: [f32; 4],
     wave_shift: [f32; 4],
     glint: [f32; 4],
@@ -432,6 +436,55 @@ enum Condition {
     Hurricane,
 }
 
+/// The kinds of cloud (`form` in `porthole_clouds.wgsl`, in this order).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Clouds {
+    /// Fair-weather cumulus, small and flat-based.
+    Fair,
+    /// Cumulus heaped up into towers.
+    Towers,
+    /// Cumulus in rows down the wind.
+    Streets,
+    /// High wisps.
+    Cirrus,
+    /// A mackerel sky: a high field of small puffs.
+    Mackerel,
+    /// Low layers in long bands.
+    Bands,
+    /// Smooth lens-shaped stacks.
+    Lenses,
+    /// Hardly any.
+    Few,
+    /// An overcast in soft rolls.
+    Rolls,
+    /// A dark, heavy one with ragged swellings.
+    Storm,
+    /// One with pouches hanging from it.
+    Mammatus,
+    /// Torn scud driving under one.
+    Scud,
+    /// A thunderhead far off, over small cumulus.
+    Thunderhead,
+}
+
+impl Clouds {
+    const ALL: [Self; 13] = [
+        Self::Fair,
+        Self::Towers,
+        Self::Streets,
+        Self::Cirrus,
+        Self::Mackerel,
+        Self::Bands,
+        Self::Lenses,
+        Self::Few,
+        Self::Rolls,
+        Self::Storm,
+        Self::Mammatus,
+        Self::Scud,
+        Self::Thunderhead,
+    ];
+}
+
 /// What a condition is like.
 struct Weather {
     condition: Condition,
@@ -439,11 +492,8 @@ struct Weather {
     what: &'static str,
     /// The parts of the day it comes in.
     when: u8,
-    /// Cloud cover, 0..1; the clouds' scale and kind (0 cumulus, 1 stratus,
-    /// 2 torn); how much they dim the light.
-    cover: f32,
-    cloud_scale: f32,
-    cloud_kind: f32,
+    /// The clouds it may have, one kind a stop; how much they dim the light.
+    clouds: &'static [Clouds],
     overcast: f32,
     /// The wind, Beaufort, and its quarter.
     force: u8,
@@ -479,9 +529,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Calm dawn",
         what: "A long glassy swell",
         when: DAWN,
-        cover: 0.3,
-        cloud_scale: 2.4,
-        cloud_kind: 1.0,
+        clouds: &[Clouds::Bands, Clouds::Mackerel, Clouds::Cirrus],
         overcast: 0.0,
         force: 1,
         wind: "Light airs",
@@ -503,9 +551,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Trade winds",
         what: "Fair-weather cumulus",
         when: MORNING | MIDDAY | AFTERNOON,
-        cover: 0.36,
-        cloud_scale: 3.0,
-        cloud_kind: 0.0,
+        clouds: &[Clouds::Fair, Clouds::Streets, Clouds::Towers],
         overcast: 0.05,
         force: 5,
         wind: "ENE",
@@ -527,9 +573,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Squall",
         what: "A grey wall coming in",
         when: MIDDAY | AFTERNOON,
-        cover: 0.82,
-        cloud_scale: 1.2,
-        cloud_kind: 0.0,
+        clouds: &[Clouds::Rolls, Clouds::Storm],
         overcast: 0.6,
         force: 7,
         wind: "SW",
@@ -551,9 +595,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Gale",
         what: "Torn cloud and breaking seas",
         when: MIDDAY | AFTERNOON | NIGHT,
-        cover: 0.95,
-        cloud_scale: 1.0,
-        cloud_kind: 2.0,
+        clouds: &[Clouds::Scud, Clouds::Storm],
         overcast: 0.8,
         force: 9,
         wind: "WNW",
@@ -575,9 +617,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Fog",
         what: "The sea fades within a cable",
         when: DAWN | MORNING | NIGHT,
-        cover: 1.0,
-        cloud_scale: 0.8,
-        cloud_kind: 1.0,
+        clouds: &[Clouds::Rolls],
         overcast: 0.7,
         force: 2,
         wind: "S",
@@ -599,9 +639,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Moonlit night",
         what: "Stars to the horizon",
         when: NIGHT,
-        cover: 0.18,
-        cloud_scale: 2.2,
-        cloud_kind: 0.0,
+        clouds: &[Clouds::Fair, Clouds::Mackerel, Clouds::Cirrus],
         overcast: 0.0,
         force: 3,
         wind: "E",
@@ -623,9 +661,7 @@ const WEATHERS: [Weather; 14] = [
         name: "High latitude",
         what: "Cold, clear, a low sun",
         when: MORNING | MIDDAY | AFTERNOON | DUSK | NIGHT,
-        cover: 0.3,
-        cloud_scale: 2.0,
-        cloud_kind: 1.0,
+        clouds: &[Clouds::Cirrus, Clouds::Lenses, Clouds::Bands],
         overcast: 0.1,
         force: 4,
         wind: "N",
@@ -647,9 +683,12 @@ const WEATHERS: [Weather; 14] = [
         name: "Sunset landfall",
         what: "An island against the sky",
         when: DUSK,
-        cover: 0.3,
-        cloud_scale: 3.0,
-        cloud_kind: 0.0,
+        clouds: &[
+            Clouds::Fair,
+            Clouds::Mackerel,
+            Clouds::Cirrus,
+            Clouds::Lenses,
+        ],
         overcast: 0.0,
         force: 3,
         wind: "SE",
@@ -671,9 +710,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Doldrums",
         what: "Not a breath of wind",
         when: MIDDAY | AFTERNOON,
-        cover: 0.4,
-        cloud_scale: 2.6,
-        cloud_kind: 0.0,
+        clouds: &[Clouds::Towers, Clouds::Fair],
         overcast: 0.0,
         force: 0,
         wind: "Calm",
@@ -695,9 +732,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Starry night",
         what: "No moon; the Milky Way overhead",
         when: NIGHT,
-        cover: 0.06,
-        cloud_scale: 2.6,
-        cloud_kind: 1.0,
+        clouds: &[Clouds::Few],
         overcast: 0.0,
         force: 2,
         wind: "SE",
@@ -719,9 +754,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Snow showers",
         what: "Snow driving past the glass",
         when: MORNING | MIDDAY | AFTERNOON,
-        cover: 0.95,
-        cloud_scale: 1.0,
-        cloud_kind: 0.0,
+        clouds: &[Clouds::Rolls, Clouds::Storm],
         overcast: 0.7,
         force: 6,
         wind: "NNE",
@@ -743,9 +776,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Thunderhead",
         what: "A storm towering far off",
         when: AFTERNOON | DUSK | NIGHT,
-        cover: 0.22,
-        cloud_scale: 2.4,
-        cloud_kind: 3.0,
+        clouds: &[Clouds::Thunderhead],
         overcast: 0.0,
         force: 3,
         wind: "SW",
@@ -767,9 +798,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Thunderstorm",
         what: "Lightning overhead, the rain in sheets",
         when: AFTERNOON | DUSK | NIGHT,
-        cover: 1.0,
-        cloud_scale: 1.1,
-        cloud_kind: 0.0,
+        clouds: &[Clouds::Mammatus, Clouds::Storm],
         overcast: 0.92,
         force: 7,
         wind: "SW",
@@ -791,9 +820,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Hurricane",
         what: "The sea white, the air full of spray",
         when: MIDDAY | AFTERNOON | NIGHT,
-        cover: 1.0,
-        cloud_scale: 0.9,
-        cloud_kind: 2.0,
+        clouds: &[Clouds::Scud, Clouds::Storm],
         overcast: 0.97,
         force: 12,
         wind: "E",
@@ -1299,6 +1326,8 @@ struct Sky {
     /// The thunderhead's bearing among them, the same for every slice: worked
     /// out again each frame it would round otherwise.
     tower: f32,
+    /// Where the light on them comes from, likewise.
+    sun: [f32; 4],
     /// How many of the strip's slices are baked, of [`CLOUD_SLICES`].
     clouds: u32,
     /// How many slices of the heavens are drawn: [`SLICES`] and on, all of
@@ -1371,9 +1400,12 @@ impl Porthole {
                     ("fs_bake_moon", [256, 512, 128, 128]),
                     ("fs_bake_galaxy", [0, 768, 1024, 512]),
                     ("fs_bake_mist", [512, 512, 256, 256]),
+                    // Where the clouds are baked, from it, after it.
+                    ("fs_bake_puffs", PUFFS),
                 ],
                 // The waves, less the copies round their edge.
                 tile: Some((1, [1, 513, 254, 254])),
+                source: Some((5, PUFFS)),
             }),
             Some(crate::lens::Layering {
                 kinds: &sights::KINDS,
@@ -1415,6 +1447,13 @@ impl Porthole {
             origin: [0.0; 2],
             glass: Glass::default(),
         })
+    }
+
+    /// The clouds of stop `stop`: one of the kinds its weather has.
+    fn clouds_of(seed: u64, stop: i64) -> Clouds {
+        let kinds = Self::condition_of(seed, stop).weather().clouds;
+        let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0xa076_1d64_78bd_642f));
+        kinds[(dice.next() * kinds.len() as f32) as usize % kinds.len()]
     }
 
     /// The condition of stop `stop`: one that suits the hour at its middle,
@@ -1496,12 +1535,14 @@ impl Porthole {
                     drift + 0.9 * DRIFT
                 },
                 tower: params.bake_seed[2],
+                sun: params.cloud_sun,
                 clouds: 0,
                 heavens: 0,
                 clock: self.clock,
             });
         params.bake[0] = -sky.at;
         params.bake_seed[2] = sky.tower;
+        params.cloud_sun = sky.sun;
         if sky.clouds < CLOUD_SLICES {
             let _bake = tracing::trace_span!("porthole bake").entered();
             params.strip[0] = 0.0;
@@ -1511,6 +1552,7 @@ impl Porthole {
                 self.lens.bake(gpu, bytemuck::bytes_of(params), 1);
                 self.lens.bake(gpu, bytemuck::bytes_of(params), 2);
                 self.lens.bake(gpu, bytemuck::bytes_of(params), 4);
+                self.lens.bake(gpu, bytemuck::bytes_of(params), 5);
                 // The Milky Way is dear to bake, so kept on disk.
                 self.lens
                     .bake_kept(gpu, bytemuck::bytes_of(params), 3, galaxy_file().as_deref());
@@ -1662,11 +1704,25 @@ impl Porthole {
         let drift_speed = 0.0008 + 0.00035 * weather.force as f64;
         let drift = ((clock * drift_speed).rem_euclid(std::f64::consts::TAU * 8.0)) as f32;
         let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0x9e37_79b9));
-        let cloud_seed = [dice.range(0.0, 60.0), dice.range(0.0, 60.0)];
-        let mut cover = weather.cover;
-        if condition == Condition::TradeWinds {
-            cover += dice.range(-0.08, 0.06);
-        }
+        let cloud_seed = [
+            dice.range(0.0, 60.0),
+            dice.range(0.0, 60.0),
+            dice.range(0.0, 1.0),
+        ];
+        let clouds = Self::clouds_of(seed, stop);
+        // They are lit once a stop, from where the light is in its middle,
+        // by their own bearings.
+        let cloud_sun = {
+            let half = 0.5 * HOLD;
+            let then = ((stop as f64 * HOLD + half) / DAY).rem_euclid(1.0) as f32;
+            let (bearing, elevation) = match sun_at(then) {
+                (_, low) if low <= -0.08 && condition != Condition::StarryNight => moon_at(then),
+                sun => sun,
+            };
+            let drifted = drift + ((half - f64::from(into)) * drift_speed) as f32;
+            let [x, y, z] = direction(bearing - drifted, elevation);
+            [x, y, z, 0.0]
+        };
         // The thunderhead's bearing in the clouds' strip (whose bearings
         // are the view's less the drift): it drifts on with them from
         // where it stood at the stop's start.
@@ -1914,8 +1970,9 @@ impl Porthole {
             ],
             light: [lamp[0], lamp[1], lamp[2], lamp_strength],
             strip: [drift, 1.0 / STRIP, 1.0 / STRIP_TOP, 0.0],
-            bake: [drift, cover, weather.cloud_scale, weather.cloud_kind],
-            bake_seed: [cloud_seed[0], cloud_seed[1], tower, 0.0],
+            bake: [drift, clouds as u32 as f32, 0.0, 0.0],
+            bake_seed: [cloud_seed[0], cloud_seed[1], tower, cloud_seed[2]],
+            cloud_sun,
             // The tile's slopes are an eighth of its height's over its side,
             // and it holds about three crests: a wave's length is a third of
             // it; its rounded trains are gentler than their heights, so
@@ -2244,9 +2301,10 @@ impl Porthole {
             }
         }
         self.forced = None;
-        for kind in 0..4 {
-            let into = |c: &Condition| c.weather().cloud_kind == kind as f32;
-            if let Some(k) = conditions[1..].iter().position(into) {
+        // Each kind of cloud is baked once.
+        for clouds in Clouds::ALL {
+            let into = (1..days as usize).find(|&k| Self::clouds_of(seed, k as i64) == clouds);
+            if let Some(k) = into.map(|k| k - 1) {
                 let (before, after) = (conditions[k].weather(), conditions[k + 1].weather());
                 let label = format!("{} · changing to {}", before.name, after.name);
                 let change = (k + 1) as f64 * HOLD;
@@ -2565,6 +2623,51 @@ mod tests {
                 slowest.1
             );
             assert_eq!(scene.stop, stop + lands, "{name}");
+        }
+    }
+
+    /// Every weather with each of its kinds of cloud, to `LENS_PREVIEW_DIR`,
+    /// and how long the longest frame of its sky's bake takes.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn every_sky() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let dir = std::env::var_os("LENS_PREVIEW_DIR").map(std::path::PathBuf::from);
+        let only = std::env::var("LENS_STEPS").unwrap_or_default();
+        let seed = 11;
+        let mut scene = Porthole::new(&gpu).expect("a porthole");
+        for weather in &WEATHERS {
+            for &clouds in weather.clouds {
+                let name = format!("{} {clouds:?}", weather.name);
+                if !only.split('|').any(|w| name.contains(w)) {
+                    continue;
+                }
+                let stop = (1..20_000)
+                    .find(|&k| {
+                        Porthole::condition_of(seed, k) == weather.condition
+                            && Porthole::clouds_of(seed, k) == clouds
+                            // In the light, if it ever is.
+                            && (weather.when == NIGHT || part_of_day(middle_of(k)) != NIGHT)
+                    })
+                    .expect("a stop with them");
+                let start = scene.seconds_for(stop as f64 * HOLD, seed);
+                scene.frame_at(&gpu, start - 0.1, seed);
+                let mut slowest = 0.0f64;
+                for k in 0..20 {
+                    let begun = std::time::Instant::now();
+                    let mut params = scene.params(start + 0.001 + k as f64 / 60.0, seed);
+                    scene.draw(&gpu, &mut params, 0).expect("a frame");
+                    gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+                    slowest = slowest.max(begun.elapsed().as_secs_f64() * 1e3);
+                }
+                println!("{name}: slowest bake {slowest:.2} ms");
+                let pixels = scene.frame_at(&gpu, start + 50.0, seed);
+                if let Some(dir) = &dir {
+                    let path = dir.join(format!("{}.png", name.replace(' ', "-")));
+                    let kind = image::ExtendedColorType::Rgba8;
+                    image::save_buffer(&path, &pixels, SIZE, SIZE, kind).expect("a picture");
+                }
+            }
         }
     }
 

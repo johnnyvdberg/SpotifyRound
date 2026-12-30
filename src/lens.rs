@@ -58,6 +58,9 @@ pub struct Baking<'a> {
     pub size: [u32; 2],
     pub parts: &'a [(&'a str, [u32; 4])],
     pub tile: Option<(usize, [u32; 4])>,
+    /// Likewise a part, and its rectangle, that the other parts read at
+    /// binding 4 while they are baked; what lies there is baked over it.
+    pub source: Option<(usize, [u32; 4])>,
 }
 
 /// A layer a scene draws each frame before the frame itself, which the
@@ -138,6 +141,8 @@ struct Bake {
     group: wgpu::BindGroup,
     /// The part that repeats, its rectangle and its own texture.
     tile: Option<(usize, [u32; 4], wgpu::Texture)>,
+    /// And the one the other parts read.
+    source: Option<(usize, [u32; 4], wgpu::Texture)>,
 }
 
 struct Frame {
@@ -442,7 +447,7 @@ impl Lens {
                     )
                 })
                 .collect();
-            let tile = baking.tile.map(|(part, rect)| {
+            let apart = |(part, rect): (usize, [u32; 4])| {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
                     size: wgpu::Extent3d {
@@ -458,11 +463,18 @@ impl Lens {
                     view_formats: &[],
                 });
                 (part, rect, texture)
-            });
+            };
+            let tile = baking.tile.map(apart);
+            let source = baking.source.map(apart);
+            let read = source.as_ref().map_or_else(
+                || stand_in.clone(),
+                |(_, _, t)| t.create_view(&wgpu::TextureViewDescriptor::default()),
+            );
             Bake {
                 parts,
                 tile,
-                group: group(&stand_in, &stand_in, &stand_in, &stand_in),
+                source,
+                group: group(&stand_in, &stand_in, &read, &stand_in),
                 texture,
                 view,
             }
@@ -663,9 +675,8 @@ impl Lens {
             pass.set_bind_group(0, &bake.group, &[]);
             pass.draw(0..3, 0..1);
         });
-        if let Some((_, [x, y, width, height], tile)) =
-            bake.tile.as_ref().filter(|(of, ..)| *of == part)
-        {
+        let apart = [&bake.tile, &bake.source].into_iter().flatten();
+        for (_, [x, y, width, height], tile) in apart.filter(|(of, ..)| *of == part) {
             let mut from = bake.texture.as_image_copy();
             from.origin = wgpu::Origin3d { x: *x, y: *y, z: 0 };
             let size = wgpu::Extent3d {

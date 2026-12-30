@@ -42,10 +42,13 @@ struct Params {
     // since it was baked (radians of azimuth), one over its span, and one
     // over the sine of the highest elevation it holds.
     strip: vec4<f32>,
-    // For the bake: its middle, in the drifting clouds' azimuth; the cover (0..1), the clouds'
-    // scale and kind (0 cumulus, 1 stratus, 2 torn); the stop's seed.
+    // For the bake: its middle, in the drifting clouds' azimuth, and the
+    // kind of cloud (`porthole::Clouds`); the stop's seed (x, y and w) and
+    // the thunderhead's bearing; where the light is from, by the clouds'
+    // bearings.
     bake: vec4<f32>,
     bake_seed: vec4<f32>,
+    cloud_sun: vec4<f32>,
     // The waves: the two layers' slopes (each the wave tile's slope times
     // its height over its length), and tiles a metre.
     waves: vec4<f32>,
@@ -142,11 +145,6 @@ fn rain_shown() -> bool {
 
 fn fog() -> bool {
     return CONDITION == 4;
-}
-
-// Weathers whose cloud covers the whole sky.
-fn overcast() -> bool {
-    return rain_shown() || CONDITION == 10;
 }
 
 // Weathers whose cloud is so thick that neither the sun nor the moon has a
@@ -413,17 +411,14 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
         col += aurora(az, e);
     }
     let c = textureLoad(baked, vec2<i32>(px), 0);
-    if (overcast() || c.x > 0.002) {
-        // Lit where the cloud thins towards the light.
-        let to_light = vec2<f32>(u.light.x - d.x, d.y - u.light.y);
-        let g = c.zw;
-        let facing = clamp(0.5 - 0.5 * dot(g, to_light) * inverseSqrt(dot(g, g) * dot(to_light, to_light) + 1e-4), 0.0, 1.0);
-        let lit = facing * (1.0 - 0.6 * c.y);
-        var cloud = mix(u.cloud_shade.rgb, u.cloud_lit.rgb, lit);
-        // A silver edge round the sun or the moon, where the cloud is thin.
+    if (c.x > 0.002) {
+        // Baked with the light on them and in them; here its colour.
+        var cloud = u.cloud_shade.rgb * c.z + u.cloud_lit.rgb * c.y;
+        // Lit through near the sun or the moon, where the cloud is thin.
         if (!sunless()) {
             let mu = max(dot(d, u.light.xyz), 0.0);
-            cloud += u.cloud_lit.rgb * pow(mu, 24.0) * (1.0 - c.y) * u.light.w;
+            let near = mu * mu * mu * mu * mu * mu;
+            cloud += u.cloud_lit.rgb * (0.12 * near + 1.1 * pow(near, 8.0)) * c.w * u.light.w;
         }
         // Low clouds sink into the haze.
         cloud = mix(u.horizon.rgb, cloud, smoothstep(0.0, 0.12, e));
@@ -810,27 +805,6 @@ fn fs_bake_galaxy(in: Varying) -> @location(0) vec4<f32> {
     return vec4<f32>(glow, stars * 0.55, middle, 1.0);
 }
 
-// The cloud strip, once a stop and when the clouds drift off it.
-@fragment
-fn fs_bake_clouds(in: Varying) -> @location(0) vec4<f32> {
-    let px = in.position.xy;
-    let az = u.bake.x + (px.x / BAKE_SIZE.x - 0.5) / u.strip.y;
-    let e = max(1.0 - px.y / STRIP_ROWS, 0.0) / u.strip.z;
-    let step = 1.0 / (BAKE_SIZE.x * u.strip.y);
-    let here = density(az, e);
-    let ax = density(az + step, e) - here;
-    let ey = density(az, e - 1.0 / (STRIP_ROWS * u.strip.z)) - here;
-    let cover = u.bake.y;
-    let edge = 1.0 - cover;
-    let soft = select(0.12, 0.2, u.bake.w == 1.0);
-    // An overcast closes over: a whole layer, lighter and darker.
-    let closed = smoothstep(0.75, 0.95, cover);
-    let c = mix(smoothstep(edge - 0.02, edge + soft, here), 1.0, closed);
-    let thick = clamp(mix((here - edge) * 2.5, here * 1.6 - 0.3, closed), 0.0, 1.0);
-    let g = vec2<f32>(ax, ey) * 60.0 * (1.0 - 0.7 * closed);
-    return vec4<f32>(c, thick, g);
-}
-
 // Value noise repeating every `n` cells over the tile.
 fn tile_noise(q: vec2<f32>, n: f32) -> f32 {
     let x = q * n;
@@ -878,82 +852,6 @@ fn bake_waves(q: vec2<f32>) -> vec4<f32> {
     let dy = (wave_height(q + vec2<f32>(0.0, e)) - wave_height(q - vec2<f32>(0.0, e))) / (16.0 * e);
     let grain = tile_noise(q + 0.5, 64.0);
     return vec4<f32>(dx, dy, grain, h);
-}
-
-// The clouds' density in azimuth `az` at the sine of elevation `e`: noise
-// on a ceiling over the sea, seen in perspective.
-fn density(az: f32, e: f32) -> f32 {
-    let reach = 1.0 / max(e, 0.015);
-    var at = vec2<f32>(sin(az), cos(az)) * reach * u.bake.z + u.bake_seed.xy;
-    if (u.bake.w == 1.0) {
-        // Stratus: drawn out into layers.
-        at = at * vec2<f32>(0.35, 1.6);
-    } else if (u.bake.w == 2.0) {
-        // Torn: streaked along the wind.
-        at = at * vec2<f32>(0.5, 1.3);
-    }
-    var n = 0.5 * noise(at) + 0.25 * noise(at * 2.03 + 11.7) + 0.125 * noise(at * 4.11 + 3.1);
-    n += 0.0625 * noise(at * 8.3 + 5.3) + 0.03 * noise(at * 16.7 + 1.9);
-    // Far clouds fade into one layer at the horizon.
-    var out = mix(n * 1.03, 0.5 + 0.5 * (u.bake.y - 0.5), smoothstep(10.0, 60.0, reach) * 0.5);
-    if (u.bake.w == 3.0) {
-        out = max(out, thunderhead(az, e));
-    }
-    return out;
-}
-
-// Rounded heaps over `p`, one to a cell: 1 at each heap's middle, 0
-// between them.
-fn heaps(p: vec2<f32>) -> f32 {
-    let c = floor(p);
-    var best = 9.0;
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-            let g = c + vec2<f32>(f32(x), f32(y));
-            let r = p - g - hash22(g);
-            best = min(best, dot(r, r));
-        }
-    }
-    return sqrt(max(1.0 - best * 1.6, 0.0));
-}
-
-// A thunderhead far off at bearing `bake_seed.z`, its density at `az`,
-// `e`: a column boiling up from the horizon, leaning a little downwind and
-// heaped in rounded billows, flaring at the top into an anvil, flat on
-// top, its underside curving up to fibrous ends drawn out downwind.
-fn thunderhead(az: f32, e: f32) -> f32 {
-    var off = az - u.bake_seed.z;
-    off -= 6.2831853 * round(off / 6.2831853);
-    if (abs(off) > 0.75 || e > 0.45) {
-        return 0.0;
-    }
-    let top = 0.33;
-    let q = vec2<f32>(off, e);
-    let billows = 0.55 * heaps(q * vec2<f32>(8.0, 9.0)) + 0.3 * heaps(q * 17.0 + 5.0) + 0.15 * heaps(q * 36.0 + 2.0);
-    let streaks = 0.6 * noise(vec2<f32>(off * 6.0, e * 110.0)) + 0.4 * noise(vec2<f32>(off * 14.0, e * 260.0) + 3.0);
-    // The column, widening as it rises and flaring into the anvil.
-    let o = off - e * 0.15;
-    let rise = clamp(e / top, 0.0, 1.0);
-    let flare = pow(smoothstep(0.55, 1.0, rise), 2.0);
-    let downwind = select(0.18, 0.5, o > 0.0);
-    let width = 0.075 + 0.04 * rise + flare * downwind;
-    // Its underside curving up towards the anvil's ends.
-    let lift = top - 0.035 - 0.07 * (1.0 - smoothstep(0.0, downwind, abs(o) - 0.06));
-    let anvil_under = e - lift;
-    let in_anvil = smoothstep(top * 0.7, top * 0.85, e);
-    let edge = mix(0.05 * (billows - 0.5), 0.02 * (streaks - 0.5), in_anvil);
-    var inside = width + edge - abs(o);
-    // Above the column's flare only the anvil is cloud.
-    inside = select(inside, min(inside, anvil_under + 0.08 * (1.0 - in_anvil)), abs(o) > 0.12);
-    // Flat on top, domed over the column where the updraught overshoots.
-    let dome = 0.018 * exp(-o * o / 0.006) * (0.7 + 0.6 * billows);
-    inside = min(inside, top + dome + 0.008 * (streaks - 0.5) - e);
-    let soft = mix(0.004, 0.015, in_anvil * smoothstep(0.08, 0.3, abs(o)));
-    let body = smoothstep(-soft, soft, inside);
-    let grain = mix(billows * 0.6, 0.25 + 0.5 * streaks, in_anvil);
-    // Thin and fibrous out towards the anvil's ends.
-    let thin = 1.0 - 0.12 * in_anvil * smoothstep(0.1, 0.45, abs(o)) * (1.0 - streaks);
-    return body * (0.84 + 0.14 * grain) * thin;
 }
 
 // A drop on the glass at `p`: how far it bends the view (a bead shows the
