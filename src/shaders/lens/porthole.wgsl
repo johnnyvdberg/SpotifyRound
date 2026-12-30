@@ -369,7 +369,10 @@ fn fs_flake(in: Flake) -> @location(0) vec4<f32> {
 // the glass), the lightning and the lighthouse in the fog.
 fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
     let az = bearing(d);
-    let uv = vec2<f32>((az - u.strip.x) * u.strip.y + 0.5, 1.0 - d.y * u.strip.z);
+    // No nearer its last row than its middle: past that the sampler, which
+    // repeats, would mix in the top of the sky.
+    let row = min(1.0 - d.y * u.strip.z, 1.0 - 0.5 / STRIP_ROWS);
+    let uv = vec2<f32>((az - u.strip.x) * u.strip.y + 0.5, row);
     let far = textureSampleLevel(heavens, baked_sampler, uv, 0.0);
     var col = far.rgb;
     if (lights && (SUN || MOON || (stars_shown() && milky_way()))) {
@@ -410,7 +413,13 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
     if (high_latitude() && u.scene_look.y > 0.0) {
         col += aurora(az, e);
     }
-    let c = textureLoad(baked, vec2<i32>(px), 0);
+    // Over a texel each way, which takes the bake's grain out of it.
+    let last = vec2<f32>(BAKE_SIZE.x, STRIP_ROWS) - 0.5;
+    var c = vec4<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+        let to = vec2<f32>(f32(k & 1), f32(k >> 1u)) * 1.2 - 0.6;
+        c += 0.25 * textureSampleLevel(baked, baked_sampler, clamp(px + to, vec2<f32>(0.5), last) / BAKE_SIZE, 0.0);
+    }
     if (c.x > 0.002) {
         // Baked with the light on them and in them; here its colour.
         var cloud = u.cloud_shade.rgb * c.z + u.cloud_lit.rgb * c.y;
@@ -421,7 +430,7 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
             cloud += u.cloud_lit.rgb * (0.12 * near + 1.1 * pow(near, 8.0)) * c.w * u.light.w;
         }
         // Low clouds sink into the haze.
-        cloud = mix(u.horizon.rgb, cloud, smoothstep(0.0, 0.12, e));
+        cloud = mix(u.horizon.rgb, cloud, smoothstep(-0.01, 0.085, e));
         col = mix(col, cloud, c.x);
     }
     // The haze thickens towards the horizon, to fog over everything.
@@ -531,7 +540,13 @@ struct Sea {
     over: vec3<f32>,
     foam: f32,
     haze: f32,
+    // How much of what it reflects is strewn over the whole sky's height,
+    // by waves too small to draw.
+    strewn: f32,
 };
+
+// How far off the sea ends, in metres, seen from the eye's 4 m over it.
+const SEA_ENDS: f32 = 7100.0;
 
 // The sea at `d` (looking down): its waves, glitter where they catch the
 // sun or the moon, whitecaps and the wash along the hull, the water under
@@ -554,7 +569,13 @@ fn sea(d: vec3<f32>) -> Sea {
     var out: Sea;
     out.reflects = reflect(d, n);
     out.reflects.y = abs(out.reflects.y);
-    let cos_v = clamp(dot(-d, n), 0.0, 1.0);
+    // The waves too small to draw still tilt: of a rough sea far off, the
+    // faces seen are those turned to the eye, which reflect the sky some way
+    // up, and less of it. So it ends in a line under the paler sky.
+    let lost = u.waves.x * (1.0 - far_big) + u.waves.y * (1.0 - far_small);
+    out.reflects.y += 0.7 * lost;
+    out.strewn = 0.85 * min(lost * 5.0, 1.0);
+    let cos_v = clamp(dot(-d, n) + 0.4 * lost, 0.0, 1.0);
     let f = 1.0 - cos_v;
     let f2 = f * f;
     out.fresnel = 0.02 + 0.98 * f2 * f2 * f;
@@ -605,13 +626,17 @@ fn sea(d: vec3<f32>) -> Sea {
         lit += stirred * exp(-reach * 0.020) * far_small * 0.7;
         out.over += vec3<f32>(0.02, 0.44, 0.62) * lit;
     }
-    out.haze = 1.0 - exp(-reach * u.horizon.w);
+    // The sea ends where it curves away, short of where the haze hides it on
+    // a clear day; its edge is soft over a pixel or two.
+    let edge = 1.0 - smoothstep(0.0, 1.6 * u.frame.w * u.optics.x, down);
+    out.haze = max(1.0 - exp(-min(reach, SEA_ENDS) * u.horizon.w), 0.85 * edge);
     return out;
 }
 
 // The sea finished over `reflected`, the sky it reflects.
 fn sea_over(s: Sea, reflected: vec3<f32>) -> vec3<f32> {
-    var col = mix(s.body, reflected, s.fresnel) + s.over;
+    let sky_over = mix(u.horizon.rgb, u.zenith.rgb, 0.45);
+    var col = mix(s.body, mix(reflected, sky_over, s.strewn), s.fresnel) + s.over;
     col = mix(col, u.foam.rgb, s.foam);
     return mix(col, u.horizon.rgb, s.haze);
 }

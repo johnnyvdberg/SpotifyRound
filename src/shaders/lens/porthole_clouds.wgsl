@@ -139,13 +139,17 @@ fn form(kind: i32) -> Form {
     }
 }
 
-// How much cloud there is at `p`, 0..1, in a part of the sky as full of it
-// as `field`; without its finest heaps unless `fine`.
-fn low_cloud(p: vec3<f32>, f: Form, field: f32, fine: bool) -> f32 {
-    // Where it stands, and how high: heaps of its own size, gathered in
-    // larger fields.
+// What says where the low clouds stand at `p`, and how high: heaps of their
+// own size.
+fn standing(p: vec3<f32>, f: Form) -> vec2<f32> {
     let g = p.xz * f.drawn / f.wide + u.bake_seed.xy;
-    let near = puffs(vec3<f32>(g * 0.23, u.bake_seed.w));
+    return puffs(vec3<f32>(g * 0.23, u.bake_seed.w));
+}
+
+// How much cloud there is at `p`, 0..1, `near` from `standing` there or close
+// by, in a part of the sky as full of it as `field`; without its finest heaps
+// unless `fine`.
+fn low_cloud(p: vec3<f32>, f: Form, near: vec2<f32>, field: f32, fine: bool) -> f32 {
     let here = 0.6 * near.y + 0.25 * near.x + 0.35 * field;
     let much = clamp((here - mix(0.86, 0.2, f.cover)) / 0.24, 0.0, 1.0);
     if (much <= 0.0) {
@@ -210,7 +214,7 @@ fn low_clouds(d: vec3<f32>, f: Form, start: f32) -> Met {
     if (f.cover <= 0.0) {
         return m;
     }
-    let up = max(d.y, 0.03);
+    let up = max(d.y, 0.008);
     let ray = vec3<f32>(d.x, up, d.z) / up;
     let bottom = 1.0 - f.hangs * f.tall * 0.55;
     let high = 1.0 + f.tall * 1.1;
@@ -221,33 +225,35 @@ fn low_clouds(d: vec3<f32>, f: Form, start: f32) -> Met {
     let field = puffs(vec3<f32>(middle * 0.052, u.bake_seed.w + 0.37)).y;
     var depth = 0.0;
     // Lower than this they are all haze, and drawn out too far to follow.
-    let near = smoothstep(0.03, 0.075, d.y);
+    let near = smoothstep(0.008, 0.035, d.y);
     if (near <= 0.0) {
         return m;
     }
     // Long steps through clear air; come upon a cloud, back by one, and
     // short ones until some way out of it.
-    let short = min(dy, 0.055 / length(ray));
+    // (Longer far off, where what they would find is small.)
+    let short = min(dy, 0.17 * (1.0 / length(ray) + 0.06) / f.firm);
     var y = bottom + start * dy;
     var inside = 0;
     var lit = 0;
-    for (var i = 0; i < 72; i++) {
+    for (var i = 0; i < 56; i++) {
         if (y > high) {
             break;
         }
-        let much = low_cloud(ray * y, f, field, true);
+        let p = ray * y;
+        let stands = standing(p, f);
+        let much = low_cloud(p, f, stands, field, true);
         if (much <= 0.0) {
             inside = max(inside - 1, 0);
             y += select(dy, short, inside > 0);
             continue;
         }
         if (inside == 0) {
-            inside = 6;
+            inside = 3;
             y -= dy - short;
             continue;
         }
-        inside = 6;
-        let p = ray * y;
+        inside = 3;
         let rise = (y - 1.0) / f.tall;
         var lamp = 0.0;
         var sky = 0.0;
@@ -255,9 +261,9 @@ fn low_clouds(d: vec3<f32>, f: Form, start: f32) -> Met {
             // The cloud between here and the lamp, every other step; far into
             // it, as before.
             if (m.left > 0.35 && (lit & 1) == 0) {
-                depth = 0.1 * low_cloud(p + light * 0.07, f, field, false)
-                    + 0.22 * low_cloud(p + light * 0.22, f, field, false)
-                    + 0.45 * low_cloud(p + light * 0.6, f, field, false);
+                depth = 0.1 * low_cloud(p + light * 0.07, f, stands, field, false)
+                    + 0.22 * low_cloud(p + light * 0.22, f, stands, field, false)
+                    + 0.45 * low_cloud(p + light * 0.6, f, stands, field, false);
             }
             lit++;
             lamp = let_through(depth * f.thick * 0.9);

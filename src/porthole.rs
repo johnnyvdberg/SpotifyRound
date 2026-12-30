@@ -1596,8 +1596,10 @@ impl Porthole {
         } else if !hidden || first {
             Some(None)
         } else {
-            // Once the clouds it shows are baked.
-            ((drawn + 1) * CLOUD_SLICES <= sky.clouds * SLICES).then_some(Some(drawn))
+            // Once the clouds it shows are baked, and the next slice's, of
+            // which it reads the first column.
+            let shown = (drawn + 1) * CLOUD_SLICES / SLICES + 1;
+            (sky.clouds >= shown.min(CLOUD_SLICES)).then_some(Some(drawn))
         };
         sky.heavens = match slice {
             Some(None) => SLICES,
