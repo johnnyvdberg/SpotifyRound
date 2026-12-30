@@ -2357,7 +2357,7 @@ impl Porthole {
             let into = (1..days as usize).find(|&k| Self::clouds_of(seed, k as i64) == clouds);
             if let Some(k) = into.map(|k| k - 1) {
                 let (before, after) = (conditions[k].weather(), conditions[k + 1].weather());
-                let label = format!("{} · changing to {}", before.name, after.name);
+                let label = format!("{} · changing to {}, {clouds:?}", before.name, after.name);
                 let change = (k + 1) as f64 * HOLD;
                 // The mist half come over the glass, and half gone from it:
                 // the view still drawn, through the beads.

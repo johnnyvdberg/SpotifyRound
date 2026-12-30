@@ -2604,11 +2604,11 @@ impl Coast {
     /// the least to the most.
     fn size(self) -> [f32; 4] {
         match self {
-            Self::Cliffs => [0.28, 0.6, 0.032, 0.046],
-            Self::Port => [0.24, 0.36, 0.05, 0.07],
-            Self::Mountains => [0.6, 0.95, 0.055, 0.085],
-            Self::Islands => [0.55, 0.9, 0.022, 0.036],
-            Self::Lowland => [0.4, 0.75, 0.026, 0.034],
+            Self::Cliffs => [0.3, 0.6, 0.05, 0.072],
+            Self::Port => [0.28, 0.42, 0.075, 0.105],
+            Self::Mountains => [0.6, 0.95, 0.085, 0.13],
+            Self::Islands => [0.55, 0.9, 0.04, 0.06],
+            Self::Lowland => [0.4, 0.75, 0.04, 0.055],
         }
     }
 }
@@ -2655,18 +2655,22 @@ pub fn coast(
     let half = dice.range(narrow, wide);
     let height = dice.range(low, high);
     let bearing = dice.range(-0.3, 0.3) - (into - 0.5 * HOLD as f32) * 0.0012;
-    let middle = eye.toward(bearing, 0.0)?;
-    let top = eye.toward(bearing, height * 1.5)?;
+    // Up to its top; its image, which fades, less far down.
+    let top = eye.toward(bearing, height * 1.3)?;
+    let foot = eye.toward(bearing, -height * 0.78)?;
     // What of it is on the glass, or a little past.
     let end = |at: f32| {
         let on = eye.toward(at.clamp(-0.8, 0.8), 0.0);
         on.map_or(1.2 * at.signum(), |p| p[0].clamp(-1.2, 1.2))
     };
     let (left, right) = (end(bearing - half), end(bearing + half));
-    let tall = (top[1] - middle[1]).abs() + eye.pixel * 3.0;
+    let spare = eye.pixel * 2.0;
     eye.shape(
-        [0.5 * (left + right), middle[1]],
-        [0.5 * (right - left).abs() + eye.pixel * 2.0, tall],
+        [0.5 * (left + right), 0.5 * (top[1] + foot[1])],
+        [
+            0.5 * (right - left).abs() + spare,
+            0.5 * (top[1] - foot[1]).abs() + spare,
+        ],
         [bearing, half, height, coast as u32 as f32],
         [
             dice.next(),
