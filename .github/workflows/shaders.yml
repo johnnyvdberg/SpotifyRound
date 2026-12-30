@@ -8,7 +8,6 @@ name: Pi shaders
 
 on:
   push:
-    branches: [main]
     paths: ["src/**", "build.rs", "Cargo.lock", "deploy/v3d-shaderdb/**"]
   pull_request:
     paths: ["src/**", "build.rs", "Cargo.lock", "deploy/v3d-shaderdb/**"]
