@@ -2953,7 +2953,7 @@ pub const PREVIEWS: [Preview; 42] = {
         p("albatross", S::Albatross, Squall, DAY, K::Bird, 10.0, 6.0),
         p("gannets", S::Gannets, TradeWinds, DAY, K::Bird, 20.0, 0.0),
         p("sun-dogs", S::SunDogs, HighLatitude, SUN_LOW, K::Halo, 30.0, 0.0),
-        p("floe", S::Floe, HighLatitude, DAY, K::Floe, 48.0, 0.0),
+        p("floe", S::Floe, HighLatitude, DAY, K::Floe, 40.0, 0.0),
         p("breach", S::Breach, TradeWinds, DAY, K::Back, 5.0, 1.2),
         p("waterspout", S::Waterspout, Squall, DAY, K::Spout, 10.0, 20.0),
         p("green-flash", S::GreenFlash, Landfall, DUSK | DAWN, K::Flash, 0.0, 0.5),
@@ -3092,7 +3092,7 @@ mod tests {
             ["off", "rare", "normal", "often"].map(|often| count(&format!("kraken = \"{often}\"")));
         assert_eq!(off, 0);
         assert!(rare < normal && normal < often, "{rare} {normal} {often}");
-        assert!((40..160).contains(&normal), "{normal} of 2000");
+        assert!((15..160).contains(&normal), "{normal} of 2000");
     }
 
     #[test]

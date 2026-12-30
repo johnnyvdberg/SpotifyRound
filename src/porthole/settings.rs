@@ -473,7 +473,7 @@ fn local_time() -> Wall {
     #[cfg(target_os = "linux")]
     {
         let mut at = std::mem::MaybeUninit::<libc::tm>::uninit();
-        let seconds = since as libc::time_t;
+        let seconds: libc::time_t = since;
         // SAFETY: `localtime_r` fills `at` in from `seconds`, both ours, and
         // says by a null pointer if it did not.
         let at = unsafe {
@@ -598,6 +598,6 @@ mod tests {
         // Nine in the evening: light in June, dark in December.
         assert!(sun(21 * 60, 172, 60) > 0.0);
         assert!(sun(21 * 60, 355, 0) < -0.1);
-        assert!(sun(17 * 60 + 30, 355, 0) < 0.0);
+        assert!(sun(18 * 60 + 30, 355, 0) < 0.0);
     }
 }

@@ -1398,6 +1398,8 @@ pub struct Porthole {
     set: Settings,
     settings: Settings,
     hours: Hours,
+    /// Whether the stop's sights are to be planned again, for other settings.
+    replan: bool,
 }
 
 /// What of a stop's sky is drawn ahead of its frames.
@@ -1536,6 +1538,7 @@ impl Porthole {
             set: Settings::default(),
             settings: Settings::default(),
             hours: Hours::default(),
+            replan: false,
         })
     }
 
@@ -2303,14 +2306,17 @@ impl Porthole {
 
     /// Plan the sights of `stop`, `f` through the day, if they are not yet.
     fn plan(&mut self, seed: u64, stop: i64, f: f32) {
-        if self.planned_for != Some((seed, stop)) {
+        let comes = self.planned_for != Some((seed, stop));
+        if comes || std::mem::take(&mut self.replan) {
             // A new visit starts a new log.
             if self.planned_for.is_none_or(|(was, _)| was != seed) {
                 self.log.clear();
                 self.logged.clear();
                 self.barometer.log.clear();
             }
-            self.chart(seed, stop, f);
+            if comes {
+                self.chart(seed, stop, f);
+            }
             self.planned_for = Some((seed, stop));
             (self.planned, self.coast) = match self.forced {
                 // Shown alone.
@@ -2327,7 +2333,9 @@ impl Porthole {
                 }
                 None => Self::sights_of(seed, stop, self.hours, &self.settings.showings),
             };
-            if let Some(coast) = self.coast {
+            if let Some(coast) = self.coast
+                && comes
+            {
                 Self::write_log(
                     &mut self.barometer.log,
                     self.hours.words(f),
@@ -2580,15 +2588,14 @@ impl Porthole {
     /// Draw by `settings` from here on.
     fn go_by(&mut self, settings: Settings) {
         if self.settings.time != settings.time {
-            // Another sky, and other weathers ahead.
+            // Another sky, other weathers ahead, and so another stop: of no
+            // number any has, of the same visit, which keeps its log.
             self.sky = None;
             self.hours = Hours::new(settings.time);
+            self.planned_for = self.planned_for.map(|(seed, _)| (seed, i64::MIN));
         }
-        if self.settings != settings {
-            // Not what of the stop has been seen again into the log.
-            self.planned_for = None;
-            self.settings = settings;
-        }
+        self.replan |= self.settings.showings != settings.showings;
+        self.settings = settings;
     }
 
     /// The clock as the HUD reads it: while time runs fast every ten minutes
