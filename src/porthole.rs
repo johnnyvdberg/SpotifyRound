@@ -3023,7 +3023,7 @@ mod tests {
                 let stop = (1..20_000)
                     .find(|&k| {
                         Porthole::condition_of(seed, k) == weather.condition
-                            && Porthole::clouds_of(seed, k) == clouds
+                            && Porthole::clouds_of(seed, k, Hours::default()) == clouds
                             // In the light, if it ever is.
                             && (weather.when == NIGHT || part_of_day(middle_of(k)) != NIGHT)
                     })

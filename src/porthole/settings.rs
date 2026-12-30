@@ -48,7 +48,8 @@ pub enum Often {
     Rare,
     #[default]
     Normal,
-    Often,
+    #[serde(rename = "often")]
+    Frequent,
 }
 
 impl Often {
@@ -58,7 +59,7 @@ impl Often {
             Often::Off => 0.0,
             Often::Rare => 0.3,
             Often::Normal => 1.0,
-            Often::Often => 3.0,
+            Often::Frequent => 3.0,
         }
     }
 
@@ -73,7 +74,7 @@ impl Often {
             Often::Off => f32::INFINITY,
             Often::Rare => 3.0,
             Often::Normal => 1.0,
-            Often::Often => 0.5,
+            Often::Frequent => 0.5,
         }
     }
 }
@@ -296,7 +297,7 @@ const TIMES: [Time; 6] = [
     Time::Evening,
     Time::Night,
 ];
-const OFTEN: [Often; 4] = [Often::Off, Often::Rare, Often::Normal, Often::Often];
+const OFTEN: [Often; 4] = [Often::Off, Often::Rare, Often::Normal, Often::Frequent];
 
 /// What a row of the page sets.
 enum Sets {
