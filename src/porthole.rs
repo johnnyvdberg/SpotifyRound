@@ -31,11 +31,14 @@ pub use crate::lens::SIZE;
 pub const SHADER: &str = concat!(
     include_str!("shaders/lens/prelude.wgsl"),
     include_str!("shaders/lens/porthole.wgsl"),
+    include_str!("shaders/lens/porthole_clouds.wgsl"),
     include_str!("shaders/lens/porthole_sights.wgsl")
 );
 
+mod passage;
 mod sights;
-use sights::{Eye, Kind, Look, Planned, Shape, Sight};
+use passage::Passage;
+use sights::{Coast, Eye, Kind, Look, Planned, Shape, Sight};
 
 /// Seconds in a day.
 const DAY: f64 = 1800.0;
@@ -58,16 +61,20 @@ const SUN_RADIUS: f32 = 0.02;
 /// the moon's face below, the Milky Way below them (`BAKE_SIZE` in the
 /// shader).
 const BAKE: [u32; 2] = [1024, 1280];
+/// Where the noise the clouds are made of is baked before they are.
+const PUFFS: [u32; 4] = [0, 0, 512, 512];
 /// The cloud strip's span in azimuth, radians, wider than the view's 60°
 /// so the clouds can drift a while before it is baked again.
 const STRIP: f32 = 1.9;
 /// The sky drawn ahead (`fs_heavens`), texel for texel the cloud strip's, and
 /// how many frames it is drawn over, a slice each.
-const HEAVENS: [u32; 2] = [BAKE[0], 512];
+const HEAVENS: [u32; 2] = [BAKE[0], 512 + COAST_ROWS];
+/// Its last rows, which hold the stop's coast (`coast_ahead`).
+const COAST_ROWS: u32 = 128;
 const SLICES: u32 = 8;
 /// How many frames the cloud strip is baked over behind the mist, some
-/// columns each: the thunderhead's takes 65 ms.
-const CLOUD_SLICES: u32 = 16;
+/// columns each: fewer than the mist hides them for.
+const CLOUD_SLICES: u32 = 32;
 /// How far the clouds may drift from the strip's middle before it is.
 const DRIFT: f32 = 0.38;
 /// The sine of the highest elevation the strip holds.
@@ -76,9 +83,11 @@ const STRIP_TOP: f32 = 0.72;
 /// is baked behind it, and it clears from the rim inward in its first.
 const MIST_IN: f32 = 4.0;
 const MIST_OUT: f32 = 5.0;
+/// How long it waits before it starts to, for the bake.
+const MIST_STAYS: f32 = 0.15;
 /// How far out its edge is, at least, while it hides the whole glass: there
 /// it is closed over even where its billows are thinnest (`fs_mist`), for the
-/// first 0.4 s of a stop.
+/// first 0.58 s of a stop.
 const MIST_HIDES: f32 = 1.7;
 
 /// The uniform block (`Params` in the shader).
@@ -103,6 +112,7 @@ pub(crate) struct Params {
     strip: [f32; 4],
     bake: [f32; 4],
     bake_seed: [f32; 4],
+    cloud_sun: [f32; 4],
     waves: [f32; 4],
     wave_shift: [f32; 4],
     glint: [f32; 4],
@@ -430,6 +440,58 @@ enum Condition {
     Hurricane,
 }
 
+/// The kinds of cloud (`form` in `porthole_clouds.wgsl`, in this order).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Clouds {
+    /// Fair-weather cumulus, small and flat-based.
+    Fair,
+    /// Cumulus heaped up into towers.
+    Towers,
+    /// Cumulus in rows down the wind.
+    Streets,
+    /// High wisps.
+    Cirrus,
+    /// A mackerel sky: a high field of small puffs.
+    Mackerel,
+    /// Low layers in long bands.
+    Bands,
+    /// Smooth lens-shaped stacks.
+    Lenses,
+    /// Hardly any.
+    Few,
+    /// An overcast in soft rolls.
+    Rolls,
+    /// A dark, heavy one with ragged swellings.
+    Storm,
+    /// One with pouches hanging from it.
+    Mammatus,
+    /// Torn scud driving under one.
+    Scud,
+    /// A thunderhead far off, over small cumulus.
+    Thunderhead,
+    /// None at all.
+    Clear,
+}
+
+impl Clouds {
+    const ALL: [Self; 14] = [
+        Self::Fair,
+        Self::Towers,
+        Self::Streets,
+        Self::Cirrus,
+        Self::Mackerel,
+        Self::Bands,
+        Self::Lenses,
+        Self::Few,
+        Self::Rolls,
+        Self::Storm,
+        Self::Mammatus,
+        Self::Scud,
+        Self::Thunderhead,
+        Self::Clear,
+    ];
+}
+
 /// What a condition is like.
 struct Weather {
     condition: Condition,
@@ -437,11 +499,8 @@ struct Weather {
     what: &'static str,
     /// The parts of the day it comes in.
     when: u8,
-    /// Cloud cover, 0..1; the clouds' scale and kind (0 cumulus, 1 stratus,
-    /// 2 torn); how much they dim the light.
-    cover: f32,
-    cloud_scale: f32,
-    cloud_kind: f32,
+    /// The clouds it may have, one kind a stop; how much they dim the light.
+    clouds: &'static [Clouds],
     overcast: f32,
     /// The wind, Beaufort, and its quarter.
     force: u8,
@@ -477,9 +536,12 @@ const WEATHERS: [Weather; 14] = [
         name: "Calm dawn",
         what: "A long glassy swell",
         when: DAWN,
-        cover: 0.3,
-        cloud_scale: 2.4,
-        cloud_kind: 1.0,
+        clouds: &[
+            Clouds::Bands,
+            Clouds::Mackerel,
+            Clouds::Cirrus,
+            Clouds::Clear,
+        ],
         overcast: 0.0,
         force: 1,
         wind: "Light airs",
@@ -501,9 +563,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Trade winds",
         what: "Fair-weather cumulus",
         when: MORNING | MIDDAY | AFTERNOON,
-        cover: 0.36,
-        cloud_scale: 3.0,
-        cloud_kind: 0.0,
+        clouds: &[Clouds::Fair, Clouds::Streets, Clouds::Towers, Clouds::Clear],
         overcast: 0.05,
         force: 5,
         wind: "ENE",
@@ -525,9 +585,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Squall",
         what: "A grey wall coming in",
         when: MIDDAY | AFTERNOON,
-        cover: 0.82,
-        cloud_scale: 1.2,
-        cloud_kind: 0.0,
+        clouds: &[Clouds::Rolls, Clouds::Storm],
         overcast: 0.6,
         force: 7,
         wind: "SW",
@@ -549,9 +607,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Gale",
         what: "Torn cloud and breaking seas",
         when: MIDDAY | AFTERNOON | NIGHT,
-        cover: 0.95,
-        cloud_scale: 1.0,
-        cloud_kind: 2.0,
+        clouds: &[Clouds::Scud, Clouds::Storm],
         overcast: 0.8,
         force: 9,
         wind: "WNW",
@@ -573,9 +629,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Fog",
         what: "The sea fades within a cable",
         when: DAWN | MORNING | NIGHT,
-        cover: 1.0,
-        cloud_scale: 0.8,
-        cloud_kind: 1.0,
+        clouds: &[Clouds::Rolls],
         overcast: 0.7,
         force: 2,
         wind: "S",
@@ -597,9 +651,12 @@ const WEATHERS: [Weather; 14] = [
         name: "Moonlit night",
         what: "Stars to the horizon",
         when: NIGHT,
-        cover: 0.18,
-        cloud_scale: 2.2,
-        cloud_kind: 0.0,
+        clouds: &[
+            Clouds::Fair,
+            Clouds::Mackerel,
+            Clouds::Cirrus,
+            Clouds::Clear,
+        ],
         overcast: 0.0,
         force: 3,
         wind: "E",
@@ -621,9 +678,7 @@ const WEATHERS: [Weather; 14] = [
         name: "High latitude",
         what: "Cold, clear, a low sun",
         when: MORNING | MIDDAY | AFTERNOON | DUSK | NIGHT,
-        cover: 0.3,
-        cloud_scale: 2.0,
-        cloud_kind: 1.0,
+        clouds: &[Clouds::Cirrus, Clouds::Lenses, Clouds::Bands, Clouds::Clear],
         overcast: 0.1,
         force: 4,
         wind: "N",
@@ -645,9 +700,13 @@ const WEATHERS: [Weather; 14] = [
         name: "Sunset landfall",
         what: "An island against the sky",
         when: DUSK,
-        cover: 0.3,
-        cloud_scale: 3.0,
-        cloud_kind: 0.0,
+        clouds: &[
+            Clouds::Fair,
+            Clouds::Mackerel,
+            Clouds::Cirrus,
+            Clouds::Lenses,
+            Clouds::Clear,
+        ],
         overcast: 0.0,
         force: 3,
         wind: "SE",
@@ -669,9 +728,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Doldrums",
         what: "Not a breath of wind",
         when: MIDDAY | AFTERNOON,
-        cover: 0.4,
-        cloud_scale: 2.6,
-        cloud_kind: 0.0,
+        clouds: &[Clouds::Towers, Clouds::Fair, Clouds::Clear],
         overcast: 0.0,
         force: 0,
         wind: "Calm",
@@ -693,9 +750,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Starry night",
         what: "No moon; the Milky Way overhead",
         when: NIGHT,
-        cover: 0.06,
-        cloud_scale: 2.6,
-        cloud_kind: 1.0,
+        clouds: &[Clouds::Few, Clouds::Clear],
         overcast: 0.0,
         force: 2,
         wind: "SE",
@@ -717,9 +772,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Snow showers",
         what: "Snow driving past the glass",
         when: MORNING | MIDDAY | AFTERNOON,
-        cover: 0.95,
-        cloud_scale: 1.0,
-        cloud_kind: 0.0,
+        clouds: &[Clouds::Rolls, Clouds::Storm],
         overcast: 0.7,
         force: 6,
         wind: "NNE",
@@ -741,9 +794,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Thunderhead",
         what: "A storm towering far off",
         when: AFTERNOON | DUSK | NIGHT,
-        cover: 0.22,
-        cloud_scale: 2.4,
-        cloud_kind: 3.0,
+        clouds: &[Clouds::Thunderhead],
         overcast: 0.0,
         force: 3,
         wind: "SW",
@@ -765,9 +816,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Thunderstorm",
         what: "Lightning overhead, the rain in sheets",
         when: AFTERNOON | DUSK | NIGHT,
-        cover: 1.0,
-        cloud_scale: 1.1,
-        cloud_kind: 0.0,
+        clouds: &[Clouds::Mammatus, Clouds::Storm],
         overcast: 0.92,
         force: 7,
         wind: "SW",
@@ -789,9 +838,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Hurricane",
         what: "The sea white, the air full of spray",
         when: MIDDAY | AFTERNOON | NIGHT,
-        cover: 1.0,
-        cloud_scale: 0.9,
-        cloud_kind: 2.0,
+        clouds: &[Clouds::Scud, Clouds::Storm],
         overcast: 0.97,
         force: 12,
         wind: "E",
@@ -1256,6 +1303,8 @@ pub struct Porthole {
     /// show instead (previews, the benchmark); the frame's shapes' ranges by
     /// kind; the log, and which sights are in it.
     planned: Vec<Planned>,
+    /// The coast on the stop's horizon, planned with them.
+    coast: Option<Coast>,
     planned_for: Option<(u64, i64)>,
     forced: Option<Sight>,
     drawn: Vec<(usize, std::ops::Range<u32>)>,
@@ -1268,11 +1317,15 @@ pub struct Porthole {
     ahead: Vec<Option<i64>>,
 
     /// The visit's seed, and what to add to the app's clock for the
-    /// voyage's (where its day starts, and the swipes' jumps).
+    /// voyage's (where its day starts, and what swipes have run it on).
     seed: Option<u64>,
     shift: f64,
-    /// Swipes not yet taken up by a frame.
+    /// How many stops on the barometer ordered, not yet taken up by a frame.
     pending: i32,
+    /// How time runs, and by how much it has been run on: the sea, the rain
+    /// and all else that keeps its pace go by the clock less that.
+    passage: Passage,
+    skipped: f64,
     /// The stop shown and its condition; its sky, as far as it is drawn.
     stop: i64,
     condition: Condition,
@@ -1293,6 +1346,8 @@ struct Sky {
     /// The thunderhead's bearing among them, the same for every slice: worked
     /// out again each frame it would round otherwise.
     tower: f32,
+    /// Where the light on them comes from, likewise.
+    sun: [f32; 4],
     /// How many of the strip's slices are baked, of [`CLOUD_SLICES`].
     clouds: u32,
     /// How many slices of the heavens are drawn: [`SLICES`] and on, all of
@@ -1365,9 +1420,12 @@ impl Porthole {
                     ("fs_bake_moon", [256, 512, 128, 128]),
                     ("fs_bake_galaxy", [0, 768, 1024, 512]),
                     ("fs_bake_mist", [512, 512, 256, 256]),
+                    // Where the clouds are baked, from it, after it.
+                    ("fs_bake_puffs", PUFFS),
                 ],
                 // The waves, less the copies round their edge.
                 tile: Some((1, [1, 513, 254, 254])),
+                source: Some((5, PUFFS)),
             }),
             Some(crate::lens::Layering {
                 kinds: &sights::KINDS,
@@ -1377,6 +1435,8 @@ impl Porthole {
                 variants: &heavens,
                 size: HEAVENS,
                 slices: SLICES,
+                rows: COAST_ROWS,
+                below: &sights::COASTS,
             }),
             &overlays,
         );
@@ -1387,6 +1447,7 @@ impl Porthole {
             steps: None,
             panel: false,
             planned: Vec::new(),
+            coast: None,
             planned_for: None,
             forced: None,
             drawn: Vec::new(),
@@ -1399,6 +1460,8 @@ impl Porthole {
             seed: None,
             shift: 0.0,
             pending: 0,
+            passage: Passage::none(),
+            skipped: 0.0,
             stop: 0,
             condition: Condition::CalmDawn,
             sky: None,
@@ -1407,6 +1470,13 @@ impl Porthole {
             origin: [0.0; 2],
             glass: Glass::default(),
         })
+    }
+
+    /// The clouds of stop `stop`: one of the kinds its weather has.
+    fn clouds_of(seed: u64, stop: i64) -> Clouds {
+        let kinds = Self::condition_of(seed, stop).weather().clouds;
+        let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0xa076_1d64_78bd_642f));
+        kinds[(dice.next() * kinds.len() as f32) as usize % kinds.len()]
     }
 
     /// The condition of stop `stop`: one that suits the hour at its middle,
@@ -1480,16 +1550,22 @@ impl Porthole {
             .filter(|s| s.of == (seed, self.stop) && (drift - s.at).abs() < DRIFT)
             .unwrap_or(Sky {
                 of: (seed, self.stop),
-                // They drift one way: from the strip's one end to its other,
-                // so it lasts the stop.
-                at: drift + 0.9 * DRIFT,
+                // They drift one way, or the other if time runs back: from
+                // the strip's one end to its other, so it lasts the stop.
+                at: if self.passage.back() {
+                    drift - 0.9 * DRIFT
+                } else {
+                    drift + 0.9 * DRIFT
+                },
                 tower: params.bake_seed[2],
+                sun: params.cloud_sun,
                 clouds: 0,
                 heavens: 0,
                 clock: self.clock,
             });
         params.bake[0] = -sky.at;
         params.bake_seed[2] = sky.tower;
+        params.cloud_sun = sky.sun;
         if sky.clouds < CLOUD_SLICES {
             let _bake = tracing::trace_span!("porthole bake").entered();
             params.strip[0] = 0.0;
@@ -1499,6 +1575,7 @@ impl Porthole {
                 self.lens.bake(gpu, bytemuck::bytes_of(params), 1);
                 self.lens.bake(gpu, bytemuck::bytes_of(params), 2);
                 self.lens.bake(gpu, bytemuck::bytes_of(params), 4);
+                self.lens.bake(gpu, bytemuck::bytes_of(params), 5);
                 // The Milky Way is dear to bake, so kept on disk.
                 self.lens
                     .bake_kept(gpu, bytemuck::bytes_of(params), 3, galaxy_file().as_deref());
@@ -1516,7 +1593,9 @@ impl Porthole {
         params.strip[0] = drift - sky.at;
         // The next slice of the heavens; all of them if some are not drawn
         // yet for this sky, or were too long ago, and show.
-        if !(0.0..0.25).contains(&(self.clock - sky.clock)) {
+        // While time runs fast they still keep up, a slice a frame.
+        let on = self.clock - sky.clock;
+        if !(0.0..0.25).contains(&on) && !self.passage.under_way() {
             sky.heavens = 0;
         }
         sky.clock = self.clock;
@@ -1526,8 +1605,10 @@ impl Porthole {
         } else if !hidden || first {
             Some(None)
         } else {
-            // Once the clouds it shows are baked.
-            ((drawn + 1) * CLOUD_SLICES <= sky.clouds * SLICES).then_some(Some(drawn))
+            // Once the clouds it shows are baked, and the next slice's, of
+            // which it reads the first column.
+            let shown = (drawn + 1) * CLOUD_SLICES / SLICES + 1;
+            (sky.clouds >= shown.min(CLOUD_SLICES)).then_some(Some(drawn))
         };
         sky.heavens = match slice {
             Some(None) => SLICES,
@@ -1536,6 +1617,10 @@ impl Porthole {
             None => drawn,
         };
         self.sky = Some(sky);
+        // The coast below them, which its shape tells the look of.
+        let coast = self.drawn.iter().find(|(k, _)| *k == Kind::Coast as usize);
+        let below = coast.and(self.coast).map(|c| c as usize);
+        params.strip[3] = coast.map_or(0.0, |(_, range)| range.start as f32);
         let from = slice.flatten().unwrap_or(0) * (HEAVENS[0] / SLICES);
         params.scene_look[0] = from as f32;
         let with = &self.drawn_with[self.pipeline];
@@ -1553,7 +1638,11 @@ impl Porthole {
         let shot = crate::lens::Shot {
             variant: None,
             shapes: &self.drawn,
-            ahead: slice.map(|slice| (self.condition.index(), slice)),
+            ahead: slice.map(|slice| crate::lens::Drawing {
+                variant: self.condition.index(),
+                slice,
+                below,
+            }),
             over: &over,
         };
         self.lens
@@ -1569,20 +1658,33 @@ impl Porthole {
             let first = (dice.next() * (DAY / HOLD) as f32) as i64;
             self.shift = first as f64 * HOLD - seconds;
             self.pending = 0;
+            self.passage = Passage::none();
+            self.skipped = 0.0;
             self.course = dice.range(0.0, 360.0);
             self.origin = [dice.range(-35.0, 35.0), dice.range(-170.0, 170.0)];
         }
         if self.pending != 0 {
-            // A swipe: on to the start of the next stop, or back to the
-            // start of this one or one before.
+            // The barometer's order: on to the start of that stop.
             let clock = seconds + self.shift;
             let stop = (clock / HOLD).floor() as i64 + self.pending as i64;
-            let stop = if self.pending < 0 { stop + 1 } else { stop };
             self.shift = stop as f64 * HOLD - seconds;
             self.pending = 0;
+            self.passage = Passage::none();
         }
         let clock = seconds + self.shift;
+        let here = (seed, (clock / HOLD).floor() as i64);
+        let drawn = self
+            .sky
+            .as_ref()
+            .is_none_or(|s| s.of == here && s.clouds == CLOUD_SLICES && s.heavens >= SLICES);
+        let on = self.passage.advance(seconds, clock, drawn);
+        self.shift += on;
+        self.skipped += on;
+        let clock = clock + on;
         self.clock = clock;
+        // What keeps its pace however time runs.
+        let skipped = self.skipped;
+        let sea = clock - skipped;
         let stop = (clock / HOLD).floor() as i64;
         self.stop = stop;
         let condition = Self::condition_of(seed, stop);
@@ -1623,7 +1725,7 @@ impl Porthole {
 
         // The ship's motion: a roll that lifts and drops the horizon, and a
         // little pitch that tilts it, each two swells beating.
-        let t = clock as f32;
+        let t = sea as f32;
         let roll = weather.roll.to_radians();
         let w = std::f32::consts::TAU / weather.period;
         let lift = roll * (0.8 * (t * w).sin() + 0.2 * (t * w * 1.37 + 1.0).sin());
@@ -1635,11 +1737,25 @@ impl Porthole {
         let drift_speed = 0.0008 + 0.00035 * weather.force as f64;
         let drift = ((clock * drift_speed).rem_euclid(std::f64::consts::TAU * 8.0)) as f32;
         let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0x9e37_79b9));
-        let cloud_seed = [dice.range(0.0, 60.0), dice.range(0.0, 60.0)];
-        let mut cover = weather.cover;
-        if condition == Condition::TradeWinds {
-            cover += dice.range(-0.08, 0.06);
-        }
+        let cloud_seed = [
+            dice.range(0.0, 60.0),
+            dice.range(0.0, 60.0),
+            dice.range(0.0, 1.0),
+        ];
+        let clouds = Self::clouds_of(seed, stop);
+        // They are lit once a stop, from where the light is in its middle,
+        // by their own bearings.
+        let cloud_sun = {
+            let half = 0.5 * HOLD;
+            let then = ((stop as f64 * HOLD + half) / DAY).rem_euclid(1.0) as f32;
+            let (bearing, elevation) = match sun_at(then) {
+                (_, low) if low <= -0.08 && condition != Condition::StarryNight => moon_at(then),
+                sun => sun,
+            };
+            let drifted = drift + ((half - f64::from(into)) * drift_speed) as f32;
+            let [x, y, z] = direction(bearing - drifted, elevation);
+            [x, y, z, 0.0]
+        };
         // The thunderhead's bearing in the clouds' strip (whose bearings
         // are the view's less the drift): it drifts on with them from
         // where it stood at the stop's start.
@@ -1652,7 +1768,8 @@ impl Porthole {
         let water = scale3(weather.water, 0.04 + 0.96 * light.day);
         let water = mix3(water, scale3(light.horizon, 0.08), 0.3);
         let haze = 3.0 / weather.visibility * (1.0 + 2.0 * rain);
-        self.glass.follow(clock, |at| Self::rain_at(seed, at));
+        self.glass
+            .follow(sea, |at| Self::rain_at(seed, at + skipped));
         // Out of the rain the glass is dry.
         if weather.rain == 0.0 {
             self.glass.drops.clear();
@@ -1663,8 +1780,8 @@ impl Porthole {
         let [swell, chop, long, short] = weather.waves;
         let travel = |length: f32, angle: f32| -> [f32; 2] {
             // Twelve knots, and deep-water waves' own speed.
-            let way = 6.0 * clock;
-            let speed = (9.81 * length as f64 / std::f64::consts::TAU).sqrt() * clock;
+            let way = 6.0 * sea;
+            let speed = (9.81 * length as f64 / std::f64::consts::TAU).sqrt() * sea;
             let (s, c) = (angle as f64).sin_cos();
             let x = way + speed * 0.3;
             let z = -speed;
@@ -1674,7 +1791,8 @@ impl Porthole {
             ]
         };
         let [bx, bz] = travel(long, 0.0);
-        let gale = if condition.lightning() {
+        // None while time rushes by: it would strobe.
+        let gale = if condition.lightning() && !self.passage.rushing() {
             let mut gale = Gale::at(
                 into,
                 &Dice::new(seed ^ (stop as u64).wrapping_mul(0x5851_f42d)),
@@ -1709,7 +1827,7 @@ impl Porthole {
                 smooth(0.0, 0.6 * MIST_OUT, into),
             );
             // The edge, billowing, from past the rim to nothing.
-            let edge = 1.75 - 2.15 * smooth(0.0, MIST_OUT, into);
+            let edge = 1.75 - 2.15 * smooth(MIST_STAYS, MIST_OUT, into);
             (1.0, edge, colour)
         } else {
             (0.0, 0.0, [0.0; 3])
@@ -1750,7 +1868,7 @@ impl Porthole {
         let mut aurora = 0.0;
         let by = -into * 0.0012;
         match condition {
-            Condition::Landfall => {
+            Condition::Landfall if self.coast.is_none() => {
                 scenery.push([
                     dice.range(-0.2, 0.25) + by,
                     dice.range(0.28, 0.45),
@@ -1779,7 +1897,7 @@ impl Porthole {
         // In fog a lighthouse somewhere off the beam, its light turning
         // every twelve seconds, brighter the darker it is.
         let beacon = if condition == Condition::Fog {
-            let turn = (clock / 12.0).rem_euclid(1.0) as f32 * std::f32::consts::TAU;
+            let turn = (sea / 12.0).rem_euclid(1.0) as f32 * std::f32::consts::TAU;
             [dice.range(-0.45, 0.45), turn, 1.0 - 0.8 * light.day, 0.0]
         } else {
             [0.0; 4]
@@ -1832,7 +1950,7 @@ impl Porthole {
         };
         let stars = light.stars * (1.0 - overcast) * stars_through_mist;
         let look = Look {
-            clock,
+            clock: sea,
             lamps: if sun_shown { 0.0 } else { 1.0 - light.day },
             stars: if wanted.stars { stars } else { 0.0 },
             sun,
@@ -1885,8 +2003,9 @@ impl Porthole {
             ],
             light: [lamp[0], lamp[1], lamp[2], lamp_strength],
             strip: [drift, 1.0 / STRIP, 1.0 / STRIP_TOP, 0.0],
-            bake: [drift, cover, weather.cloud_scale, weather.cloud_kind],
-            bake_seed: [cloud_seed[0], cloud_seed[1], tower, 0.0],
+            bake: [drift, clouds as u32 as f32, 0.0, 0.0],
+            bake_seed: [cloud_seed[0], cloud_seed[1], tower, cloud_seed[2]],
+            cloud_sun,
             // The tile's slopes are an eighth of its height's over its side,
             // and it holds about three crests: a wave's length is a third of
             // it; its rounded trains are gentler than their heights, so
@@ -1903,7 +2022,7 @@ impl Porthole {
             foam: [foam[0], foam[1], foam[2], weather.breaking],
             rain: [
                 rain,
-                (clock % 1000.0) as f32,
+                (sea % 1000.0) as f32,
                 (slant * 0.4).cos(),
                 (slant * 0.4).sin(),
             ],
@@ -1911,7 +2030,7 @@ impl Porthole {
             green: [
                 gale.green.0,
                 gale.green.1,
-                (clock % 1000.0) as f32,
+                (sea % 1000.0) as f32,
                 (gale.points.len() - 1) as f32,
             ],
             flash: [gale.bolt, gale.flash, gale.span[0], gale.span[1]],
@@ -1923,7 +2042,7 @@ impl Porthole {
                 aurora,
                 // Ships' lamps, lit once the sun is out of sight.
                 look.lamps,
-                (clock % 9000.0) as f32,
+                (sea % 9000.0) as f32,
             ],
             mist: [mist_colour[0], mist_colour[1], mist_colour[2], mist_level],
             mist_edge: [
@@ -1958,17 +2077,25 @@ impl Porthole {
             });
         // The stars are farthest, and first.
         let stars = (look.stars > 0.0).then(|| sights::stars(eye)).flatten();
-        let mut shapes: Vec<(Kind, Shape)> = stars.into_iter().chain(scenery).collect();
+        let coast = self.coast.and_then(|coast| {
+            let seed = self.seed.unwrap_or(0);
+            let snow = self.condition == Condition::HighLatitude;
+            sights::coast(coast, seed, stop, into, look.clock, snow, eye).map(|s| (Kind::Coast, s))
+        });
+        let mut shapes: Vec<(Kind, Shape)> =
+            stars.into_iter().chain(coast).chain(scenery).collect();
         let mut surge = 0.0;
         for (i, planned) in self.planned.iter().enumerate() {
             let age = into - planned.start;
             let before = shapes.len();
-            planned.shapes(age, eye, look, &mut shapes);
+            if !(self.passage.rushing() && planned.sight.flashes()) {
+                planned.shapes(age, eye, look, &mut shapes);
+            }
             let surging = planned.surge(age);
             surge += surging;
             // Into the log when first seen.
             let seen = shapes.len() > before || surging > 0.3;
-            if seen && !self.logged.contains(&(stop, i)) {
+            if seen && !self.passage.back() && !self.logged.contains(&(stop, i)) {
                 self.logged.push((stop, i));
                 if self.logged.len() > 16 {
                     self.logged.remove(0);
@@ -1983,6 +2110,13 @@ impl Porthole {
         let (shapes, drawn) = sights::sorted(shapes);
         self.drawn = drawn;
         (shapes, surge)
+    }
+
+    /// The coast on the horizon of stop `stop`, if it is in sight of one.
+    fn coast_of(seed: u64, stop: i64) -> Option<Coast> {
+        let condition = Self::condition_of(seed, stop);
+        let planned = sights::plan(seed, stop, condition, part_of_day(middle_of(stop)));
+        sights::coast_of(seed, stop, condition, &planned)
     }
 
     /// Plan the sights of `stop`, `f` through the day, if they are not yet.
@@ -2006,6 +2140,14 @@ impl Porthole {
                 // For the part of the day its weather was chosen for.
                 None => sights::plan(seed, stop, self.condition, part_of_day(middle_of(stop))),
             };
+            // (Forced sights are shown alone.)
+            self.coast = match self.forced {
+                Some(_) => None,
+                None => Self::coast_of(seed, stop),
+            };
+            if let Some(coast) = self.coast {
+                Self::write_log(&mut self.barometer.log, ship_time(f), coast.words().into());
+            }
         }
     }
 
@@ -2156,6 +2298,8 @@ impl Porthole {
         self.params(0.0, seed);
         self.shift = 0.0;
         self.pending = 0;
+        self.passage = Passage::none();
+        self.skipped = 0.0;
         let mut seen = vec![false; self.pipelines.len()];
         for w in &WEATHERS {
             if let Some(stop) = conditions.iter().position(|&c| c == w.condition) {
@@ -2211,11 +2355,20 @@ impl Porthole {
             }
         }
         self.forced = None;
-        for kind in 0..4 {
-            let into = |c: &Condition| c.weather().cloud_kind == kind as f32;
-            if let Some(k) = conditions[1..].iter().position(into) {
+        for coast in Coast::ALL {
+            let stop = (1..2_000).find(|&k| Self::coast_of(seed, k) == Some(coast));
+            if let Some(stop) = stop {
+                let name = Self::condition_of(seed, stop).weather().name;
+                let label = format!("{name} · {}", coast.words());
+                out.push(moment(label, (stop as f64 + 0.5) * HOLD));
+            }
+        }
+        // Each kind of cloud is baked once.
+        for clouds in Clouds::ALL {
+            let into = (1..days as usize).find(|&k| Self::clouds_of(seed, k as i64) == clouds);
+            if let Some(k) = into.map(|k| k - 1) {
                 let (before, after) = (conditions[k].weather(), conditions[k + 1].weather());
-                let label = format!("{} · changing to {}", before.name, after.name);
+                let label = format!("{} · changing to {}, {clouds:?}", before.name, after.name);
                 let change = (k + 1) as f64 * HOLD;
                 // The mist half come over the glass, and half gone from it:
                 // the view still drawn, through the beads.
@@ -2234,11 +2387,22 @@ impl Porthole {
         out
     }
 
+    /// The clock as the HUD reads it: while time runs fast every ten minutes
+    /// or so of the ship's, not every frame.
+    fn read_clock(&self) -> f64 {
+        const EVERY: f64 = 12.5;
+        if self.passage.rushing() {
+            (self.clock / EVERY).floor() * EVERY
+        } else {
+            self.clock
+        }
+    }
+
     /// The voyage's position: where it set out, moved along its course.
     fn position(&self) -> String {
         // Twelve knots, a minute of latitude a nautical mile; the voyage's
         // clock runs 48 times the day's, so the ship covers ground at that.
-        let hours = self.clock / DAY * 24.0;
+        let hours = self.read_clock() / DAY * 24.0;
         let miles = 12.0 * hours as f32;
         let (s, c) = self.course.to_radians().sin_cos();
         let lat = (self.origin[0] + c * miles / 60.0).clamp(-70.0, 70.0);
@@ -2271,7 +2435,7 @@ impl Visual for Porthole {
     }
 
     fn travel(&mut self, legs: i32) {
-        self.pending += legs;
+        self.passage.travel(legs, self.clock);
     }
 
     fn whereabouts(&self) -> Option<String> {
@@ -2310,6 +2474,8 @@ impl Visual for Porthole {
         let clock = 10_000.0 + step as f64 * 1_000.0;
         self.shift = moment.at - clock;
         self.pending = 0;
+        self.passage = Passage::none();
+        self.skipped = 0.0;
         self.forced = moment.sight;
         self.planned_for = None;
         self.panel = moment.panel;
@@ -2330,7 +2496,7 @@ impl Visual for Porthole {
 
     fn hud(&self) -> Option<Hud> {
         let weather = self.condition.weather();
-        let f = (self.clock / DAY).rem_euclid(1.0) as f32;
+        let f = (self.read_clock() / DAY).rem_euclid(1.0) as f32;
         let lines = vec![
             (weather.name.to_string(), weather.what.to_string()),
             ("Ship's time".into(), ship_time(f)),
@@ -2459,6 +2625,181 @@ mod tests {
                 assert_eq!(off, 0, "{condition:?} {into} s in");
             }
             assert_eq!(sliced.sky.as_ref().expect("a sky").at, at, "{condition:?}");
+        }
+    }
+
+    /// A swipe on, one back and three at once, drawn as the kiosk does: each
+    /// ends where it should, and never draws a whole sky in one frame. Prints
+    /// the slowest frame; with `LENS_PREVIEW_DIR`, a picture every half
+    /// second.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn a_swipe_runs_time_on_and_back() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let dir = std::env::var_os("LENS_PREVIEW_DIR").map(std::path::PathBuf::from);
+        let seed = 11;
+        // By day, between two others of it.
+        let stop = (30..2000)
+            .find(|&k| {
+                let by_day = |k| part_of_day(middle_of(k)) & (MORNING | MIDDAY | AFTERNOON) != 0;
+                Porthole::condition_of(seed, k) == Condition::TradeWinds
+                    && (k - 1..=k + 1).all(by_day)
+            })
+            .expect("trade winds");
+        for (name, legs, lands) in [("on", 1, 1), ("back", -1, -1), ("three", 3, 3)] {
+            let mut scene = Porthole::new(&gpu).expect("a porthole");
+            // Its sky drawn at the stop's start, as on any voyage.
+            let begins = scene.seconds_for(stop as f64 * HOLD, seed);
+            scene.frame_at(&gpu, begins, seed);
+            let start = begins + 30.0;
+            let mut slowest = (0.0f64, 0.0);
+            let mut frame = 0;
+            loop {
+                if frame == 30 {
+                    scene.travel(legs);
+                }
+                let begun = std::time::Instant::now();
+                let mut params = scene.params(start + frame as f64 / 60.0, seed);
+                scene.draw(&gpu, &mut params, 0).expect("a frame");
+                gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+                let ms = begun.elapsed().as_secs_f64() * 1e3;
+                if frame > 12 && ms > slowest.0 {
+                    slowest = (ms, scene.clock - stop as f64 * HOLD);
+                }
+                if let Some(dir) = dir.as_ref().filter(|_| frame % 30 == 0) {
+                    let path = dir.join(format!("swipe-{name}-{:02}.png", frame / 30));
+                    let pixels = scene.lens.read_back(&gpu, 0);
+                    let kind = image::ExtendedColorType::Rgba8;
+                    image::save_buffer(&path, &pixels, SIZE, SIZE, kind).expect("a picture");
+                }
+                if frame > 30 && !scene.passage.under_way() {
+                    break;
+                }
+                frame += 1;
+                assert!(frame < 1800, "{name} never arrived");
+            }
+            println!(
+                "{name}: {:.1} s, slowest frame {:.2} ms at {:.1} s",
+                (frame - 30) as f64 / 60.0,
+                slowest.0,
+                slowest.1
+            );
+            assert_eq!(scene.stop, stop + lands, "{name}");
+        }
+    }
+
+    /// Every coast by day and by night, and the lighthouse in a calm and a
+    /// rough sea, to `LENS_PREVIEW_DIR`; and what a frame of each takes.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn every_coast() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let dir = std::env::var_os("LENS_PREVIEW_DIR").map(std::path::PathBuf::from);
+        let only = std::env::var("LENS_STEPS").unwrap_or_default();
+        let seed = 11;
+        let mut scene = Porthole::new(&gpu).expect("a porthole");
+        let mut shoot = |name: String, stop: i64| {
+            if !only.split('|').any(|w| name.contains(w)) {
+                return;
+            }
+            let at = scene.seconds_for((stop as f64 + 0.5) * HOLD, seed);
+            let pixels = scene.frame_at(&gpu, at, seed);
+            let mut took: Vec<f64> = (0..12)
+                .map(|k| {
+                    let begun = std::time::Instant::now();
+                    let mut params = scene.params(at + (k + 1) as f64 / 60.0, seed);
+                    scene.draw(&gpu, &mut params, 0).expect("a frame");
+                    gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+                    begun.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            took.sort_by(f64::total_cmp);
+            println!("{name}: {:.2} ms", took[6]);
+            if let Some(dir) = &dir {
+                let path = dir.join(format!("{}.png", name.replace(' ', "-")));
+                let kind = image::ExtendedColorType::Rgba8;
+                image::save_buffer(&path, &pixels, SIZE, SIZE, kind).expect("a picture");
+            }
+        };
+        for coast in Coast::ALL {
+            for night in [false, true] {
+                let mut stops = (1..20_000).filter(|&k| {
+                    Porthole::coast_of(seed, k) == Some(coast)
+                        && (part_of_day(middle_of(k)) == NIGHT) == night
+                });
+                for n in 0..2 {
+                    if let Some(stop) = stops.next() {
+                        let when = if night { "night" } else { "day" };
+                        shoot(format!("{coast:?} {when} {n}"), stop);
+                    }
+                }
+            }
+        }
+        for condition in [
+            Condition::Landfall,
+            Condition::Gale,
+            Condition::Thunderstorm,
+        ] {
+            let stop = (1..40_000).find(|&k| {
+                let part = part_of_day(middle_of(k));
+                Porthole::condition_of(seed, k) == condition
+                    && sights::plan(seed, k, condition, part).iter().any(|p| {
+                        let half = 0.5 * HOLD as f32;
+                        p.sight == sights::Sight::Lighthouse
+                            && p.start + 10.0 < half
+                            && p.start + p.length > half + 10.0
+                    })
+            });
+            if let Some(stop) = stop {
+                shoot(format!("Lighthouse {condition:?}"), stop);
+            }
+        }
+    }
+
+    /// Every weather with each of its kinds of cloud, to `LENS_PREVIEW_DIR`,
+    /// and how long the longest frame of its sky's bake takes.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn every_sky() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let dir = std::env::var_os("LENS_PREVIEW_DIR").map(std::path::PathBuf::from);
+        let only = std::env::var("LENS_STEPS").unwrap_or_default();
+        let seed = 11;
+        let mut scene = Porthole::new(&gpu).expect("a porthole");
+        for weather in &WEATHERS {
+            for &clouds in weather.clouds {
+                let name = format!("{} {clouds:?}", weather.name);
+                if !only.split('|').any(|w| name.contains(w)) {
+                    continue;
+                }
+                let stop = (1..20_000)
+                    .find(|&k| {
+                        Porthole::condition_of(seed, k) == weather.condition
+                            && Porthole::clouds_of(seed, k) == clouds
+                            // In the light, if it ever is.
+                            && (weather.when == NIGHT || part_of_day(middle_of(k)) != NIGHT)
+                    })
+                    .expect("a stop with them");
+                let start = scene.seconds_for(stop as f64 * HOLD, seed);
+                scene.frame_at(&gpu, start - 0.1, seed);
+                let mut took = Vec::new();
+                for k in 0..28 {
+                    let begun = std::time::Instant::now();
+                    let mut params = scene.params(start + 0.001 + k as f64 / 60.0, seed);
+                    scene.draw(&gpu, &mut params, 0).expect("a frame");
+                    gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+                    took.push(begun.elapsed().as_secs_f64() * 1e3);
+                }
+                let slowest = took.iter().copied().fold(0.0, f64::max);
+                let each: Vec<_> = took.iter().map(|ms| format!("{ms:.0}")).collect();
+                println!("{name}: slowest {slowest:.1} ms of {}", each.join(" "));
+                let pixels = scene.frame_at(&gpu, start + 50.0, seed);
+                if let Some(dir) = &dir {
+                    let path = dir.join(format!("{}.png", name.replace(' ', "-")));
+                    let kind = image::ExtendedColorType::Rgba8;
+                    image::save_buffer(&path, &pixels, SIZE, SIZE, kind).expect("a picture");
+                }
+            }
         }
     }
 

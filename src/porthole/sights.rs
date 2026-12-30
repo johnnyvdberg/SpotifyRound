@@ -44,6 +44,7 @@ pub enum Kind {
     Ash,
     Volcano,
     Ember,
+    Coast,
     Scenery,
     Town,
     Shine,
@@ -69,7 +70,7 @@ pub enum Kind {
 }
 
 /// Each kind's vertex and fragment entry points, in [`Kind`]'s order.
-pub const KINDS: [(&str, &str); 34] = [
+pub const KINDS: [(&str, &str); 35] = [
     ("vs_star", "fs_sight_star"),
     ("vs_sight", "fs_sight_comet"),
     ("vs_sight", "fs_sight_eclipse"),
@@ -82,6 +83,7 @@ pub const KINDS: [(&str, &str); 34] = [
     ("vs_sight", "fs_sight_ash"),
     ("vs_sight", "fs_sight_volcano"),
     ("vs_sight", "fs_sight_ember"),
+    ("vs_sight", "fs_sight_coast"),
     ("vs_sight", "fs_sight_scenery"),
     ("vs_sight", "fs_sight_town"),
     ("vs_sight", "fs_sight_shine"),
@@ -244,6 +246,23 @@ pub enum Sight {
     Lighthouse,
     Kraken,
     Fireball,
+}
+
+impl Sight {
+    /// Whether it flashes or streaks, which would strobe with time run fast.
+    pub fn flashes(self) -> bool {
+        matches!(
+            self,
+            Sight::Lightning
+                | Sight::ShootingStars
+                | Sight::MeteorShower
+                | Sight::GreenFlash
+                | Sight::Fireworks
+                | Sight::Rocket
+                | Sight::Lighthouse
+                | Sight::Fireball
+        )
+    }
 }
 
 /// What a sight needs and how often it comes.
@@ -2550,6 +2569,138 @@ fn bottle(age: f32, length: f32, t: f32, dice: &mut Dice, eye: &Eye, out: &mut V
     }
 }
 
+/// What draws each coast ahead, in [`Coast`]'s order.
+pub const COASTS: [&str; 5] = [
+    "fs_cliffs",
+    "fs_port",
+    "fs_mountains",
+    "fs_islands",
+    "fs_lowland",
+];
+
+/// The coasts that may lie along the horizon (`coast` in the shader).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coast {
+    Cliffs,
+    Port,
+    Mountains,
+    Islands,
+    Lowland,
+}
+
+impl Coast {
+    pub const ALL: [Self; 5] = [
+        Self::Cliffs,
+        Self::Port,
+        Self::Mountains,
+        Self::Islands,
+        Self::Lowland,
+    ];
+
+    /// What the logbook calls it.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Cliffs => "White cliffs in sight",
+            Self::Port => "A port city in sight",
+            Self::Mountains => "Mountains over the horizon",
+            Self::Islands => "Passing islands",
+            Self::Lowland => "A low coast in sight",
+        }
+    }
+
+    /// Half its width, radians, and its height, the sine of elevation: from
+    /// the least to the most.
+    fn size(self) -> [f32; 4] {
+        match self {
+            Self::Cliffs => [0.3, 0.6, 0.05, 0.072],
+            Self::Port => [0.28, 0.42, 0.075, 0.105],
+            Self::Mountains => [0.6, 0.95, 0.085, 0.13],
+            Self::Islands => [0.55, 0.9, 0.04, 0.06],
+            Self::Lowland => [0.4, 0.75, 0.04, 0.055],
+        }
+    }
+}
+
+/// The coast on the horizon of stop `stop` under `condition`, if there is one:
+/// most stops are out of sight of land, and all in thick weather, or with
+/// something on the horizon already.
+pub fn coast_of(seed: u64, stop: i64, condition: Condition, planned: &[Planned]) -> Option<Coast> {
+    let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0x9e6c_63d0_876a_3f6b));
+    let (chance, kinds): (f32, &[Coast]) = match condition {
+        Condition::CalmDawn
+        | Condition::TradeWinds
+        | Condition::MoonlitNight
+        | Condition::Doldrums => (0.35, &Coast::ALL),
+        // Then there always is land: an island (`landmark`), or this.
+        Condition::Landfall => (0.7, &Coast::ALL),
+        Condition::HighLatitude => (0.35, &[Coast::Mountains]),
+        Condition::StarryNight => (0.25, &[Coast::Port, Coast::Lowland, Coast::Islands]),
+        Condition::Thunderhead => (0.3, &[Coast::Islands, Coast::Lowland, Coast::Cliffs]),
+        _ => return None,
+    };
+    let taken = |p: &Planned| {
+        matches!(
+            p.sight,
+            Sight::Volcano | Sight::Fireworks | Sight::Lighthouse | Sight::IceTower
+        )
+    };
+    let there = dice.next() < chance && !planned.iter().any(taken);
+    there.then(|| kinds[(dice.next() * kinds.len() as f32) as usize % kinds.len()])
+}
+
+/// It as `eye` sees it `into` the stop, sliding by as the ship sails on.
+pub fn coast(
+    coast: Coast,
+    seed: u64,
+    stop: i64,
+    into: f32,
+    clock: f64,
+    snow: bool,
+    eye: &Eye,
+) -> Option<Shape> {
+    let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0xd1b5_4a32_d192_ed03));
+    let [narrow, wide, low, high] = coast.size();
+    let half = dice.range(narrow, wide);
+    let height = dice.range(low, high);
+    let halfway = dice.range(-0.3, 0.3);
+    let bearing = halfway - (into - 0.5 * HOLD as f32) * 0.0012;
+    // Up to its top; its image, which fades, less far down.
+    // (Mountains fill the width, so no higher than they are.)
+    let (above, below) = match coast {
+        Coast::Mountains => (1.08, 0.45),
+        _ => (1.3, 0.75),
+    };
+    // What of it is ever in view: 30° either side, and as far as it drifts.
+    let width = (2.0 * half).min(1.2);
+    let spare = half - 0.5 * width;
+    let stretch = (-halfway).clamp(-spare, spare);
+    let top = eye.toward(bearing, height * above)?;
+    let foot = eye.toward(bearing, -height * below)?;
+    // What of it is on the glass, or a little past.
+    let end = |at: f32| {
+        let on = eye.toward(at.clamp(-0.8, 0.8), 0.0);
+        on.map_or(1.2 * at.signum(), |p| p[0].clamp(-1.2, 1.2))
+    };
+    let (left, right) = (end(bearing - half), end(bearing + half));
+    let spare = eye.pixel * 2.0;
+    eye.shape(
+        [0.5 * (left + right), 0.5 * (top[1] + foot[1])],
+        [
+            0.5 * (right - left).abs() + spare,
+            0.5 * (top[1] - foot[1]).abs() + spare,
+        ],
+        [bearing, half, height, height * above],
+        [
+            dice.next(),
+            // Never quite lost in it.
+            0.75 * eye.haze(dice.range(6_000.0, 10_000.0)),
+            (clock % 1000.0) as f32,
+            if snow { 1.0 } else { 0.0 },
+        ],
+        [1.0, below, stretch, width],
+    )
+}
+
 /// A landmark on the horizon (`thing`: bearing, half its width, height as
 /// the sine of elevation, kind), number `i`.
 pub fn landmark(thing: [f32; 4], i: usize, eye: &Eye) -> Option<Shape> {
@@ -2773,6 +2924,7 @@ mod tests {
         for (kind, entry) in [
             (Kind::Comet, "fs_sight_comet"),
             (Kind::Burst, "fs_sight_burst"),
+            (Kind::Coast, "fs_sight_coast"),
             (Kind::Lighthouse, "fs_sight_lighthouse"),
             (Kind::Arm, "fs_sight_arm"),
             (Kind::Streak, "fs_sight_streak"),

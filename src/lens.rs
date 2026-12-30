@@ -58,6 +58,9 @@ pub struct Baking<'a> {
     pub size: [u32; 2],
     pub parts: &'a [(&'a str, [u32; 4])],
     pub tile: Option<(usize, [u32; 4])>,
+    /// Likewise a part, and its rectangle, that the other parts read at
+    /// binding 4 while they are baked; what lies there is baked over it.
+    pub source: Option<(usize, [u32; 4])>,
 }
 
 /// A layer a scene draws each frame before the frame itself, which the
@@ -78,6 +81,21 @@ pub struct Ahead<'a> {
     pub variants: &'a [&'a [(&'a str, f64)]],
     pub size: [u32; 2],
     pub slices: u32,
+    /// Its last rows, and the entry points of what may be drawn there
+    /// instead, one of them or none ([`Drawing::below`]).
+    pub rows: u32,
+    pub below: &'a [&'a str],
+}
+
+/// What of it a frame draws ([`Shot::ahead`]).
+#[derive(Clone, Copy)]
+pub struct Drawing {
+    /// The variant.
+    pub variant: usize,
+    /// The slice, or all of it.
+    pub slice: Option<u32>,
+    /// Which of `Ahead::below`, if any, is in its last rows.
+    pub below: Option<usize>,
 }
 
 struct Slices {
@@ -88,6 +106,8 @@ struct Slices {
     slice: wgpu::Texture,
     slice_view: wgpu::TextureView,
     pipelines: Vec<wgpu::RenderPipeline>,
+    rows: u32,
+    below: Vec<wgpu::RenderPipeline>,
     /// Binds a stand-in for the texture itself.
     group: wgpu::BindGroup,
 }
@@ -112,7 +132,7 @@ pub struct Shot<'a> {
     pub variant: Option<usize>,
     pub shapes: &'a [(usize, std::ops::Range<u32>)],
     pub over: &'a [(usize, u32)],
-    pub ahead: Option<(usize, Option<u32>)>,
+    pub ahead: Option<Drawing>,
 }
 
 struct Layer {
@@ -127,6 +147,112 @@ struct Layer {
     clear: std::cell::Cell<bool>,
 }
 
+/// The repeating part's texture and its smaller copies, each half the last:
+/// read where it is far off, so neighbouring pixels read texels near each
+/// other, which the GPU has at hand.
+const TILE_LEVELS: u32 = 5;
+
+/// Draws each level of `texture` after the first from the one before it. Its
+/// pipeline is made for it each time: a tile is baked once.
+fn shrink(gpu: &Graphics, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture) {
+    let device = &gpu.device;
+    let label = Some("lens tile, smaller");
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label,
+        source: wgpu::ShaderSource::Wgsl(SHRINK.into()),
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            targets: &[Some(texture.format().into())],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: gpu.pipeline_cache(),
+    });
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        ..Default::default()
+    });
+    let level = |base_mip_level| {
+        texture.create_view(&wgpu::TextureViewDescriptor {
+            base_mip_level,
+            mip_level_count: Some(1),
+            ..Default::default()
+        })
+    };
+    for to in 1..texture.mip_level_count() {
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&level(to - 1)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &level(to),
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// Half as large, each texel the mean of the four it stands for.
+const SHRINK: &str = "
+@group(0) @binding(0) var larger: texture_2d<f32>;
+@group(0) @binding(1) var repeating: sampler;
+struct Corner {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> Corner {
+    let uv = vec2<f32>(f32(i & 1u), f32(i >> 1u)) * 2.0;
+    return Corner(vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0), uv);
+}
+@fragment
+fn fs(in: Corner) -> @location(0) vec4<f32> {
+    return textureSampleLevel(larger, repeating, in.uv, 0.0);
+}
+";
+
 /// A texture a scene bakes into and its frames sample.
 struct Bake {
     texture: wgpu::Texture,
@@ -138,6 +264,8 @@ struct Bake {
     group: wgpu::BindGroup,
     /// The part that repeats, its rectangle and its own texture.
     tile: Option<(usize, [u32; 4], wgpu::Texture)>,
+    /// And the one the other parts read.
+    source: Option<(usize, [u32; 4], wgpu::Texture)>,
 }
 
 struct Frame {
@@ -442,7 +570,7 @@ impl Lens {
                     )
                 })
                 .collect();
-            let tile = baking.tile.map(|(part, rect)| {
+            let apart = |(part, rect): (usize, [u32; 4]), levels: u32| {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
                     size: wgpu::Extent3d {
@@ -450,19 +578,28 @@ impl Lens {
                         height: rect[3],
                         depth_or_array_layers: 1,
                     },
-                    mip_level_count: 1,
+                    mip_level_count: levels,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format: BAKE_FORMAT,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_DST
+                        | wgpu::TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
                 });
                 (part, rect, texture)
-            });
+            };
+            let tile = baking.tile.map(|tile| apart(tile, TILE_LEVELS));
+            let source = baking.source.map(|source| apart(source, 1));
+            let read = source.as_ref().map_or_else(
+                || stand_in.clone(),
+                |(_, _, t)| t.create_view(&wgpu::TextureViewDescriptor::default()),
+            );
             Bake {
                 parts,
                 tile,
-                group: group(&stand_in, &stand_in, &stand_in, &stand_in),
+                source,
+                group: group(&stand_in, &stand_in, &read, &stand_in),
                 texture,
                 view,
             }
@@ -509,7 +646,17 @@ impl Lens {
                     )
                 })
                 .collect();
+            let below = ahead
+                .below
+                .iter()
+                .map(|entry| {
+                    let name = format!("{label} {entry}");
+                    pipeline(&name, "vs_full", entry, BAKE_FORMAT, None, &[])
+                })
+                .collect();
             Slices {
+                rows: ahead.rows,
+                below,
                 view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
                 slice_view: slice.create_view(&wgpu::TextureViewDescriptor::default()),
                 texture,
@@ -663,9 +810,8 @@ impl Lens {
             pass.set_bind_group(0, &bake.group, &[]);
             pass.draw(0..3, 0..1);
         });
-        if let Some((_, [x, y, width, height], tile)) =
-            bake.tile.as_ref().filter(|(of, ..)| *of == part)
-        {
+        let apart = [&bake.tile, &bake.source].into_iter().flatten();
+        for (_, [x, y, width, height], tile) in apart.filter(|(of, ..)| *of == part) {
             let mut from = bake.texture.as_image_copy();
             from.origin = wgpu::Origin3d { x: *x, y: *y, z: 0 };
             let size = wgpu::Extent3d {
@@ -674,6 +820,9 @@ impl Lens {
                 depth_or_array_layers: 1,
             };
             encoder.copy_texture_to_texture(from, tile.as_image_copy(), size);
+            if tile.mip_level_count() > 1 {
+                shrink(gpu, &mut encoder, tile);
+            }
         }
         gpu.submit(encoder.finish());
     }
@@ -806,7 +955,8 @@ impl Lens {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some(self.label),
             });
-        if let (Some((at, slice)), Some(a)) = (ahead, &self.ahead) {
+        if let (Some(drawing), Some(a)) = (ahead, &self.ahead) {
+            let slice = drawing.slice;
             gpu.profiled(&self.scopes[3], &mut encoder, |encoder| {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(self.label),
@@ -828,9 +978,20 @@ impl Lens {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(&a.pipelines[at]);
+                let width = match slice {
+                    Some(_) => a.slice.width(),
+                    None => a.texture.width(),
+                };
+                let above = a.texture.height() - a.rows;
                 pass.set_bind_group(0, &a.group, &[]);
+                pass.set_scissor_rect(0, 0, width, above);
+                pass.set_pipeline(&a.pipelines[drawing.variant]);
                 pass.draw(0..3, 0..1);
+                if let Some(below) = drawing.below {
+                    pass.set_scissor_rect(0, above, width, a.rows);
+                    pass.set_pipeline(&a.below[below]);
+                    pass.draw(0..3, 0..1);
+                }
             });
             if let Some(slice) = slice {
                 let mut to = a.texture.as_image_copy();
