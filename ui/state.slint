@@ -26,6 +26,15 @@ export struct HudLine {
     value: string,
 }
 
+// A row of the porthole's settings page: what it sets, a word on it, what it
+// can be set to and which of those it is. A heading has no options.
+export struct SettingRow {
+    label: string,
+    hint: string,
+    options: [string],
+    choice: int,
+}
+
 // A weather on the porthole's barometer: its name, when it next comes, and
 // in how many stops (0 the one the ship is in, -1 not in the days ahead).
 export struct WeatherMark {
@@ -244,8 +253,12 @@ export global Idle {
     in-out property <[WeatherMark]> weathers;
     in-out property <int> weather: 0;
     in-out property <[HudLine]> logbook;
-    // Which of them shows: 0 the barometer, 1 the logbook.
+    // Which of them shows: 0 the barometer, 1 the logbook, 2 the settings.
     in-out property <int> barometer-page: 0;
+    // The porthole's settings, from the top; `choose-setting(row, option)` when one is
+    // chosen.
+    in-out property <[SettingRow]> settings;
+    callback choose-setting(int, int);
 
     // The solar tour's ship terminal, which a long press opens
     // (`console-open`) once the tour has filled it in (`console-ready`):

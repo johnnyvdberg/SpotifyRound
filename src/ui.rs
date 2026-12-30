@@ -244,6 +244,7 @@ pub trait WindowExt: Sized {
     fn set_console(&self, console: Option<&crate::solar::console::Console>);
     /// The porthole's barometer and logbook; none for other scenes.
     fn set_barometer(&self, barometer: Option<&crate::visuals::Barometer>);
+    fn set_porthole_settings(&self, rows: &[crate::porthole::settings::Row]);
     /// Open or close what a long press on the scene opens (the benchmark).
     fn set_charting(&self, open: bool);
     /// Whether the porthole's barometer is open, its dimness hiding all but a
@@ -458,6 +459,24 @@ impl WindowExt for AppWindow {
         idle.set_weathers(ModelRc::from(Rc::new(VecModel::from(weathers))));
         idle.set_weather(barometer.here as i32);
         idle.set_logbook(lines(&barometer.log));
+    }
+
+    fn set_porthole_settings(&self, rows: &[crate::porthole::settings::Row]) {
+        let rows: Vec<SettingRow> = rows
+            .iter()
+            .map(|row| {
+                let options: Vec<slint::SharedString> =
+                    row.options.iter().map(|&option| option.into()).collect();
+                SettingRow {
+                    label: row.label.into(),
+                    hint: row.hint.into(),
+                    options: ModelRc::from(Rc::new(VecModel::from(options))),
+                    choice: row.choice as i32,
+                }
+            })
+            .collect();
+        let idle = self.global::<Idle>();
+        idle.set_settings(ModelRc::from(Rc::new(VecModel::from(rows))));
     }
 
     fn set_charting(&self, open: bool) {
@@ -1244,6 +1263,9 @@ mod preview {
         save(&window, &soft, "13-porthole-barometer");
         window.global::<Idle>().set_barometer_page(1);
         save(&window, &soft, "13-porthole-logbook");
+        window.set_porthole_settings(&crate::porthole::settings_page());
+        window.global::<Idle>().set_barometer_page(2);
+        save(&window, &soft, "13-porthole-settings");
         window.global::<Idle>().set_barometer_page(0);
         window.global::<Idle>().set_charting(false);
         window.set_barometer(None);

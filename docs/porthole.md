@@ -22,7 +22,7 @@ twice running:
 | Trade winds | morning to afternoon | blue, cumulus | deep blue, whitecaps |
 | Squall | midday, afternoon | a grey wall coming in | darkening; rain on the glass, drops running down |
 | Gale | midday, afternoon, night | dark, torn | breaking crests, green water over the glass, lightning |
-| Fog | dawn, morning, night | white-grey | fading out within metres; a lighthouse's beam turning |
+| Fog | dawn, morning, night | white-grey | fading out within metres; a lighthouse's beams turning in it |
 | Moonlit night | night | stars, the moon | the moon's glitter |
 | High latitude | morning to dusk, night | pale, a low sun; the aurora at night | steel-blue; icebergs on the horizon |
 | Sunset landfall | dusk | orange | gold; an island or a coast, a ship hull down off it |
@@ -40,7 +40,8 @@ Between stops something hides the view for a moment and the next is there when i
 over the glass in a gale, a slow swell rises past it in fair weather, and fog, rain and snow close
 in from the horizon (`porthole::Cover`). The ship
 rolls and pitches with the swell, more in a gale, where the sea sometimes climbs over the glass.
-The HUD gives the weather, the ship's time, its position and course, the wind, the sea and the
+She makes five knots (`porthole::WAY`), and what floats in the sea falls astern by that, so the near
+goes by quickly and the horizon hardly moves. The HUD gives the weather, the ship's time, its position and course, the wind, the sea and the
 barometer, then the last three entries of the log.
 
 A swipe to the left runs time on to the next weather, one to the right back to the last, and more add
@@ -53,12 +54,13 @@ lightning, fireworks and all else that flashes is left out until time runs as us
 
 Two to four sights pass in each stop, chosen from those that suit its weather and hour, the rare
 less often; none comes in the changes of stop, and no two that fill the view come at once. Each enters the
-log, in the ship's time, when it is first seen.
+log, in the ship's time, when it is first seen. The kraken is mostly not there to be chosen, however
+little else suits a storm.
 
 | | Sights |
 | --- | --- |
 | Common | gulls keeping up with the ship on the wind, flapping to climb and dropping to the water; flying fish gliding in skimming arcs; a barque, a steamer trailing smoke or a trawler, her lamps lit at night; lightning far off; shooting stars and the odd fireball; fish darting through the glowing wake on a dark night; a satellite crossing the stars; storm petrels fluttering over the crests; puffins whirring past in a string |
-| Uncommon | dolphins leaping alongside; a whale blowing, rolling and sounding, flukes raised; an albatross gliding on stiff wings; gannets folding into darts and plunging; a halo and sun dogs round a low sun; seals or penguins on a floe, one sliding off; a turtle coming up to breathe; a fishing fleet's lamps strung along the horizon; orcas passing, the bull's fin standing high; a shark's fin cutting slowly across |
+| Uncommon | dolphins leaping alongside; a whale blowing, rolling and sounding, flukes raised; an albatross gliding on stiff wings; gannets folding into darts and plunging; a halo and sun dogs round a low sun; seals or penguins on a floe, one sliding off; a turtle coming up to breathe; a fishing fleet's lamps strung along the horizon; orcas passing, the bull's fin standing high; a shark's fin keeping up with the ship |
 | Rare | a whale breaching; a waterspout lowering from a squall; the green flash at sunset or sunrise; the aurora flaring; an iceberg calving; a corked bottle drifting by; a meteor shower flying out from its radiant |
 | Great | a total eclipse of the sun, the whole scene darkening under it; a great comet; a fireball lighting the sea; a rocket going up; fireworks over a harbour; hundreds of sky lanterns; an airship; a volcano erupting on the horizon; the sun's shafts through a storm; a double rainbow; a towering iceberg with an arch worn through it; a lighthouse in a storm; the Flying Dutchman; the kraken |
 
@@ -73,6 +75,20 @@ the one the ship is in. A swipe turns the dial; under the weather at the top it 
 weather next comes (looking three days ahead), and a tap on the face sails on to that stop, through
 the mist. Its second page, the logbook, holds the voyage's last forty entries: each
 stop's weather and position, and each sight as it was first seen. A tap outside the dial closes it.
+
+## The settings
+
+The barometer's third page. Each choice is taken up at once and kept in `porthole.toml`, next to
+`config.toml`; the benchmark leaves them out, so its results compare.
+
+| Setting | Options |
+| --- | --- |
+| Details pill | `off`; `short`: the weather, the time and the latest sights; `full` |
+| Time of day | `auto`: a day in half an hour; `system`: the clock on the wall, sunrise and sunset where they are at the time of the year in the middle of Europe; `dawn`, `noon`, `evening` or `night` |
+| How often | for each sight, the coastlines, the seas over the glass and the storms' lightning: `off`, `rare`, `normal` or `often` |
+
+At an hour that is set, each stop plays the same hundred seconds of the day again
+(`porthole::settings::Hours`), under each weather that suits the hour in turn.
 
 ## How it is drawn
 
@@ -97,7 +113,8 @@ stop's weather and position, and each sight as it was first seen. A tap outside 
   waves, the swell and the chop across it, give its slope, which reflects the heavens, the sun's
   or moon's glitter and, where it is steep enough for the weather, foam. It ends
   7 km off, where it curves away, short of where the haze would hide it on a clear day; the waves
-  too small to draw there still tilt it, so it reflects the sky higher up and ends in a line.
+  too small to draw there still tilt it, so it reflects the sky higher up and ends in a line. In a
+  fresh wind and up, the far seas heave over that line, the higher the harder it blows (`lumps`).
 - **The glass.** The sea and the sky are drawn apart, each up to the horizon, and the window's
   rim over them as a thin ring. Raindrops, simulated on the CPU, are a quad each, the scene drawn
   again in it, bent and upside down. The rain's streaks and the snow's flakes are small quads too.

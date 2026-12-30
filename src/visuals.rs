@@ -249,6 +249,9 @@ impl Scene {
 pub(crate) trait Visual: Send {
     fn render(&mut self, gpu: &Graphics, seconds: f64, seed: u64, frame: usize) -> Result<()>;
     fn texture(&self, frame: usize) -> wgpu::Texture;
+    /// Go by the porthole's settings from here on. Only the porthole does.
+    fn configure(&mut self, _settings: &crate::porthole::settings::Settings) {}
+
     /// A swipe on the visualizer: move `legs` stretches on (or back) through the
     /// scene's journey, or its day. Scenes without one ignore it.
     fn travel(&mut self, _legs: i32) {}
@@ -338,6 +341,8 @@ pub struct Controls {
     pub travel: Arc<AtomicI64>,
     /// Orders from the ship's computer and the sea chart.
     pub orders: Arc<Mutex<Vec<(i32, i32)>>>,
+    /// The porthole's settings, as its page has them.
+    pub settings: Arc<Mutex<crate::porthole::settings::Settings>>,
     /// A benchmark asked for (`crate::diagnostics`).
     pub diagnose: Arc<Mutex<Option<crate::diagnostics::Request>>>,
 }
@@ -350,6 +355,7 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
         available,
         travel,
         orders,
+        settings,
         diagnose,
     } = controls;
     let spawned = std::thread::Builder::new()
@@ -487,6 +493,8 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
             let mut shown_labels: Vec<BodyLabel> = Vec::new();
             let mut shown_console: Option<Console> = None;
             let mut shown_barometer: Option<Barometer> = None;
+            // The settings the active scene goes by.
+            let mut configured: Option<crate::porthole::settings::Settings> = None;
             // Until when a diagnostic run's result holds the HUD.
             let mut notice: Option<Instant> = None;
 
@@ -607,6 +615,7 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
                     // A new visit gets a fresh dive: different seabed, wreck,
                     // jellyfish and plankton.
                     active = requested;
+                    configured = None;
                     seed = world_seed();
                     clocks[active] = 0.0;
                     // Swipes made before this visit belong to another one.
@@ -623,6 +632,13 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
                     let most = crate::voyage::BIOMES as i64 / 2;
                     renderer.travel((swiped - travelled).clamp(-most, most) as i32);
                     travelled = swiped;
+                }
+                {
+                    let wanted = settings.lock().unwrap_or_else(|e| e.into_inner());
+                    if configured.as_ref() != Some(&*wanted) {
+                        renderer.configure(&wanted);
+                        configured = Some(wanted.clone());
+                    }
                 }
                 let given: Vec<(i32, i32)> =
                     std::mem::take(&mut *orders.lock().unwrap_or_else(|e| e.into_inner()));

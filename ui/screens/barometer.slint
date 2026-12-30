@@ -1,12 +1,115 @@
 import { Pointer, Theme } from "../theme.slint";
 import { Idle } from "../state.slint";
 
-// The porthole's barometer and logbook, which a long press on the porthole
-// opens. The barometer: a brass dial with a cream face, the weathers round
+// A row of the settings: its name and a word on it, and its options side by
+// side, the one it is set to filled; under the name where they are many.
+component SettingLine inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <[string]> options;
+    in property <int> choice;
+    callback chosen(int);
+
+    private property <color> ink: #2b2116;
+    private property <color> ink-soft: #6e5a40;
+    private property <color> brass-dark: #6b4a1c;
+    private property <bool> heading: root.options.length == 0;
+    private property <bool> many: root.options.length > 4;
+    private property <length> each: root.many ? 102px : 78px;
+
+    width: 700px;
+    height: root.heading ? 64px : (root.many ? 122px : 66px);
+
+    Text {
+        x: 40px;
+        y: root.heading ? 24px : 9px;
+        width: root.heading ? 620px : 270px;
+        height: 28px;
+        text: root.label;
+        color: root.heading ? root.ink-soft : root.ink;
+        font-family: Theme.font;
+        font-size: root.heading ? 17px : 21px;
+        font-weight: root.heading ? 700 : 500;
+        letter-spacing: root.heading ? 5px : 0px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    if !root.heading : Text {
+        x: 40px;
+        y: 35px;
+        width: root.many ? 620px : 270px;
+        height: 20px;
+        text: root.hint;
+        color: root.ink-soft;
+        font-family: Theme.font;
+        font-size: 15px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    if !root.heading : Rectangle {
+        x: 660px - self.width;
+        y: root.many ? 64px : 10px;
+        width: root.options.length * root.each;
+        height: 46px;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: root.brass-dark.with-alpha(0.6);
+        background: #fff8e480;
+
+        for option[k] in root.options : Rectangle {
+            x: k * root.each;
+            width: root.each;
+            height: 46px;
+
+            Rectangle {
+                x: 3px;
+                y: 3px;
+                width: parent.width - 6px;
+                height: 40px;
+                border-radius: 6px;
+                background: k == root.choice ? root.brass-dark : transparent;
+            }
+
+            Text {
+                width: 100%;
+                height: 100%;
+                text: option;
+                color: k == root.choice ? #f7e9c6 : root.ink-soft;
+                font-family: Theme.font;
+                font-size: 17px;
+                font-weight: k == root.choice ? 700 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            TouchArea {
+                // Taller than it looks, to hit it easily.
+                y: -10px;
+                height: 66px;
+                mouse-cursor: Pointer.plain;
+                clicked => { root.chosen(k); }
+            }
+        }
+    }
+
+    Rectangle {
+        x: 40px;
+        y: parent.height - 1px;
+        width: 620px;
+        height: 1px;
+        background: #5b7fa055;
+    }
+}
+
+// The porthole's barometer, logbook and settings, which a long press on the
+// porthole opens. The barometer: a brass dial with a cream face, the weathers round
 // it and its needle on the one the ship is in. A swipe turns the dial a
 // weather at a time; a tap on the face sails into the weather at the top,
 // on to the next stop that has it. The logbook: the ship's stops and the
-// sights seen, the latest at the foot of the page. The tabs under the dial
+// sights seen, the latest at the foot of the page. The settings: a list,
+// each row set by a tap on one of its options. The tabs under the dial
 // change page; a tap outside the dial closes it.
 export component Barometer inherits Rectangle {
     width: 1080px;
@@ -373,43 +476,28 @@ export component Barometer inherits Rectangle {
     }
 
     // The tabs.
-    Text {
-        x: root.cx - 280px;
+    for name[i] in ["BAROMETER", "LOGBOOK", "SETTINGS"] : Text {
+        x: root.cx - 300px + i * 200px;
         y: root.tabs-y;
-        width: 260px;
+        width: 200px;
         height: 40px;
-        text: "BAROMETER";
-        color: Idle.barometer-page == 0 ? root.brass-light : root.brass.with-alpha(0.5);
+        text: name;
+        color: Idle.barometer-page == i ? root.brass-light : root.brass.with-alpha(0.5);
         font-family: Theme.font;
-        font-size: 20px;
+        font-size: 18px;
         font-weight: 600;
-        letter-spacing: 5px;
-        horizontal-alignment: right;
+        letter-spacing: 3px;
+        horizontal-alignment: center;
         vertical-alignment: center;
     }
 
-    Rectangle {
-        x: root.cx - 3px;
+    for i in 2 : Rectangle {
+        x: root.cx - 103px + i * 200px;
         y: root.tabs-y + 17px;
         width: 6px;
         height: 6px;
         border-radius: 3px;
         background: root.brass.with-alpha(0.6);
-    }
-
-    Text {
-        x: root.cx + 20px;
-        y: root.tabs-y;
-        width: 260px;
-        height: 40px;
-        text: "LOGBOOK";
-        color: Idle.barometer-page == 1 ? root.brass-light : root.brass.with-alpha(0.5);
-        font-family: Theme.font;
-        font-size: 20px;
-        font-weight: 600;
-        letter-spacing: 5px;
-        horizontal-alignment: left;
-        vertical-alignment: center;
     }
 
     // Swipes turn the dial; a tap on a tab changes page, one on the face
@@ -438,10 +526,10 @@ export component Barometer inherits Rectangle {
                 }
                 if (self.mouse-y > root.tabs-y - 20px && self.mouse-y < root.tabs-y + 60px
                     && Math.abs(self.mouse-x - root.cx) < 300px) {
-                    Idle.barometer-page = self.mouse-x < root.cx ? 0 : 1;
+                    Idle.barometer-page = self.mouse-x < root.cx - 100px ? 0 : (self.mouse-x < root.cx + 100px ? 1 : 2);
                     return;
                 }
-                if (Idle.barometer-page == 1) {
+                if (Idle.barometer-page >= 1) {
                     if (self.mouse-x > 190px && self.mouse-x < 890px && self.mouse-y > 150px && self.mouse-y < 870px) {
                         return;
                     }
@@ -466,6 +554,74 @@ export component Barometer inherits Rectangle {
             if (root.tracking && Idle.barometer-page == 0) {
                 root.pull = self.mouse-x - root.start-x;
             }
+        }
+    }
+
+    // ---- the settings ----
+    // Over the touch area, for the list's own swipes and taps.
+    if Idle.barometer-page == 2 : Rectangle {
+        x: 190px;
+        y: 150px;
+        width: 700px;
+        height: 720px;
+        border-radius: 6px;
+        background: root.paper;
+        clip: true;
+
+        Text {
+            y: 26px;
+            width: 100%;
+            height: 40px;
+            text: "SETTINGS";
+            color: root.ink;
+            font-family: Theme.font;
+            font-size: 26px;
+            font-weight: 600;
+            letter-spacing: 8px;
+            horizontal-alignment: center;
+        }
+
+        Rectangle {
+            x: 40px;
+            y: 76px;
+            width: parent.width - 80px;
+            height: 2px;
+            background: root.ink.with-alpha(0.6);
+        }
+
+        list := Flickable {
+            y: 78px;
+            width: 700px;
+            height: parent.height - 78px;
+            content-width: self.width;
+            content-height: rows.preferred-height;
+
+            rows := VerticalLayout {
+                width: 700px;
+                padding-top: 10px;
+                padding-bottom: 40px;
+
+                for line[i] in Idle.settings : SettingLine {
+                    label: line.label;
+                    hint: line.hint;
+                    options: line.options;
+                    choice: line.choice;
+                    chosen(k) => {
+                        Idle.settings[i].choice = k;
+                        Idle.choose-setting(i, k);
+                    }
+                }
+            }
+        }
+
+        // How far down the list is.
+        Rectangle {
+            x: parent.width - 12px;
+            y: 90px + (list.height - 24px - self.height) * clamp(-list.content-y / max(1px, list.content-height - list.height), 0, 1);
+            width: 4px;
+            height: 90px;
+            border-radius: 2px;
+            background: root.brass-dark.with-alpha(0.5);
         }
     }
 }

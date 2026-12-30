@@ -141,6 +141,7 @@ fn start(
             available: shared.idle_scenes.clone(),
             travel: shared.idle_travel.clone(),
             orders: shared.idle_orders.clone(),
+            settings: shared.porthole.clone(),
             diagnose: shared.diagnose.clone(),
         },
     );
@@ -209,6 +210,8 @@ struct Shared {
     /// Orders from the solar tour's terminal, as page and row code, for the
     /// visualizer to hand its scene.
     idle_orders: Arc<std::sync::Mutex<Vec<(i32, i32)>>>,
+    /// The porthole's settings, which its page changes.
+    porthole: Arc<std::sync::Mutex<crate::porthole::settings::Settings>>,
     /// A diagnostic run asked for, for the visualizer to take up.
     diagnose: Arc<std::sync::Mutex<Option<crate::diagnostics::Request>>>,
 
@@ -1030,6 +1033,7 @@ impl Shared {
         let mut model = Model::new();
         model.idle.chosen = Some(first);
 
+        let porthole = crate::porthole::settings::Settings::load(&settings.config_dir);
         Ok(Self {
             ui,
             benchmark,
@@ -1051,6 +1055,7 @@ impl Shared {
             idle_scenes: Arc::new(AtomicU64::new(0)),
             idle_travel: Arc::new(AtomicI64::new(0)),
             idle_orders: Arc::new(std::sync::Mutex::new(Vec::new())),
+            porthole: Arc::new(std::sync::Mutex::new(porthole)),
             diagnose: Arc::new(std::sync::Mutex::new(None)),
             initial_auth,
             poll_started: AtomicBool::new(false),
@@ -1214,6 +1219,25 @@ impl Shared {
                     .unwrap_or_else(|e| e.into_inner())
                     .push((page, code));
             });
+        }
+        {
+            let settings = self.porthole.clone();
+            let dir = self.settings.config_dir.clone();
+            let rows = settings.lock().unwrap_or_else(|e| e.into_inner()).rows();
+            window.set_porthole_settings(&rows);
+            window
+                .global::<Idle>()
+                .on_choose_setting(move |row, choice| {
+                    let (Ok(row), Ok(choice)) = (usize::try_from(row), usize::try_from(choice))
+                    else {
+                        return;
+                    };
+                    let mut settings = settings.lock().unwrap_or_else(|e| e.into_inner());
+                    settings.choose(row, choice);
+                    if let Err(err) = settings.save(&dir) {
+                        tracing::warn!(%err, "saving the porthole's settings failed");
+                    }
+                });
         }
 
         // Wrapped once, so the renderer caches one image per render target

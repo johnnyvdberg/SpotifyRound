@@ -121,7 +121,8 @@ texture2ddecoder = "0.1.2"
 [target.'cfg(unix)'.dependencies]
 pprof = { version = "0.15", optional = true, default-features = false, features = ["cpp", "flamegraph"] }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The local time (`porthole::settings`), and the counters' test.
+[target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2.191"
 
 # Slint's winit backend with one addition: the graphics API can be chosen from
