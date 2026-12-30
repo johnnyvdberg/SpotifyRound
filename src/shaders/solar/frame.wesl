@@ -22,7 +22,9 @@
 //   with the next jump's star marked (`fs_space_target`), then the drive
 //   starting up round that star, each drive in its own way, a pipeline a
 //   stage (`fs_spool`, `STAGE`), rising into its light as the jump begins
-//   (`fs_warp`, `RISING`, under it). As the next visit begins, that
+//   (`fs_warp`, `RISING`, under it). The Lumen and the Fold Drive's
+//   streaks, in both, are a wedge each, added over it (`vs_streak`). As the
+//   next visit begins, that
 //   light over everything, torn open from the heading (`fs_drop_ahead`
 //   before the background, `fs_drop_out` after the bodies), so the jump
 //   ends without a cut.
