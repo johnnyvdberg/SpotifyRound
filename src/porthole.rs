@@ -38,7 +38,7 @@ pub const SHADER: &str = concat!(
 mod passage;
 mod sights;
 use passage::Passage;
-use sights::{Eye, Kind, Look, Planned, Shape, Sight};
+use sights::{Coast, Eye, Kind, Look, Planned, Shape, Sight};
 
 /// Seconds in a day.
 const DAY: f64 = 1800.0;
@@ -1299,6 +1299,8 @@ pub struct Porthole {
     /// show instead (previews, the benchmark); the frame's shapes' ranges by
     /// kind; the log, and which sights are in it.
     planned: Vec<Planned>,
+    /// The coast on the stop's horizon, planned with them.
+    coast: Option<Coast>,
     planned_for: Option<(u64, i64)>,
     forced: Option<Sight>,
     drawn: Vec<(usize, std::ops::Range<u32>)>,
@@ -1439,6 +1441,7 @@ impl Porthole {
             steps: None,
             panel: false,
             planned: Vec::new(),
+            coast: None,
             planned_for: None,
             forced: None,
             drawn: Vec::new(),
@@ -1851,7 +1854,7 @@ impl Porthole {
         let mut aurora = 0.0;
         let by = -into * 0.0012;
         match condition {
-            Condition::Landfall => {
+            Condition::Landfall if self.coast.is_none() => {
                 scenery.push([
                     dice.range(-0.2, 0.25) + by,
                     dice.range(0.28, 0.45),
@@ -2060,7 +2063,16 @@ impl Porthole {
             });
         // The stars are farthest, and first.
         let stars = (look.stars > 0.0).then(|| sights::stars(eye)).flatten();
-        let mut shapes: Vec<(Kind, Shape)> = stars.into_iter().chain(scenery).collect();
+        let coast = self.coast.and_then(|coast| {
+            let seed = self.seed.unwrap_or(0);
+            let snow = self.condition == Condition::HighLatitude;
+            sights::coast(coast, seed, stop, into, look.clock, snow, eye)
+        });
+        let mut shapes: Vec<(Kind, Shape)> = stars
+            .into_iter()
+            .chain(coast.map(|c| (Kind::Coast, c)))
+            .chain(scenery)
+            .collect();
         let mut surge = 0.0;
         for (i, planned) in self.planned.iter().enumerate() {
             let age = into - planned.start;
@@ -2089,6 +2101,13 @@ impl Porthole {
         (shapes, surge)
     }
 
+    /// The coast on the horizon of stop `stop`, if it is in sight of one.
+    fn coast_of(seed: u64, stop: i64) -> Option<Coast> {
+        let condition = Self::condition_of(seed, stop);
+        let planned = sights::plan(seed, stop, condition, part_of_day(middle_of(stop)));
+        sights::coast_of(seed, stop, condition, &planned)
+    }
+
     /// Plan the sights of `stop`, `f` through the day, if they are not yet.
     fn plan(&mut self, seed: u64, stop: i64, f: f32) {
         if self.planned_for != Some((seed, stop)) {
@@ -2110,6 +2129,14 @@ impl Porthole {
                 // For the part of the day its weather was chosen for.
                 None => sights::plan(seed, stop, self.condition, part_of_day(middle_of(stop))),
             };
+            // (Forced sights are shown alone.)
+            self.coast = match self.forced {
+                Some(_) => None,
+                None => Self::coast_of(seed, stop),
+            };
+            if let Some(coast) = self.coast {
+                Self::write_log(&mut self.barometer.log, ship_time(f), coast.words().into());
+            }
         }
     }
 
@@ -2317,6 +2344,14 @@ impl Porthole {
             }
         }
         self.forced = None;
+        for coast in Coast::ALL {
+            let stop = (1..2_000).find(|&k| Self::coast_of(seed, k) == Some(coast));
+            if let Some(stop) = stop {
+                let name = Self::condition_of(seed, stop).weather().name;
+                let label = format!("{name} · {}", coast.words());
+                out.push(moment(label, (stop as f64 + 0.5) * HOLD));
+            }
+        }
         // Each kind of cloud is baked once.
         for clouds in Clouds::ALL {
             let into = (1..days as usize).find(|&k| Self::clouds_of(seed, k as i64) == clouds);
@@ -2639,6 +2674,74 @@ mod tests {
                 slowest.1
             );
             assert_eq!(scene.stop, stop + lands, "{name}");
+        }
+    }
+
+    /// Every coast by day and by night, and the lighthouse in a calm and a
+    /// rough sea, to `LENS_PREVIEW_DIR`; and what a frame of each takes.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn every_coast() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let dir = std::env::var_os("LENS_PREVIEW_DIR").map(std::path::PathBuf::from);
+        let only = std::env::var("LENS_STEPS").unwrap_or_default();
+        let seed = 11;
+        let mut scene = Porthole::new(&gpu).expect("a porthole");
+        let mut shoot = |name: String, stop: i64| {
+            if !only.split('|').any(|w| name.contains(w)) {
+                return;
+            }
+            let at = scene.seconds_for((stop as f64 + 0.5) * HOLD, seed);
+            let pixels = scene.frame_at(&gpu, at, seed);
+            let mut took: Vec<f64> = (0..12)
+                .map(|k| {
+                    let begun = std::time::Instant::now();
+                    let mut params = scene.params(at + (k + 1) as f64 / 60.0, seed);
+                    scene.draw(&gpu, &mut params, 0).expect("a frame");
+                    gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+                    begun.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            took.sort_by(f64::total_cmp);
+            println!("{name}: {:.2} ms", took[6]);
+            if let Some(dir) = &dir {
+                let path = dir.join(format!("{}.png", name.replace(' ', "-")));
+                let kind = image::ExtendedColorType::Rgba8;
+                image::save_buffer(&path, &pixels, SIZE, SIZE, kind).expect("a picture");
+            }
+        };
+        for coast in Coast::ALL {
+            for night in [false, true] {
+                let mut stops = (1..20_000).filter(|&k| {
+                    Porthole::coast_of(seed, k) == Some(coast)
+                        && (part_of_day(middle_of(k)) == NIGHT) == night
+                });
+                for n in 0..2 {
+                    if let Some(stop) = stops.next() {
+                        let when = if night { "night" } else { "day" };
+                        shoot(format!("{coast:?} {when} {n}"), stop);
+                    }
+                }
+            }
+        }
+        for condition in [
+            Condition::Landfall,
+            Condition::Gale,
+            Condition::Thunderstorm,
+        ] {
+            let stop = (1..40_000).find(|&k| {
+                let part = part_of_day(middle_of(k));
+                Porthole::condition_of(seed, k) == condition
+                    && sights::plan(seed, k, condition, part).iter().any(|p| {
+                        let half = 0.5 * HOLD as f32;
+                        p.sight == sights::Sight::Lighthouse
+                            && p.start + 10.0 < half
+                            && p.start + p.length > half + 10.0
+                    })
+            });
+            if let Some(stop) = stop {
+                shoot(format!("Lighthouse {condition:?}"), stop);
+            }
         }
     }
 
