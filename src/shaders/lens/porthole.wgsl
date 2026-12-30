@@ -582,7 +582,8 @@ fn sea(d: vec3<f32>) -> Sea {
         // Foam blown into long streaks down the wind, over the backs of
         // the waves; lost in the mist as it comes over them.
         let clear = 1.0 - smoothstep(0.2, 0.5, u.mist.w) * step(2.0, u.mist_edge.x);
-        if (clear > 0.0) {
+        // Nor any so far off that the foam fades out.
+        if (clear * far_big > 0.06) {
             let streak = wave_tile(at * vec2<f32>(0.08, 0.6) * u.waves.w + u.wave_shift.zw * 0.3);
             foam = max(foam, smoothstep(0.62, 0.8, streak.w) * smoothstep(0.3, 0.7, big.w) * 0.7 * clear);
         }
