@@ -301,65 +301,77 @@ fn galaxy(d: vec3<f32>) -> vec3<f32> {
     return tint * (g.r * core * 0.085 + g.g) * smoothstep(0.0, 0.12, d.y);
 }
 
-// Snow driving past outside: three depths of flakes, the nearer larger,
-// softer and faster, slanting with the wind, falling whichever way the ship
-// rolls. A flake to a cell of each depth's grid, but for some; each is a quad
-// drawn over the frame (`porthole::FLAKES` of them).
+// Snow falling outside: each flake has its place over the sea, metres off,
+// so the near are large and quick across the glass and the far small and
+// slow, hazed as the sea there is; they come down as the horizon lies,
+// whichever way the ship rolls, and end where they meet the water. Each is a
+// quad drawn over the frame (`porthole::FLAKES` of them).
 struct Flake {
     @builtin(position) position: vec4<f32>,
-    // From its middle, in cells.
+    // From its middle, in its radii.
     @location(0) off: vec2<f32>,
-    // Its size and how soft it is, how much it covers, how drawn out.
-    @location(1) @interpolate(flat) look: vec4<f32>,
+    // Its colour, encoded, and how much it covers; how sharp it is.
+    @location(1) @interpolate(flat) colour: vec4<f32>,
+    @location(2) @interpolate(flat) sharp: f32,
 };
 
 @vertex
-fn vs_flake(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> Flake {
+fn vs_flake(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Flake {
     let t = u.scene_look.w;
-    // The cells a side of each depth: the glass's width and one over.
-    var i = instance;
-    var depth = 0.0;
-    var across = 21u;
-    if (i >= 441u) {
-        i -= 441u;
-        depth = 1.0;
-        across = 38u;
-        if (i >= 1444u) {
-            i -= 1444u;
-            depth = 2.0;
-            across = 55u;
-        }
-    }
-    let scale = 9.0 + depth * 8.0;
-    let fall = vec2<f32>(0.35 + 0.1 * depth, -0.9 + 0.25 * depth) * t * (1.0 - 0.22 * depth) + depth * 17.3;
-    let cell = floor(fall - 1.05 * scale) + vec2<f32>(f32(i % across), f32(i / across));
-    let h = hash22(cell);
-    let wobble = vec2<f32>(sin(t * 1.3 + h.x * 20.0), cos(t * 1.1 + h.y * 20.0)) * 0.12;
-    let at = cell + 0.2 + 0.6 * h + wobble;
-    let size = (0.035 + 0.045 * fract(h.y * 7.3)) * (1.0 - 0.2 * depth);
-    let soft = size * (0.9 - 0.25 * depth);
+    let h = hash22(vec2<f32>(f32(i), 3.7));
+    let g = hash22(vec2<f32>(11.3, f32(i)));
+    // How far off: more of them the further, as more of the air is seen.
+    let z = 1.8 + 48.0 * pow(h.x, 1.45);
+    // What of the air is in view there, half its width and half its height,
+    // which it crosses over and over; metres a second along and down, no two
+    // alike, and swirling.
+    let wide = z * u.optics.x * 1.12 + 0.4;
+    let high = z * (u.optics.x * 1.12 + 0.12) + 0.4;
+    let along = 1.1 + 0.7 * g.x;
+    let down = 1.0 + 0.7 * g.y;
+    let gust = 0.35 * sin(t * 0.37 + z * 0.21);
+    var at = vec3<f32>(
+        (fract(h.y + (gust - along * t) / (2.0 * wide)) * 2.0 - 1.0) * wide,
+        (fract(g.x * 7.31 + g.y - down * t / (2.0 * high)) * 2.0 - 1.0) * high,
+        z,
+    );
+    at += vec3<f32>(sin(t * 1.3 + g.x * 40.0), 0.5 * cos(t * 1.7 + g.y * 40.0), 0.0) * 0.09;
+    // Onto the level glass: `way` undone.
+    let c = u.view.z;
+    let s = u.view.w;
+    let ahead = at.z * c + at.y * s;
+    let q = vec2<f32>(at.x, at.y * c - at.z * s) / (ahead * u.optics.x);
+    // Its radius there. None is drawn under a pixel wide, but fainter.
+    let real = (0.009 + 0.011 * fract(g.y * 7.3)) / (ahead * u.optics.x);
+    let least = 1.1 * u.frame.w;
+    let size = max(real, least);
+    let faint = min(real / least, 1.0);
+    let far = smoothstep(4.0, 55.0, z);
+    // Out of what is sharp close by the glass.
+    let near = smoothstep(5.0, 1.8, z);
+    let corner = (quad_corner(index) * 2.0 - 1.0) * 1.35;
     // Drawn out a little along the way it falls, the nearest most.
-    let reach = (size + soft) * vec2<f32>(1.7, 1.45);
-    let side = quad_corner(index);
+    let fall = normalize(vec2<f32>(-along, -down));
+    let long = 1.0 + 0.5 * near;
+    let put = q + (fall * corner.y * long + vec2<f32>(-fall.y, fall.x) * corner.x) * size;
     var out: Flake;
-    out.off = (side * 2.0 - 1.0) * reach;
-    out.look = vec4<f32>(size - soft, size + soft, 0.6 - 0.15 * depth, 0.7 + 0.1 * depth);
-    // Off the level, onto the glass.
-    let q = (at + out.off - fall) / scale;
-    let p = vec2<f32>(u.view.x * q.x - u.view.y * q.y, u.view.x * q.y + u.view.y * q.x);
-    // Nothing of a cell without one, nor of one all past the rim, where it
-    // would only be painted over.
-    let shown = h.x >= 0.3 && length((at - fall) / scale) < 1.06 + length(reach) / scale;
-    out.position = select(vec4<f32>(0.0), vec4<f32>(p * u.frame.z / u.frame.xy, 0.0, 1.0), shown);
+    out.off = corner;
+    out.colour = vec4<f32>(
+        encode(mix(u.cloud_lit.rgb * 1.15, u.horizon.rgb * 1.08, 0.75 * far)).rgb,
+        mix(0.85, 0.45, far) * mix(1.0, 0.6, near) * (0.45 + 0.55 * faint),
+    );
+    out.sharp = 0.35 - 0.35 * near;
+    // Nothing of one that has met the sea, or is all past the rim.
+    let shown = at.y > -u.optics.y && length(q) < 1.04 + 2.0 * size;
+    let p = vec2<f32>(u.view.x * put.x - u.view.y * put.y, u.view.y * put.x + u.view.x * put.y);
+    out.position = select(vec4<f32>(0.0), round_glass(p), shown);
     return out;
 }
 
-// A flake, lit as the cloud is.
 @fragment
 fn fs_flake(in: Flake) -> @location(0) vec4<f32> {
-    let r = length(vec2<f32>(in.off.x * 0.9 + in.off.y * 0.35, in.off.y * in.look.w));
-    let cover = (1.0 - smoothstep(in.look.x, in.look.y, r)) * in.look.z;
-    return vec4<f32>(encode(u.cloud_lit.rgb * 1.15).rgb, cover * inside(in.position.xy));
+    let cover = 1.0 - smoothstep(in.sharp, 1.35, length(in.off));
+    return vec4<f32>(in.colour.rgb, in.colour.a * cover * inside(in.position.xy));
 }
 
 // The sky without what is sharp or quick in it, drawn ahead (`fs_heavens`):

@@ -912,8 +912,8 @@ enum Over {
     Rim,
 }
 
-/// The cells `vs_flake` looks for a flake in, over its three depths.
-const FLAKES: u32 = 21 * 21 + 38 * 38 + 55 * 55;
+/// How many flakes of snow are in the air (`vs_flake`).
+const FLAKES: u32 = 9000;
 /// The cells `vs_rain` looks for a streak in, and the quads of a ring round
 /// the glass (`ring` in the shader).
 const STREAKS: u32 = 338 * 12;

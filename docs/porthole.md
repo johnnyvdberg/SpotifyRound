@@ -28,7 +28,7 @@ twice running:
 | Sunset landfall | dusk | orange | gold; an island or a coast, a ship hull down off it |
 | Doldrums | midday, afternoon | hazy, fair cumulus | glassy, mirroring the clouds |
 | Starry night | night | no moon; the Milky Way overhead | black |
-| Snow showers | morning to afternoon | grey, low | snow driving past the glass; icebergs |
+| Snow showers | morning to afternoon | grey, low | snow falling over the sea, large close by and small far off; icebergs |
 | Thunderhead | afternoon, dusk, night | a storm towering far off, its anvil drawn out; lightning in it at night | slight |
 | Thunderstorm | afternoon, dusk, night | black overhead | rough; rain in sheets, lightning |
 | Hurricane | midday, afternoon, night | dark, torn | white with foam, a steep roll, driving rain, green water, lightning |
@@ -55,7 +55,7 @@ log, in the ship's time, when it is first seen.
 
 | | Sights |
 | --- | --- |
-| Common | gulls wheeling and dropping to the water; flying fish gliding in skimming arcs; a barque, a steamer trailing smoke or a trawler, her lamps lit at night; lightning far off; shooting stars and the odd fireball; fish darting through the glowing wake on a dark night; a satellite crossing the stars; storm petrels fluttering over the crests; puffins whirring past in a string |
+| Common | gulls keeping up with the ship on the wind, flapping to climb and dropping to the water; flying fish gliding in skimming arcs; a barque, a steamer trailing smoke or a trawler, her lamps lit at night; lightning far off; shooting stars and the odd fireball; fish darting through the glowing wake on a dark night; a satellite crossing the stars; storm petrels fluttering over the crests; puffins whirring past in a string |
 | Uncommon | dolphins leaping alongside; a whale blowing, rolling and sounding, flukes raised; an albatross gliding on stiff wings; gannets folding into darts and plunging; a halo and sun dogs round a low sun; seals or penguins on a floe, one sliding off; a turtle coming up to breathe; a fishing fleet's lamps strung along the horizon; orcas passing, the bull's fin standing high; a shark's fin cutting slowly across |
 | Rare | a whale breaching; a waterspout lowering from a squall; the green flash at sunset or sunrise; the aurora flaring; an iceberg calving; a corked bottle drifting by; a meteor shower flying out from its radiant |
 | Great | a total eclipse of the sun, the whole scene darkening under it; a great comet; a fireball lighting the sea; a rocket going up; fireworks over a harbour; hundreds of sky lanterns; an airship; a volcano erupting on the horizon; the sun's shafts through a storm; a double rainbow; a towering iceberg with an arch worn through it; a lighthouse in a storm; the Flying Dutchman; the kraken |
