@@ -34,7 +34,9 @@ pub const SHADER: &str = concat!(
     include_str!("shaders/lens/porthole_sights.wgsl")
 );
 
+mod passage;
 mod sights;
+use passage::Passage;
 use sights::{Eye, Kind, Look, Planned, Shape, Sight};
 
 /// Seconds in a day.
@@ -1268,11 +1270,15 @@ pub struct Porthole {
     ahead: Vec<Option<i64>>,
 
     /// The visit's seed, and what to add to the app's clock for the
-    /// voyage's (where its day starts, and the swipes' jumps).
+    /// voyage's (where its day starts, and what swipes have run it on).
     seed: Option<u64>,
     shift: f64,
-    /// Swipes not yet taken up by a frame.
+    /// How many stops on the barometer ordered, not yet taken up by a frame.
     pending: i32,
+    /// How time runs, and by how much it has been run on: the sea, the rain
+    /// and all else that keeps its pace go by the clock less that.
+    passage: Passage,
+    skipped: f64,
     /// The stop shown and its condition; its sky, as far as it is drawn.
     stop: i64,
     condition: Condition,
@@ -1399,6 +1405,8 @@ impl Porthole {
             seed: None,
             shift: 0.0,
             pending: 0,
+            passage: Passage::none(),
+            skipped: 0.0,
             stop: 0,
             condition: Condition::CalmDawn,
             sky: None,
@@ -1480,9 +1488,13 @@ impl Porthole {
             .filter(|s| s.of == (seed, self.stop) && (drift - s.at).abs() < DRIFT)
             .unwrap_or(Sky {
                 of: (seed, self.stop),
-                // They drift one way: from the strip's one end to its other,
-                // so it lasts the stop.
-                at: drift + 0.9 * DRIFT,
+                // They drift one way, or the other if time runs back: from
+                // the strip's one end to its other, so it lasts the stop.
+                at: if self.passage.back() {
+                    drift - 0.9 * DRIFT
+                } else {
+                    drift + 0.9 * DRIFT
+                },
                 tower: params.bake_seed[2],
                 clouds: 0,
                 heavens: 0,
@@ -1516,7 +1528,9 @@ impl Porthole {
         params.strip[0] = drift - sky.at;
         // The next slice of the heavens; all of them if some are not drawn
         // yet for this sky, or were too long ago, and show.
-        if !(0.0..0.25).contains(&(self.clock - sky.clock)) {
+        // While time runs fast they still keep up, a slice a frame.
+        let on = self.clock - sky.clock;
+        if !(0.0..0.25).contains(&on) && !self.passage.under_way() {
             sky.heavens = 0;
         }
         sky.clock = self.clock;
@@ -1569,20 +1583,33 @@ impl Porthole {
             let first = (dice.next() * (DAY / HOLD) as f32) as i64;
             self.shift = first as f64 * HOLD - seconds;
             self.pending = 0;
+            self.passage = Passage::none();
+            self.skipped = 0.0;
             self.course = dice.range(0.0, 360.0);
             self.origin = [dice.range(-35.0, 35.0), dice.range(-170.0, 170.0)];
         }
         if self.pending != 0 {
-            // A swipe: on to the start of the next stop, or back to the
-            // start of this one or one before.
+            // The barometer's order: on to the start of that stop.
             let clock = seconds + self.shift;
             let stop = (clock / HOLD).floor() as i64 + self.pending as i64;
-            let stop = if self.pending < 0 { stop + 1 } else { stop };
             self.shift = stop as f64 * HOLD - seconds;
             self.pending = 0;
+            self.passage = Passage::none();
         }
         let clock = seconds + self.shift;
+        let here = (seed, (clock / HOLD).floor() as i64);
+        let drawn = self
+            .sky
+            .as_ref()
+            .is_none_or(|s| s.of == here && s.clouds == CLOUD_SLICES && s.heavens >= SLICES);
+        let on = self.passage.advance(seconds, clock, drawn);
+        self.shift += on;
+        self.skipped += on;
+        let clock = clock + on;
         self.clock = clock;
+        // What keeps its pace however time runs.
+        let skipped = self.skipped;
+        let sea = clock - skipped;
         let stop = (clock / HOLD).floor() as i64;
         self.stop = stop;
         let condition = Self::condition_of(seed, stop);
@@ -1623,7 +1650,7 @@ impl Porthole {
 
         // The ship's motion: a roll that lifts and drops the horizon, and a
         // little pitch that tilts it, each two swells beating.
-        let t = clock as f32;
+        let t = sea as f32;
         let roll = weather.roll.to_radians();
         let w = std::f32::consts::TAU / weather.period;
         let lift = roll * (0.8 * (t * w).sin() + 0.2 * (t * w * 1.37 + 1.0).sin());
@@ -1652,7 +1679,8 @@ impl Porthole {
         let water = scale3(weather.water, 0.04 + 0.96 * light.day);
         let water = mix3(water, scale3(light.horizon, 0.08), 0.3);
         let haze = 3.0 / weather.visibility * (1.0 + 2.0 * rain);
-        self.glass.follow(clock, |at| Self::rain_at(seed, at));
+        self.glass
+            .follow(sea, |at| Self::rain_at(seed, at + skipped));
         // Out of the rain the glass is dry.
         if weather.rain == 0.0 {
             self.glass.drops.clear();
@@ -1663,8 +1691,8 @@ impl Porthole {
         let [swell, chop, long, short] = weather.waves;
         let travel = |length: f32, angle: f32| -> [f32; 2] {
             // Twelve knots, and deep-water waves' own speed.
-            let way = 6.0 * clock;
-            let speed = (9.81 * length as f64 / std::f64::consts::TAU).sqrt() * clock;
+            let way = 6.0 * sea;
+            let speed = (9.81 * length as f64 / std::f64::consts::TAU).sqrt() * sea;
             let (s, c) = (angle as f64).sin_cos();
             let x = way + speed * 0.3;
             let z = -speed;
@@ -1674,7 +1702,8 @@ impl Porthole {
             ]
         };
         let [bx, bz] = travel(long, 0.0);
-        let gale = if condition.lightning() {
+        // None while time rushes by: it would strobe.
+        let gale = if condition.lightning() && !self.passage.rushing() {
             let mut gale = Gale::at(
                 into,
                 &Dice::new(seed ^ (stop as u64).wrapping_mul(0x5851_f42d)),
@@ -1779,7 +1808,7 @@ impl Porthole {
         // In fog a lighthouse somewhere off the beam, its light turning
         // every twelve seconds, brighter the darker it is.
         let beacon = if condition == Condition::Fog {
-            let turn = (clock / 12.0).rem_euclid(1.0) as f32 * std::f32::consts::TAU;
+            let turn = (sea / 12.0).rem_euclid(1.0) as f32 * std::f32::consts::TAU;
             [dice.range(-0.45, 0.45), turn, 1.0 - 0.8 * light.day, 0.0]
         } else {
             [0.0; 4]
@@ -1832,7 +1861,7 @@ impl Porthole {
         };
         let stars = light.stars * (1.0 - overcast) * stars_through_mist;
         let look = Look {
-            clock,
+            clock: sea,
             lamps: if sun_shown { 0.0 } else { 1.0 - light.day },
             stars: if wanted.stars { stars } else { 0.0 },
             sun,
@@ -1903,7 +1932,7 @@ impl Porthole {
             foam: [foam[0], foam[1], foam[2], weather.breaking],
             rain: [
                 rain,
-                (clock % 1000.0) as f32,
+                (sea % 1000.0) as f32,
                 (slant * 0.4).cos(),
                 (slant * 0.4).sin(),
             ],
@@ -1911,7 +1940,7 @@ impl Porthole {
             green: [
                 gale.green.0,
                 gale.green.1,
-                (clock % 1000.0) as f32,
+                (sea % 1000.0) as f32,
                 (gale.points.len() - 1) as f32,
             ],
             flash: [gale.bolt, gale.flash, gale.span[0], gale.span[1]],
@@ -1923,7 +1952,7 @@ impl Porthole {
                 aurora,
                 // Ships' lamps, lit once the sun is out of sight.
                 look.lamps,
-                (clock % 9000.0) as f32,
+                (sea % 9000.0) as f32,
             ],
             mist: [mist_colour[0], mist_colour[1], mist_colour[2], mist_level],
             mist_edge: [
@@ -1963,12 +1992,14 @@ impl Porthole {
         for (i, planned) in self.planned.iter().enumerate() {
             let age = into - planned.start;
             let before = shapes.len();
-            planned.shapes(age, eye, look, &mut shapes);
+            if !(self.passage.rushing() && planned.sight.flashes()) {
+                planned.shapes(age, eye, look, &mut shapes);
+            }
             let surging = planned.surge(age);
             surge += surging;
             // Into the log when first seen.
             let seen = shapes.len() > before || surging > 0.3;
-            if seen && !self.logged.contains(&(stop, i)) {
+            if seen && !self.passage.back() && !self.logged.contains(&(stop, i)) {
                 self.logged.push((stop, i));
                 if self.logged.len() > 16 {
                     self.logged.remove(0);
@@ -2156,6 +2187,8 @@ impl Porthole {
         self.params(0.0, seed);
         self.shift = 0.0;
         self.pending = 0;
+        self.passage = Passage::none();
+        self.skipped = 0.0;
         let mut seen = vec![false; self.pipelines.len()];
         for w in &WEATHERS {
             if let Some(stop) = conditions.iter().position(|&c| c == w.condition) {
@@ -2234,11 +2267,22 @@ impl Porthole {
         out
     }
 
+    /// The clock as the HUD reads it: while time runs fast every ten minutes
+    /// or so of the ship's, not every frame.
+    fn read_clock(&self) -> f64 {
+        const EVERY: f64 = 12.5;
+        if self.passage.rushing() {
+            (self.clock / EVERY).floor() * EVERY
+        } else {
+            self.clock
+        }
+    }
+
     /// The voyage's position: where it set out, moved along its course.
     fn position(&self) -> String {
         // Twelve knots, a minute of latitude a nautical mile; the voyage's
         // clock runs 48 times the day's, so the ship covers ground at that.
-        let hours = self.clock / DAY * 24.0;
+        let hours = self.read_clock() / DAY * 24.0;
         let miles = 12.0 * hours as f32;
         let (s, c) = self.course.to_radians().sin_cos();
         let lat = (self.origin[0] + c * miles / 60.0).clamp(-70.0, 70.0);
@@ -2271,7 +2315,7 @@ impl Visual for Porthole {
     }
 
     fn travel(&mut self, legs: i32) {
-        self.pending += legs;
+        self.passage.travel(legs, self.clock);
     }
 
     fn whereabouts(&self) -> Option<String> {
@@ -2310,6 +2354,8 @@ impl Visual for Porthole {
         let clock = 10_000.0 + step as f64 * 1_000.0;
         self.shift = moment.at - clock;
         self.pending = 0;
+        self.passage = Passage::none();
+        self.skipped = 0.0;
         self.forced = moment.sight;
         self.planned_for = None;
         self.panel = moment.panel;
@@ -2330,7 +2376,7 @@ impl Visual for Porthole {
 
     fn hud(&self) -> Option<Hud> {
         let weather = self.condition.weather();
-        let f = (self.clock / DAY).rem_euclid(1.0) as f32;
+        let f = (self.read_clock() / DAY).rem_euclid(1.0) as f32;
         let lines = vec![
             (weather.name.to_string(), weather.what.to_string()),
             ("Ship's time".into(), ship_time(f)),
@@ -2459,6 +2505,59 @@ mod tests {
                 assert_eq!(off, 0, "{condition:?} {into} s in");
             }
             assert_eq!(sliced.sky.as_ref().expect("a sky").at, at, "{condition:?}");
+        }
+    }
+
+    /// A swipe on, one back and three at once, drawn as the kiosk does: each
+    /// ends where it should, and never draws a whole sky in one frame. Prints
+    /// the slowest frame; with `LENS_PREVIEW_DIR`, a picture every half
+    /// second.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn a_swipe_runs_time_on_and_back() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let dir = std::env::var_os("LENS_PREVIEW_DIR").map(std::path::PathBuf::from);
+        let seed = 11;
+        let stop = (30..2000)
+            .find(|&k| Porthole::condition_of(seed, k) == Condition::Thunderhead)
+            .expect("a thunderhead")
+            - 1;
+        for (name, legs, lands) in [("on", 1, 1), ("back", -1, -1), ("three", 3, 3)] {
+            let mut scene = Porthole::new(&gpu).expect("a porthole");
+            let start = scene.seconds_for(stop as f64 * HOLD + 30.0, seed);
+            let mut slowest = (0.0f64, 0.0);
+            let mut frame = 0;
+            loop {
+                if frame == 30 {
+                    scene.travel(legs);
+                }
+                let begun = std::time::Instant::now();
+                let mut params = scene.params(start + frame as f64 / 60.0, seed);
+                scene.draw(&gpu, &mut params, 0).expect("a frame");
+                gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+                let ms = begun.elapsed().as_secs_f64() * 1e3;
+                if frame > 12 && ms > slowest.0 {
+                    slowest = (ms, scene.clock - stop as f64 * HOLD);
+                }
+                if let Some(dir) = dir.as_ref().filter(|_| frame % 30 == 0) {
+                    let path = dir.join(format!("swipe-{name}-{:02}.png", frame / 30));
+                    let pixels = scene.lens.read_back(&gpu, 0);
+                    let kind = image::ExtendedColorType::Rgba8;
+                    image::save_buffer(&path, &pixels, SIZE, SIZE, kind).expect("a picture");
+                }
+                if frame > 30 && !scene.passage.under_way() {
+                    break;
+                }
+                frame += 1;
+                assert!(frame < 1800, "{name} never arrived");
+            }
+            println!(
+                "{name}: {:.1} s, slowest frame {:.2} ms at {:.1} s",
+                (frame - 30) as f64 / 60.0,
+                slowest.0,
+                slowest.1
+            );
+            assert_eq!(scene.stop, stop + lands, "{name}");
         }
     }
 

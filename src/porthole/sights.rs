@@ -246,6 +246,23 @@ pub enum Sight {
     Fireball,
 }
 
+impl Sight {
+    /// Whether it flashes or streaks, which would strobe with time run fast.
+    pub fn flashes(self) -> bool {
+        matches!(
+            self,
+            Sight::Lightning
+                | Sight::ShootingStars
+                | Sight::MeteorShower
+                | Sight::GreenFlash
+                | Sight::Fireworks
+                | Sight::Rocket
+                | Sight::Lighthouse
+                | Sight::Fireball
+        )
+    }
+}
+
 /// What a sight needs and how often it comes.
 struct About {
     sight: Sight,

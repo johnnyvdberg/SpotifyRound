@@ -144,6 +144,84 @@ pub(crate) struct Globe {
     /// A ring of render targets, so the frame Slint is drawing is never the one
     /// being written: nothing in the loop ever waits.
     frames: Vec<Frame>,
+    time: Time,
+}
+
+/// The Earth's clock, which a swipe runs on to the next of the day's stages
+/// over the side in view (its noon, its evening, its midnight, its morning),
+/// or back to the last.
+struct Time {
+    /// The app's clock at the last frame.
+    last: f64,
+    /// The Earth's, and how fast it runs, in its seconds a second.
+    clock: f64,
+    speed: f64,
+    /// Where a swipe has it bound.
+    bound: Option<f64>,
+}
+
+/// How quickly the Earth's clock closes on where a swipe sends it, a second:
+/// a stage takes five or six.
+const HASTE: f64 = 1.5;
+
+impl Time {
+    fn new() -> Self {
+        Self {
+            last: 0.0,
+            clock: 0.0,
+            speed: 1.0,
+            bound: None,
+        }
+    }
+
+    /// The clock at `seconds` of the app's: with it, or on its way to where
+    /// it is bound, gathering speed and losing it smoothly.
+    fn at(&mut self, seconds: f64) -> f64 {
+        let dt = seconds - self.last;
+        self.last = seconds;
+        if !(0.0..5.0).contains(&dt) {
+            // A new visit, or a diagnostic's step.
+            *self = Self {
+                last: seconds,
+                clock: seconds,
+                ..Self::new()
+            };
+            return seconds;
+        }
+        let Some(to) = self.bound else {
+            self.clock += dt;
+            return self.clock;
+        };
+        // A spring at its critical damping, solved over the frame.
+        let dt = dt.min(0.1);
+        let off = self.clock - to;
+        let a = self.speed + HASTE * off;
+        let fades = (-HASTE * dt).exp();
+        self.clock = to + (off + a * dt) * fades;
+        self.speed = (self.speed - HASTE * a * dt) * fades;
+        if (self.clock - to).abs() < 0.8 && self.speed.abs() < 1.5 {
+            self.bound = None;
+            self.speed = 1.0;
+        }
+        self.clock
+    }
+
+    /// `legs` stages on, or back.
+    fn travel(&mut self, legs: i32) {
+        let stage = SUN_PERIOD as f64 / 4.0;
+        // When the sun stands behind the viewer: noon in the middle.
+        let noon =
+            f64::from(SUN[0]).atan2(f64::from(SUN[2])) / std::f64::consts::TAU * SUN_PERIOD as f64;
+        // A stage it has all but reached, or only just passed, is the one it
+        // is at.
+        let here = (self.bound.unwrap_or(self.clock) - noon) / stage;
+        let from = if legs > 0 {
+            (here + 0.03).floor()
+        } else {
+            (here - 0.03).ceil()
+        };
+        self.bound = Some(noon + (from + f64::from(legs)) * stage);
+    }
 }
 
 impl Globe {
@@ -387,6 +465,7 @@ impl Globe {
             uniforms,
             bind_group,
             frames,
+            time: Time::new(),
         })
     }
 
@@ -1239,7 +1318,12 @@ pub fn render_once(seconds: f64) -> Result<Vec<u8>> {
 
 impl Visual for Globe {
     fn render(&mut self, gpu: &Graphics, seconds: f64, _seed: u64, frame: usize) -> Result<()> {
-        Globe::render(self, gpu, seconds, frame)
+        let clock = self.time.at(seconds);
+        Globe::render(self, gpu, clock, frame)
+    }
+
+    fn travel(&mut self, legs: i32) {
+        self.time.travel(legs);
     }
 
     fn texture(&self, frame: usize) -> wgpu::Texture {
@@ -1259,6 +1343,58 @@ impl Visual for Globe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A swipe takes the Earth to the next stage of its day or the last,
+    /// smoothly, and time runs as usual from there.
+    #[test]
+    fn a_swipe_goes_to_the_next_stage() {
+        // The sun over the middle, its side and its height as seen.
+        let lit = |clock: f64| sun_at(clock)[2];
+        let run = |time: &mut Time, seconds: &mut f64| {
+            let mut fastest = 0.0f64;
+            let mut frames = 0;
+            while time.bound.is_some() {
+                let before = time.clock;
+                *seconds += 1.0 / 60.0;
+                time.at(*seconds);
+                fastest = fastest.max((time.clock - before).abs() * 60.0);
+                frames += 1;
+                assert!(frames < 60 * 12, "it never arrived");
+            }
+            fastest
+        };
+        let (mut time, mut seconds) = (Time::new(), 100.0);
+        time.at(seconds);
+        assert_eq!(time.clock, 100.0);
+        // From a morning's start on: evening, midnight, and three on at
+        // once, evening again.
+        time.travel(1);
+        // Under a turn and a half of the planet a second.
+        assert!(run(&mut time, &mut seconds) < 1.5 * REVOLUTION as f64);
+        assert!(lit(time.clock).abs() < 0.02, "evening: {}", lit(time.clock));
+        time.travel(1);
+        run(&mut time, &mut seconds);
+        assert!(lit(time.clock) < -0.95, "midnight: {}", lit(time.clock));
+        let midnight = time.clock;
+        time.travel(1);
+        time.travel(1);
+        time.travel(1);
+        run(&mut time, &mut seconds);
+        assert!((time.clock - midnight - 1350.0).abs() < 5.0);
+        // And back, a stage from where it stands.
+        let evening = time.clock;
+        time.travel(-1);
+        run(&mut time, &mut seconds);
+        assert!((evening - time.clock - 450.0).abs() < 5.0);
+        assert!(lit(time.clock) > 0.95, "noon: {}", lit(time.clock));
+        // Then with the app's clock.
+        let (clock, at) = (time.clock, seconds);
+        for _ in 0..60 {
+            seconds += 1.0 / 60.0;
+            time.at(seconds);
+        }
+        assert!((time.clock - clock - (seconds - at)).abs() < 1e-6);
+    }
 
     /// Guards the halo geometry: the planet is round and only has a faint ring
     /// just outside it, over plain space. A units mix-up once painted the whole

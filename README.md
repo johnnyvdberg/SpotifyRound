@@ -265,6 +265,7 @@ also written to `/tmp/spotify-round-fps` — window fps, screen, idle, scene fps
 | Swipe left | playlists |
 | Swipe right | queue |
 | Swipe down | idle visualiser — it picks Earth or the Nautilus at random (a tap returns to the player) |
+| Swipe left / right on the Earth or the porthole | run time on to the next stage of the day or weather / back to the last |
 | Swipe left / right on the Nautilus | travel on to the next stretch of sea / back to the last |
 | Tap a playlist | start it and return to now playing |
 | Tap the top of the circle | show / hide the frame-rate readout (also over the visualiser) |

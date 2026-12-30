@@ -25,6 +25,10 @@ the maps and lights it through a model of the atmosphere, in linear light.
   the continents. It casts shadows away from the sun, longer as the sun sinks, and hides the city
   lights underneath.
 
+A swipe to the left runs time on to the next stage of the day over the side in view (noon, evening,
+midnight, morning), one to the right back to the last, the planet spinning and the light sweeping
+over it for five or six seconds; more swipes add up.
+
 The maps are 4096 × 2048 (2048 × 1024 for relief and water), which on the 850-pixel disc is still about
 one and a half texels per pixel at the centre. `build.rs` builds every mip chain (the day map's in linear
 light, so it stays gamma-correct) and compresses every level to the block formats the Pi's GPU samples

@@ -250,7 +250,7 @@ pub(crate) trait Visual: Send {
     fn render(&mut self, gpu: &Graphics, seconds: f64, seed: u64, frame: usize) -> Result<()>;
     fn texture(&self, frame: usize) -> wgpu::Texture;
     /// A swipe on the visualizer: move `legs` stretches on (or back) through the
-    /// scene's journey. Scenes without one ignore it.
+    /// scene's journey, or its day. Scenes without one ignore it.
     fn travel(&mut self, _legs: i32) {}
 
     /// The stretches of the scene's journey in the order it sails them, and

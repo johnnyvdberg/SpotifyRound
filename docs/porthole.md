@@ -41,6 +41,12 @@ rolls and pitches with the swell, more in a gale, where the sea sometimes climbs
 The HUD gives the weather, the ship's time, its position and course, the wind, the sea and the
 barometer, then the last three entries of the log.
 
+A swipe to the left runs time on to the next weather, one to the right back to the last, and more add
+up: the sun, the moon and the clouds sweep over, what passes hurries by, and time slows as the mist
+closes, for the next sky to be drawn behind it. The sea, the ship and the rain keep their pace, and
+lightning, fireworks and all else that flashes is left out until time runs as usual
+(`src/porthole/passage.rs`).
+
 ## The sights
 
 Two to four sights pass in each stop, chosen from those that suit its weather and hour, the rare
@@ -63,7 +69,7 @@ licence, taken only under storm cloud, where the sun is hidden.
 A long press on the porthole opens a brass barometer, the weathers round its dial and its needle on
 the one the ship is in. A swipe turns the dial; under the weather at the top it says when that
 weather next comes (looking three days ahead), and a tap on the face sails on to that stop, through
-the mist as a swipe would. Its second page, the logbook, holds the voyage's last forty entries: each
+the mist. Its second page, the logbook, holds the voyage's last forty entries: each
 stop's weather and position, and each sight as it was first seen. A tap outside the dial closes it.
 
 ## How it is drawn
