@@ -71,7 +71,7 @@ licence, taken only under storm cloud, where the sun is hidden.
 ## The barometer and the logbook
 
 A long press on the porthole opens a brass barometer, the weathers round its dial and its needle on
-the one the ship is in. A swipe turns the dial; under the weather at the top it says when that
+the one the ship is in. A finger taken round the dial turns it; under the weather at the top it says when that
 weather next comes (looking three days ahead), and a tap on the face sails on to that stop, through
 the mist. Its second page, the logbook, holds the voyage's last forty entries: each
 stop's weather and position, and each sight as it was first seen. A tap outside the dial closes it.

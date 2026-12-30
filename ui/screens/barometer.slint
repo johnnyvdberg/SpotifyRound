@@ -105,8 +105,8 @@ component SettingLine inherits Rectangle {
 
 // The porthole's barometer, logbook and settings, which a long press on the
 // porthole opens. The barometer: a brass dial with a cream face, the weathers round
-// it and its needle on the one the ship is in. A swipe turns the dial a
-// weather at a time; a tap on the face sails into the weather at the top,
+// it and its needle on the one the ship is in. The dial turns with a finger
+// taken round it, and clicks to the nearest weather; a tap on the face sails into the weather at the top,
 // on to the next stop that has it. The logbook: the ship's stops and the
 // sights seen, the latest at the foot of the page. The settings: a list,
 // each row set by a tap on one of its options. The tabs under the dial
@@ -124,12 +124,19 @@ export component Barometer inherits Rectangle {
     private property <int> shown: Math.mod(Math.mod(root.pick, max(1, root.count)) + root.count, max(1, root.count));
     private property <int> ahead: Idle.weathers[root.shown].ahead;
 
-    // The finger's pull on the dial while it is down, and how far a weather
-    // is.
-    private property <length> pull: 0;
-    private property <length> notch: 150px;
-    private property <float> turn: root.pick - root.pull / root.notch;
-    animate turn { duration: 220ms; easing: ease-out; }
+    // How far round the finger has taken the dial while it is down, degrees
+    // clockwise, and where it was last. The dial goes with it, and clicks to
+    // the nearest weather once it lets go.
+    private property <float> turned: 0;
+    private property <float> last-angle: 0;
+    private property <bool> dragged: false;
+    private property <float> turn: root.pick - root.turned * root.count / 360;
+    animate turn { duration: root.tracking ? 0ms : 220ms; easing: ease-out; }
+
+    // The angle of a point round the dial's middle, degrees.
+    pure function angle-of(x: length, y: length) -> float {
+        return Math.atan2((y - root.cy) / 1px, (x - root.cx) / 1px) / 1deg;
+    }
 
     private property <length> start-x: 0;
     private property <length> start-y: 0;
@@ -139,7 +146,7 @@ export component Barometer inherits Rectangle {
     in property <bool> open: Idle.charting;
     changed open => {
         root.pick = Idle.weather;
-        root.pull = 0;
+        root.turned = 0;
         Idle.barometer-page = 0;
     }
 
@@ -364,7 +371,7 @@ export component Barometer inherits Rectangle {
                 y: 58px;
                 width: 100%;
                 height: 26px;
-                text: root.ahead > 0 ? "Tap the face to sail · swipe to turn the dial" : "Swipe to turn the dial · tap outside to close";
+                text: root.ahead > 0 ? "Tap the face to sail · turn the dial for others" : "Turn the dial round · tap outside to close";
                 color: root.ink-soft.with-alpha(0.8);
                 font-family: Theme.font;
                 font-size: 16px;
@@ -500,7 +507,7 @@ export component Barometer inherits Rectangle {
         background: root.brass.with-alpha(0.6);
     }
 
-    // Swipes turn the dial; a tap on a tab changes page, one on the face
+    // A drag round the dial turns it; a tap on a tab changes page, one on the face
     // sails, one on the page does nothing, one elsewhere closes.
     TouchArea {
         mouse-cursor: Pointer.plain;
@@ -509,21 +516,16 @@ export component Barometer inherits Rectangle {
                 if (event.button != PointerEventButton.left) { return; }
                 root.start-x = self.mouse-x;
                 root.start-y = self.mouse-y;
+                root.last-angle = root.angle-of(self.mouse-x, self.mouse-y);
+                root.turned = 0;
+                root.dragged = false;
                 root.tracking = true;
             } else if (event.kind == PointerEventKind.up) {
                 if (!root.tracking) { return; }
                 root.tracking = false;
-                let dx = self.mouse-x - root.start-x;
-                let dy = self.mouse-y - root.start-y;
-                root.pull = 0;
-                if (Math.abs(dx) > root.slop || Math.abs(dy) > root.slop) {
-                    // A weather for every notch pulled, and at least one.
-                    let steps = Math.max(1, Math.round(Math.abs(dx) / root.notch));
-                    if (Idle.barometer-page == 0 && Math.abs(dx) > Math.abs(dy)) {
-                        root.pick += dx < 0 ? steps : -steps;
-                    }
-                    return;
-                }
+                root.pick -= Math.round(root.turned * root.count / 360);
+                root.turned = 0;
+                if (root.dragged) { return; }
                 if (self.mouse-y > root.tabs-y - 20px && self.mouse-y < root.tabs-y + 60px
                     && Math.abs(self.mouse-x - root.cx) < 300px) {
                     Idle.barometer-page = self.mouse-x < root.cx - 100px ? 0 : (self.mouse-x < root.cx + 100px ? 1 : 2);
@@ -547,13 +549,23 @@ export component Barometer inherits Rectangle {
                 Idle.charting = false;
             } else if (event.kind == PointerEventKind.cancel) {
                 root.tracking = false;
-                root.pull = 0;
+                root.turned = 0;
             }
         }
         moved => {
-            if (root.tracking && Idle.barometer-page == 0) {
-                root.pull = self.mouse-x - root.start-x;
+            if (!root.tracking) { return; }
+            if (Math.abs(self.mouse-x - root.start-x) > root.slop || Math.abs(self.mouse-y - root.start-y) > root.slop) {
+                root.dragged = true;
             }
+            let rx = (self.mouse-x - root.cx) / 1px;
+            let ry = (self.mouse-y - root.cy) / 1px;
+            let at = root.angle-of(self.mouse-x, self.mouse-y);
+            // Not close by the middle, where a finger's breadth is half a turn.
+            if (Idle.barometer-page == 0 && root.dragged && rx * rx + ry * ry > 6400) {
+                // The short way round from where it was.
+                root.turned += Math.mod(at - root.last-angle + 540, 360) - 180;
+            }
+            root.last-angle = at;
         }
     }
 
