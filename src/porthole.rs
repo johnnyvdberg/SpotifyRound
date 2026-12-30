@@ -2652,15 +2652,17 @@ mod tests {
                     .expect("a stop with them");
                 let start = scene.seconds_for(stop as f64 * HOLD, seed);
                 scene.frame_at(&gpu, start - 0.1, seed);
-                let mut slowest = 0.0f64;
-                for k in 0..20 {
+                let mut took = Vec::new();
+                for k in 0..28 {
                     let begun = std::time::Instant::now();
                     let mut params = scene.params(start + 0.001 + k as f64 / 60.0, seed);
                     scene.draw(&gpu, &mut params, 0).expect("a frame");
                     gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
-                    slowest = slowest.max(begun.elapsed().as_secs_f64() * 1e3);
+                    took.push(begun.elapsed().as_secs_f64() * 1e3);
                 }
-                println!("{name}: slowest bake {slowest:.2} ms");
+                let slowest = took.iter().copied().fold(0.0, f64::max);
+                let each: Vec<_> = took.iter().map(|ms| format!("{ms:.0}")).collect();
+                println!("{name}: slowest {slowest:.1} ms of {}", each.join(" "));
                 let pixels = scene.frame_at(&gpu, start + 50.0, seed);
                 if let Some(dir) = &dir {
                     let path = dir.join(format!("{}.png", name.replace(' ', "-")));

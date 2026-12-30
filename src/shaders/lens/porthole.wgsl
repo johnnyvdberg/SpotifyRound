@@ -430,7 +430,9 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
         // Fog drifting past in banks, thicker and thinner.
         haze *= 0.86 + 0.28 * noise(vec2<f32>(az * 5.0 - u.rain.y * 0.08, e * 14.0));
     }
-    let clear = 1.0 - exp(-e * u.optics.z);
+    // Rain and snow veil the cloud they fall from less than what is as far
+    // off over the sea.
+    let clear = 1.0 - exp(-e * u.optics.z * select(1.0, 3.0, rain_shown() || snow()));
     let through = select(1.0 - c.x, 0.2 + 0.8 * c.x, lightning_shown());
     return vec4<f32>(mix(haze, col, clear), through * clear);
 }
