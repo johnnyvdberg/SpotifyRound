@@ -4,6 +4,16 @@
 use super::*;
 
 impl Solar {
+    /// The streaks of the light of look `look`, over it, if they are drawn
+    /// apart.
+    fn draw_streaks(&self, pass: &mut wgpu::RenderPass<'_>, look: u32) {
+        if let Some(cells) = warp_streaks(look) {
+            let (label, pipeline) = self.pipe(Pipe::WarpStreaks(look));
+            pass.set_pipeline(pipeline);
+            crate::gpu::counted_draw(pass, label, 0, 0..6, 0..cells);
+        }
+    }
+
     /// The shader's parameters at `t` into the visit, and the draws: which
     /// pipeline over which body, in order.
     pub(super) fn params(&self, t: f64) -> (Params, Vec<(u32, Pipe)>) {
@@ -708,17 +718,14 @@ impl Solar {
                 let (label, pipeline) = self.pipe(Pipe::SpoolLight(self.drive().0));
                 pass.set_pipeline(pipeline);
                 crate::gpu::counted_draw(&mut pass, label, full, 0..3, 0..1);
+                self.draw_streaks(&mut pass, self.drive().0);
             }
             if let Some(background) = background {
                 let (label, pipeline) = self.pipe(background);
                 pass.set_pipeline(pipeline);
                 crate::gpu::counted_draw(&mut pass, label, full, 0..3, 0..1);
-                if let Pipe::Warp { look, .. } = background
-                    && let Some(streaks) = warp_streaks(look)
-                {
-                    let (label, pipeline) = self.pipe(Pipe::WarpStreaks(look));
-                    pass.set_pipeline(pipeline);
-                    crate::gpu::counted_draw(&mut pass, label, 0, 0..6, 0..streaks);
+                if let Pipe::Warp { look, .. } = background {
+                    self.draw_streaks(&mut pass, look);
                 }
             }
             // A stopover: its own draw over the sky (or in place of it), and

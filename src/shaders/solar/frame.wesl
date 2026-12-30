@@ -565,7 +565,7 @@ fn fs_warp(in: Full) -> @location(0) vec4<f32> {
     // angle wraps: the pixel's own direction from the heading.
     let warp = params.warp.x;
     // Its streaks laid over it as wedges (`fs_streak`), where it has them so.
-    var colour = warp_light(r, atan2(s.y, s.x), log(r), s / r, RISING);
+    var colour = warp_light(r, atan2(s.y, s.x), log(r), s / r, false);
     if (FLARE) {
         colour += flare(s, r) * params.warp.y;
     }
