@@ -472,34 +472,6 @@ impl Lens {
             || stand_in.clone(),
             |(_, _, t)| t.create_view(&wgpu::TextureViewDescriptor::default()),
         );
-        let layer = layer.map(|layering| {
-            let view = texture(
-                label,
-                [SIZE, SIZE],
-                BAKE_FORMAT,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            );
-            let pipelines = layering
-                .kinds
-                .iter()
-                .map(|&(vertex, entry)| {
-                    pipeline(
-                        &format!("{label} {entry}"),
-                        vertex,
-                        entry,
-                        BAKE_FORMAT,
-                        Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        &[],
-                    )
-                })
-                .collect();
-            Layer {
-                pipelines,
-                group: group(baked, &stand_in, &tile, &stand_in),
-                view,
-                clear: std::cell::Cell::new(false),
-            }
-        });
         let ahead = ahead.map(|ahead| {
             let make = |width: u32, usage| {
                 device.create_texture(&wgpu::TextureDescriptor {
@@ -547,6 +519,34 @@ impl Lens {
             }
         });
         let drawn_ahead = ahead.as_ref().map_or(&stand_in, |a| &a.view);
+        let layer = layer.map(|layering| {
+            let view = texture(
+                label,
+                [SIZE, SIZE],
+                BAKE_FORMAT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            );
+            let pipelines = layering
+                .kinds
+                .iter()
+                .map(|&(vertex, entry)| {
+                    pipeline(
+                        &format!("{label} {entry}"),
+                        vertex,
+                        entry,
+                        BAKE_FORMAT,
+                        Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        &[],
+                    )
+                })
+                .collect();
+            Layer {
+                pipelines,
+                group: group(baked, &stand_in, &tile, drawn_ahead),
+                view,
+                clear: std::cell::Cell::new(false),
+            }
+        });
         let over = overlays
             .iter()
             .enumerate()

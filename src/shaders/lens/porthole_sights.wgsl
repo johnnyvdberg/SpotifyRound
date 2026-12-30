@@ -1,5 +1,5 @@
 // The sight layer: what passes the porthole, drawn before the view each
-// frame (`Lens::render_layered`) and read by `fs_main` through the glass.
+// frame (`Lens::render_shot`) and read through the glass (`sighted`).
 // Each shape is a quad over the part of the glass it covers, drawn by its
 // kind's pipeline into a transparent layer, premultiplied: what it covers,
 // and light it adds where its alpha is zero. Poses are all worked out on
@@ -52,6 +52,57 @@ fn corner(v: u32) -> vec2<f32> {
 
 fn on_glass(q: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(unlevel(q) * u.frame.z / u.frame.x, 0.0, 1.0);
+}
+
+struct StarVarying {
+    @builtin(position) position: vec4<f32>,
+    @location(0) at: vec2<f32>,
+    // Its colour, and how fast it falls off.
+    @location(1) @interpolate(flat) light: vec4<f32>,
+    // Where the heavens hold the clouds over it.
+    @location(2) @interpolate(flat) behind: vec2<f32>,
+};
+
+// The stars, a quad each, no larger than it shows: strewn evenly over a
+// stereographic map of the sky ahead, from the horizon to above the glass,
+// most of them faint. The moon hides those behind it.
+@vertex
+fn vs_star(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> StarVarying {
+    let n = f32(i % MANY);
+    let h = hash22(vec2<f32>(n, 3.0));
+    let g = hash22(vec2<f32>(n, 71.0));
+    // The tangent of half its angle from overhead.
+    let r = sqrt(mix(0.1975, 1.0, h.x));
+    let az = (h.y - 0.5) * 1.2;
+    let size = 2.0 / (1.0 + r * r);
+    let d = vec3<f32>(vec2<f32>(sin(az), cos(az)) * r * size, size - 1.0).xzy;
+    // On the level glass: `way` undone.
+    let ahead = d.y * u.view.w + d.z * u.view.z;
+    let q = vec2<f32>(d.x, d.y * u.view.z - d.z * u.view.w) / (ahead * u.optics.x);
+    let m = (unlevel(q) - u.moon.xy) * u.moon.z;
+    // From faint to a rare brilliant one, blue-white to amber.
+    let bright = mix(0.05, 1.0, g.x);
+    let much = g.y * g.y * g.y;
+    let amount = bright * bright * (0.25 * g.y + 1.6 * much * g.y) * smoothstep(0.0, 0.1, d.y) * u.zenith.w;
+    var out: StarVarying;
+    out.position = vec4<f32>(0.0);
+    if (amount < 0.004 || dot(q, q) > 1.08 || dot(m, m) < 1.1) {
+        return out;
+    }
+    let tint = mix(vec3<f32>(1.0, 0.78, 0.55), vec3<f32>(0.72, 0.86, 1.0), fract(g.y * 37.0));
+    let fall = 6.0 - 3.0 * much;
+    let reach = sqrt(log(amount / 0.002) / fall);
+    out.at = corner(v) * reach;
+    out.position = on_glass(q + out.at * size / (270.0 * u.optics.x * ahead));
+    out.light = vec4<f32>(tint * amount, fall);
+    out.behind = vec2<f32>((bearing(d) - u.strip.x) * u.strip.y + 0.5, 1.0 - d.y * u.strip.z);
+    return out;
+}
+
+@fragment
+fn fs_sight_star(in: StarVarying) -> @location(0) vec4<f32> {
+    let clear = textureSampleLevel(heavens, baked_sampler, in.behind, 0.0).a;
+    return vec4<f32>(in.light.rgb * (exp(-dot(in.at, in.at) * in.light.w) * clear), 0.0);
 }
 
 // How the sea at field point `p` catches a light over it: where from the
@@ -1306,8 +1357,8 @@ fn fs_sight_sweep(in: SightVarying) -> @location(0) vec4<f32> {
     let r = length(o);
     let run = abs(o.x) / across;
     // Rain drifting through them.
-    let rain = 0.5 + 1.1 * wave_tile(vec2<f32>(o.x * 0.012 + s.b.z * 0.05, o.y * 0.03 + s.b.z * 0.23)).w;
     let spread = o.y / (1.1 + run * 0.045);
+    let rain = 0.5 + 1.1 * wave_tile(vec2<f32>(o.x * 0.012 + s.b.z * 0.05, o.y * 0.03 + s.b.z * 0.23)).w;
     let beam = exp(-spread * spread - run / 230.0) * rain * smoothstep(0.03, 0.3, across);
     let glow = exp(-r / 3.0) * 1.3 + exp(-r / 13.0) * (0.16 + 1.7 * blind) + exp(-r / 34.0) * 0.55 * blind;
     // Gone by the edge of its quad.
@@ -1461,7 +1512,8 @@ fn fs_sight_arm(in: BitVarying) -> @location(0) vec4<f32> {
 }
 
 // A fireball (`a`: where it comes in and where it ends on the level glass;
-// `b`: seconds, how long it burns, a seed, the horizon's height there): a
+// `b`: seconds, how long it burns, a seed, the horizon's height there; `c`:
+// where it is now, how far along, how bright it flares): a
 // blue-green head, a trail that lingers and drifts, its
 // flares lighting the sky and laying a path on the sea. Only light.
 @fragment
@@ -1469,14 +1521,9 @@ fn fs_sight_fireball(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
     let p = level(field_position(in.position.xy, u.frame));
     let t = s.b.x;
-    let g = min(t / s.b.y, 1.0);
-    let path = s.a.zw - s.a.xy;
-    let head = s.a.xy + path * g;
-    let long = length(path);
-    let way = path / long;
-    // Brightening, flaring twice, and out.
-    let burning = smoothstep(0.0, 0.25, g) * smoothstep(1.0, 0.94, g);
-    let flare = burning * (0.75 + 1.6 * exp(-pow((g - 0.62) / 0.05, 2.0)) + 2.4 * exp(-pow((g - 0.87) / 0.05, 2.0)));
+    let head = s.c.xy;
+    let g = s.c.z;
+    let flare = s.c.w;
     let o = p - head;
     let r = length(o);
     let sea = p.y < s.b.w;
@@ -1487,8 +1534,10 @@ fn fs_sight_fireball(in: SightVarying) -> @location(0) vec4<f32> {
         let light = (exp(-x * x) * exp(-near * 2.4) * 1.7 + 0.07) * (0.06 + 1.2 * w.z * w.z);
         return vec4<f32>(vec3<f32>(0.55, 0.95, 0.9) * light * flare * 0.9, 0.0);
     }
+    let path = s.a.zw - s.a.xy;
+    let long = length(path);
+    let way = path / long;
     let across = o.x * way.y - o.y * way.x;
-    let behind = -dot(o, way);
     var light = vec3<f32>(0.75, 1.0, 0.95) * (exp(-r * r / 0.00022) * 4.5 + exp(-r / 0.03) * 1.2 + exp(-r / 0.22) * 0.32) * flare;
     // Its trail where it has been: green, then orange, then a dim train the
     // high winds bend.

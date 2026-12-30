@@ -32,6 +32,7 @@ pub struct Shape {
 /// drawn, the farthest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
+    Stars,
     Comet,
     Eclipse,
     Fireball,
@@ -68,7 +69,8 @@ pub enum Kind {
 }
 
 /// Each kind's vertex and fragment entry points, in [`Kind`]'s order.
-pub const KINDS: [(&str, &str); 33] = [
+pub const KINDS: [(&str, &str); 34] = [
+    ("vs_star", "fs_sight_star"),
     ("vs_sight", "fs_sight_comet"),
     ("vs_sight", "fs_sight_eclipse"),
     ("vs_sight", "fs_sight_fireball"),
@@ -109,6 +111,7 @@ impl Kind {
     /// those made of many small ones, placed by their own vertex shaders.
     const fn quads(self) -> u32 {
         match self {
+            Kind::Stars => 1000,
             Kind::Lanterns => 2 * 230,
             Kind::Burst => 1 + 96,
             Kind::Arm => 26 + 1,
@@ -779,6 +782,8 @@ pub fn plan(seed: u64, stop: i64, condition: Condition, part: u8) -> Vec<Planned
 pub struct Look<'a> {
     pub clock: f64,
     pub lamps: f32,
+    /// How bright the stars are.
+    pub stars: f32,
     pub sun: [f32; 3],
     pub scenery: &'a [[f32; 4]],
 }
@@ -985,6 +990,13 @@ fn above(low: f32, eye: &Eye) -> Option<([f32; 2], [f32; 2])> {
     let low = eye.toward(0.0, low)?[1].max(-1.0);
     // A little past the rim, where the window rolls.
     Some(([0.0, (1.1 + low) * 0.5], [1.05, (1.1 - low) * 0.5]))
+}
+
+/// The stars: all of the sky.
+pub fn stars(eye: &Eye) -> Option<(Kind, Shape)> {
+    let (middle, half) = above(0.0, eye)?;
+    let shape = eye.shape(middle, half, [0.0; 4], [0.0; 4], [0.0; 4])?;
+    Some((Kind::Stars, shape))
 }
 
 /// A great comet hanging over the sea, its tails streaming up away from the
@@ -1431,17 +1443,23 @@ fn fireball(age: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) 
     if since < 0.0 {
         return;
     }
+    let path = [to[0] - from[0], to[1] - from[1]];
+    // How far along it is; brightening, flaring twice, and out.
+    let g = (since / 3.4).min(1.0);
+    let flares = |at: f32| (-((g - at) / 0.05).powi(2)).exp();
+    let flare = smooth(0.0, 0.25, g)
+        * smooth(1.0, 0.94, g)
+        * (0.75 + 1.6 * flares(0.62) + 2.4 * flares(0.87));
     if let Some(shape) = eye.shape(
         middle,
         half,
         [from[0], from[1], to[0], to[1]],
         [since, 3.4, dice.range(0.0, 100.0), horizon[1]],
-        [0.0; 4],
+        [from[0] + path[0] * g, from[1] + path[1] * g, g, flare],
     ) {
         out.push((Kind::Fireball, shape));
     }
     // Pieces breaking off it, falling behind and below, glowing out.
-    let path = [to[0] - from[0], to[1] - from[1]];
     for i in 0..9 {
         let off = 0.5 + 0.05 * i as f32;
         let slower = dice.range(0.35, 0.8);
@@ -2538,9 +2556,12 @@ pub fn landmark(thing: [f32; 4], i: usize, eye: &Eye) -> Option<Shape> {
 pub fn band(shapes: &[Shape; SHAPES], drawn: &[(usize, std::ops::Range<u32>)]) -> [f32; 2] {
     let (mut low, mut high) = (f32::MAX, f32::MIN);
     for (kind, range) in drawn {
-        if range.start >= MANY || KINDS[*kind].0 != "vs_sight" {
+        // The stars, the farthest, are the first shape, and keep to it.
+        let stars = *kind == Kind::Stars as usize;
+        if !stars && (range.start >= MANY || KINDS[*kind].0 != "vs_sight") {
             return [0.0, 2.0];
         }
+        let range = if stars { 0..1 } else { range.clone() };
         for shape in &shapes[range.start as usize..range.end as usize] {
             low = low.min(shape.area[1]);
             high = high.max(shape.area[3]);
@@ -2691,6 +2712,11 @@ mod tests {
         ]);
         let [middle, half] = band(&some, &drawn);
         assert!((middle - half + 0.1).abs() < 1e-6 && (middle + half - 0.6).abs() < 1e-6);
+        let (stars, drawn) = sorted(vec![
+            (Kind::Bird, at(0.1, 0.6)),
+            (Kind::Stars, at(0.0, 1.0)),
+        ]);
+        assert_eq!(band(&stars, &drawn), [0.5, 0.5]);
         let (many, drawn) = sorted(vec![(Kind::Burst, at(0.1, 0.2))]);
         assert_eq!(band(&many, &drawn), [0.0, 2.0]);
     }

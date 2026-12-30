@@ -1784,9 +1784,11 @@ impl Porthole {
             haze,
             pixel: 1.0 / FIELD,
         };
+        let stars = light.stars * (1.0 - overcast) * stars_through_mist;
         let look = Look {
             clock,
             lamps: if sun_shown { 0.0 } else { 1.0 - light.day },
+            stars: if wanted.stars { stars } else { 0.0 },
             sun,
             scenery: &scenery,
         };
@@ -1819,12 +1821,7 @@ impl Porthole {
                 light.moon[2] * (1.0 - overcast),
                 0.03,
             ],
-            zenith: [
-                light.zenith[0],
-                light.zenith[1],
-                light.zenith[2],
-                light.stars * (1.0 - overcast) * stars_through_mist,
-            ],
+            zenith: [light.zenith[0], light.zenith[1], light.zenith[2], stars],
             horizon: [light.horizon[0], light.horizon[1], light.horizon[2], haze],
             glow: [light.glow[0], light.glow[1], light.glow[2], 0.0],
             water: [water[0], water[1], water[2], 0.0],
@@ -1909,12 +1906,13 @@ impl Porthole {
         eye: &Eye,
         look: &Look,
     ) -> ([Shape; sights::SHAPES], f32) {
-        let mut shapes: Vec<(Kind, Shape)> = look
-            .scenery
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &thing)| sights::landmark(thing, i, eye).map(|s| (Kind::Scenery, s)))
-            .collect();
+        let scenery =
+            look.scenery.iter().enumerate().filter_map(|(i, &thing)| {
+                sights::landmark(thing, i, eye).map(|s| (Kind::Scenery, s))
+            });
+        // The stars are farthest, and first.
+        let stars = (look.stars > 0.0).then(|| sights::stars(eye)).flatten();
+        let mut shapes: Vec<(Kind, Shape)> = stars.into_iter().chain(scenery).collect();
         let mut surge = 0.0;
         for (i, planned) in self.planned.iter().enumerate() {
             let age = into - planned.start;

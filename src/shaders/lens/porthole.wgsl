@@ -253,11 +253,11 @@ fn gradient(d: vec3<f32>) -> vec3<f32> {
 
 // The moon's disc at point `p` of the glass, lit on its sunward side,
 // faint by earthshine elsewhere: drawn flat where it is on the glass.
-fn moon(p: vec2<f32>) -> vec4<f32> {
+fn moon(p: vec2<f32>) -> vec3<f32> {
     let o = (p - u.moon.xy) * u.moon.z;
     let off = dot(o, o);
     if (off >= 1.2) {
-        return vec4<f32>(0.0);
+        return vec3<f32>(0.0);
     }
     let edge = u.frame.w * u.moon.z;
     let inside = 1.0 - smoothstep(1.0 - edge, 1.0 + edge, sqrt(off));
@@ -265,22 +265,7 @@ fn moon(p: vec2<f32>) -> vec4<f32> {
     // Its face lit where it turns to the sun, darker towards the limb.
     let lit = smoothstep(-0.05, 0.1, o.x * u.moon_phase.x + o.y * u.moon_phase.y - z * u.moon_phase.z);
     let face = textureSampleLevel(baked, baked_sampler, (MOON_AT + (o * 0.5 + 0.5) * MOON_SIDE) / BAKE_SIZE, 0.0).r;
-    return vec4<f32>(u.moon_light.rgb * inside * (lit + u.moon_light.w) * face, inside);
-}
-
-// Stars, fixed to the sky, in cells over it.
-fn stars(d: vec3<f32>) -> vec3<f32> {
-    let q = d.xz / (1.0 + d.y) * 90.0;
-    let cell = floor(q);
-    let h = hash22(cell);
-    let at = cell + 0.15 + 0.7 * h;
-    let off = (q - at) * 3.0;
-    // Most cells empty; a few bright stars among many faint.
-    let bright = max(h.x - 0.72, 0.0) * 3.6;
-    // From faint to a rare brilliant one, blue-white to amber.
-    let much = h.y * h.y * h.y;
-    let tint = mix(vec3<f32>(1.0, 0.78, 0.55), vec3<f32>(0.72, 0.86, 1.0), fract(h.y * 37.0));
-    return tint * (bright * bright * (0.25 * h.y + 1.6 * much * h.y) * exp(-dot(off, off) * (6.0 - 3.0 * much)) * smoothstep(0.0, 0.1, d.y));
+    return u.moon_light.rgb * inside * (lit + u.moon_light.w) * face;
 }
 
 // The Milky Way at `d`: a band arching over from low on the left of the
@@ -298,7 +283,9 @@ const GALAXY_TO: vec2<f32> = vec2<f32>(0.95, 0.4);
 
 fn galaxy(d: vec3<f32>) -> vec3<f32> {
     let at = vec2<f32>(dot(d, GALAXY_ALONG), dot(d, GALAXY_AXIS));
-    let uv = (GALAXY_AT + (at - GALAXY_FROM) / (GALAXY_TO - GALAXY_FROM) * GALAXY_SIZE) / BAKE_SIZE;
+    var uv = (GALAXY_AT + (at - GALAXY_FROM) / (GALAXY_TO - GALAXY_FROM) * GALAXY_SIZE) / BAKE_SIZE;
+    // Other tiles lie past the edge of its own, where there is none of it.
+    uv.y = max(uv.y, (GALAXY_AT.y + 1.0) / BAKE_SIZE.y);
     let g = textureSampleLevel(baked, baked_sampler, uv, 0.0);
     let core = 1.0 + 1.5 * exp(-d.y * 5.0);
     let tint = mix(vec3<f32>(0.7, 0.78, 1.0), vec3<f32>(1.0, 0.9, 0.75), g.b * exp(-d.y * 3.0));
@@ -380,23 +367,17 @@ fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
     let uv = vec2<f32>((az - u.strip.x) * u.strip.y + 0.5, 1.0 - d.y * u.strip.z);
     let far = textureSampleLevel(heavens, baked_sampler, uv, 0.0);
     var col = far.rgb;
-    if (lights && (SUN || MOON || stars_shown())) {
+    if (lights && (SUN || MOON || (stars_shown() && milky_way()))) {
         var light = vec3<f32>(0.0);
         if (SUN) {
             light += u.sun_light.rgb * disc(d, u.sun.xyz, u.sun.w);
         }
-        // The moon hides the stars behind it, dark side and all.
-        var hidden = 0.0;
         if (MOON) {
-            let face = moon(p);
-            light += face.rgb;
-            hidden = face.a;
+            light += moon(p);
         }
-        if (stars_shown()) {
-            light += stars(d) * u.zenith.w * (1.0 - hidden);
-            if (milky_way()) {
-                light += galaxy(d) * u.zenith.w;
-            }
+        // The stars are in the sights' layer (`vs_star`).
+        if (stars_shown() && milky_way()) {
+            light += galaxy(d) * u.zenith.w;
         }
         col += light * far.a;
     }
@@ -601,8 +582,7 @@ fn sea(d: vec3<f32>) -> Sea {
     // past, and on a clear night glowing where it is broken.
     let hull = smoothstep(16.0, 5.0, reach);
     var lit = 0.0;
-    // Without the branch the glowing sea fits four threads.
-    if (glowing() || hull > 0.0) {
+    if (hull > 0.0) {
         let churn = wave_tile(at * vec2<f32>(0.05, 0.4) + u.wave_shift.xy * vec2<f32>(6.0, 0.0));
         let wash = hull * smoothstep(0.5, 0.85, churn.z) * smoothstep(0.3, 0.7, churn.w);
         out.foam = 1.0 - (1.0 - out.foam) * (1.0 - 0.55 * wash);
@@ -615,7 +595,7 @@ fn sea(d: vec3<f32>) -> Sea {
         // chop, and in clouds under them, dying away into the distance.
         let stirred = smoothstep(0.36, 0.66, small.w) * (0.25 + 0.75 * small.z) + 0.16 * smoothstep(0.25, 0.7, big.w);
         lit += stirred * exp(-reach * 0.020) * far_small * 0.7;
-        out.over = vec3<f32>(0.02, 0.44, 0.62) * lit;
+        out.over += vec3<f32>(0.02, 0.44, 0.62) * lit;
     }
     out.haze = 1.0 - exp(-reach * u.horizon.w);
     return out;
