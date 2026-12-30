@@ -462,7 +462,7 @@ fn fold_shift(r: f32) -> vec3<f32> {
 // layers of them took over half its shader. An instance a cell of
 // `streaks`, `STREAK_ROWS` of them out along each column from where they
 // first show to the rim; those that hold no streak draw nothing.
-struct Streak {
+struct Wedge {
     @builtin(position) position: vec4<f32>,
     // Across it, -1 to 1 where it ends, and along it, 0 to 1.
     @location(0) at: vec2<f32>,
@@ -498,8 +498,8 @@ fn streak_layer(k: u32) -> Streaks {
 }
 
 @vertex
-fn vs_streak(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> Streak {
-    var out: Streak;
+fn vs_streak(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> Wedge {
+    var out: Wedge;
     out.position = vec4<f32>(0.0);
     // Its layer and column.
     var column = f32(instance / STREAK_ROWS);
@@ -538,7 +538,7 @@ fn vs_streak(@builtin(vertex_index) index: u32, @builtin(instance_index) instanc
 }
 
 @fragment
-fn fs_streak(in: Streak) -> @location(0) vec4<f32> {
+fn fs_streak(in: Wedge) -> @location(0) vec4<f32> {
     let line = (1.0 - smoothstep01(0.0, 1.0, abs(in.at.x))) * smoothstep01(0.0, 0.15, in.at.y) * (1.0 - smoothstep01(0.6, 1.0, in.at.y));
     return vec4<f32>(in.colour * line, 1.0);
 }
