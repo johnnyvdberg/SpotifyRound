@@ -1124,7 +1124,8 @@ fn fs_wave(in: Varying) -> @location(0) vec4<f32> {
         let over = -depth;
         let spray = smoothstep(0.50, 0.72, lace.z * 0.30 + lace.w * 0.75) * exp(-over * 7.0) * rough * (1.0 - drains);
         let run = wave_tile(vec2<f32>(q.x * 0.95 + 0.03 * sin(q.y * 9.0), 0.21 + q.y * 0.07 + t * 0.016)).w;
-        let film = smoothstep(0.42, 0.74, run) * exp(-over * 1.5) * drains;
+        // Dry by the time the wave is no longer drawn (`SHOWS`).
+        let film = smoothstep(0.42, 0.74, run) * exp(-over * 1.5) * drains * smoothstep(-1.4, -0.8, u.green.x);
         let lip = exp(-over * over * 9000.0);
         let cover_ = clamp(spray * 0.8 + film * 0.45 + lip * 0.5, 0.0, 1.0);
         return vec4<f32>(encode(light * vec3<f32>(0.86, 0.95, 0.96)).rgb, cover_);

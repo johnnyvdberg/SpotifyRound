@@ -91,6 +91,9 @@ const HIDDEN: [f32; 2] = [0.75, 0.62];
 /// units, however it laps (`fs_wave`).
 const UNDER: f32 = -1.5;
 const OVER: f32 = 1.5;
+/// Where it first shows, its highest laps at the foot of the glass and what
+/// runs off it gone (`fs_wave`): under this it is not drawn.
+const SHOWS: f32 = -1.4;
 
 /// What hides a change of stop: the weather closing in from the horizon, or
 /// a wave over the glass, how rough (0 a slow swell, 1 a sea slamming on it).
@@ -1675,7 +1678,7 @@ impl Porthole {
                 Over::Sea | Over::Sky | Over::Rain | Over::Flakes | Over::Drops if hidden => false,
                 Over::Rain => params.rain[0] > 0.0,
                 Over::Mist => params.wave[1] == 0.0,
-                Over::Wave => params.green[0] > UNDER,
+                Over::Wave => params.green[0] > SHOWS,
                 _ => true,
             })
             .map(|(what, at)| match what {
@@ -1924,7 +1927,7 @@ impl Porthole {
             moon: moon_shown,
             stars: stars_shown && !misted,
             drops: weather.rain > 0.0 && !self.glass.drops.is_empty(),
-            events: if gale.green.0 > UNDER {
+            events: if gale.green.0 > SHOWS {
                 2
             } else {
                 u32::from(gale.bolt + gale.flash > 0.0)
