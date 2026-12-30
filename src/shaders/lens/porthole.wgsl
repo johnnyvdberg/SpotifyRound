@@ -192,9 +192,10 @@ fn glowing() -> bool {
 }
 
 // Seas too calm to break (`Weather::breaking` out of their waves' reach):
-// a calm dawn's, fog's, the doldrums', a starry night's.
+// a calm dawn's, fog's, the doldrums'. A starry night's is too, but without
+// its whitecaps the compiler finds it four threads, which run slower.
 fn calm() -> bool {
-    return CONDITION == 0 || CONDITION == 4 || CONDITION == 8 || CONDITION == 9;
+    return CONDITION == 0 || CONDITION == 4 || CONDITION == 8;
 }
 
 fn snow() -> bool {

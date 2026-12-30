@@ -1211,8 +1211,10 @@ fn vs_lantern(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) ->
     let flicker = 0.88 + 0.12 * sin(s.b.y * 7.0 + g.y * 50.0);
     if (mirrored) {
         let reach = vec2<f32>(size * 2.6, size * 5.0 + 0.02);
-        let q = vec2<f32>(x, s.a.x - y * 0.62 - 0.01) + c * reach;
-        return BitVarying(on_glass(q), index, c, vec4<f32>(shown * flicker * exp(-y * 1.1), size, 1.0, 0.0));
+        // Faded out by its ends.
+        let at = c * vec2<f32>(1.0, 0.92);
+        let q = vec2<f32>(x, s.a.x - y * 0.62 - 0.01) + at * reach;
+        return BitVarying(on_glass(q), index, at, vec4<f32>(shown * flicker * exp(-y * 1.1), size, 1.0, 0.0));
     }
     let q = vec2<f32>(x, s.a.x + y) + c * size * 2.9;
     return BitVarying(on_glass(q), index, c * 2.9, vec4<f32>(shown * flicker, size, 0.0, 0.0));
