@@ -538,35 +538,140 @@ fn fs_sight_coast(in: SightVarying) -> @location(0) vec4<f32> {
     return vec4<f32>(mix(shape.rgb, u.water.rgb * shape.a, water), shape.a) * much;
 }
 
-// A bird (`b`: the flap, -1 down to 1 up; the cosine and sine of its bank;
-// half its span in metres; `c`: how arched its wings, how broad, how dark
-// their tips, and whether it dives, folded, the wings swept back).
-@fragment
-fn fs_sight_bird(in: SightVarying) -> @location(0) vec4<f32> {
-    let s = u.shapes[in.index];
-    let p = local(in, s.a);
-    let w = u.frame.w / s.a.z;
-    let q = vec2<f32>(s.b.y * p.x + s.b.z * p.y, s.b.y * p.y - s.b.z * p.x);
+// A bird (`b`: its heading, radians from the right towards straight out, its
+// climb, how far it leans, half its span in metres; `c`: how far up its arms
+// and its hands are, how far folded back, its species): its body from tail
+// to bill, and its two wings, each an arm and a hand, as they are seen from
+// the eye. All but the pixel's place is worked out once a corner.
+struct BirdVarying {
+    @builtin(position) position: vec4<f32>,
+    // The pixel, in metres from it.
+    @location(0) @interpolate(linear) at: vec2<f32>,
+    // From tail to bill; the wing beyond it and the one before it, from
+    // wrist to tip.
+    @location(1) @interpolate(flat) body: vec4<f32>,
+    @location(2) @interpolate(flat) far: vec4<f32>,
+    @location(3) @interpolate(flat) near: vec4<f32>,
+    // Half as wide as the far wing's arm and hand are seen, and the near's.
+    @location(4) @interpolate(flat) wide: vec4<f32>,
+    // The far wing's and the near one's light; the body's, half its width.
+    @location(5) @interpolate(flat) light: vec4<f32>,
+    // The shoulder; how dark the wings' tips are; the haze.
+    @location(6) @interpolate(flat) look: vec4<f32>,
+    // A pixel, metres there.
+    @location(7) @interpolate(flat) scale: f32,
+};
+
+// How broad its wings are, how dark their tips, how light its back and wings
+// are above, and below: a gull, an albatross, a gannet, a storm petrel, a
+// puffin. And its tail and its bill behind and before its middle, and half
+// its body's width, for half its span.
+const PLUMAGE = array<vec4<f32>, 5>(
+    vec4<f32>(1.0, 0.85, 0.72, 0.95),
+    vec4<f32>(0.62, 0.9, 0.30, 0.95),
+    vec4<f32>(0.75, 1.0, 1.0, 0.95),
+    vec4<f32>(1.2, 0.5, 0.14, 0.10),
+    vec4<f32>(1.25, 0.3, 0.12, 0.25),
+);
+const BUILD = array<vec3<f32>, 5>(
+    vec3<f32>(-0.44, 0.42, 0.085),
+    vec3<f32>(-0.32, 0.36, 0.060),
+    vec3<f32>(-0.46, 0.52, 0.080),
+    vec3<f32>(-0.42, 0.34, 0.090),
+    vec3<f32>(-0.42, 0.50, 0.170),
+);
+
+@vertex
+fn vs_bird(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> BirdVarying {
+    let s = u.shapes[i];
+    let species = u32(s.c.w + 0.5);
+    let plumage = PLUMAGE[species];
+    let build = BUILD[species];
     let half = s.b.w;
-    var dist: f32;
-    if (s.c.w > 0.5) {
-        // Folded into a dart, head down: a long narrow arrow.
-        let along = -q.y / half;
-        let wide = half * 0.09 * (1.0 - clamp(along, -1.0, 1.0) * 0.6);
-        dist = max(abs(q.x) - wide, abs(q.y) - half);
-    } else {
-        let ax = min(abs(q.x) / half, 1.0);
-        // The arm arched, the hand following the flap.
-        let centre = half * (s.c.x * ax * (1.0 - ax) * 1.2 + s.b.x * 0.45 * ax * ax);
-        let thick = half * mix(0.16, 0.025, ax) * s.c.y;
-        dist = max(abs(q.y - centre) - thick, abs(q.x) - half);
-        let body = length(vec2<f32>(q.x / 0.28, (q.y + half * 0.02) / 0.09) / half) - 1.0;
-        dist = min(dist, body * half * 0.09);
+    // Ahead of it, its right-hand side as it heads to the right, and up from
+    // its back: headed, climbing and leaning.
+    let ahead = vec3<f32>(cos(s.b.y) * cos(s.b.x), sin(s.b.y), cos(s.b.y) * sin(s.b.x));
+    let flat_ = vec3<f32>(-sin(s.b.x), 0.0, cos(s.b.x));
+    let over = cross(flat_, ahead);
+    let side = flat_ * cos(s.b.z) - over * sin(s.b.z);
+    let back = over * cos(s.b.z) + flat_ * sin(s.b.z);
+    // The way it is seen, and across and up that.
+    let eye = ray(unlevel(s.a.xy));
+    let right = normalize(vec3<f32>(eye.z, 0.0, -eye.x));
+    let seen_ = mat2x3<f32>(right, cross(eye, right));
+    let shoulder = ahead * (0.10 * half);
+    let fold = s.c.z;
+    let flat_ahead = ahead * seen_;
+    var out: BirdVarying;
+    var wide: array<vec2<f32>, 2>;
+    var light: array<f32, 2>;
+    var wing: array<vec4<f32>, 2>;
+    // The wing on the far side first.
+    let far_side = select(-1.0, 1.0, dot(side, eye) > 0.0);
+    for (var k = 0; k < 2; k++) {
+        let hand = select(-far_side, far_side, k == 0);
+        let arm_way = side * hand * cos(s.c.x) + back * sin(s.c.x);
+        let hand_way = side * hand * cos(s.c.y) + back * sin(s.c.y);
+        let wrist = shoulder + (arm_way * (0.42 - 0.24 * fold) + ahead * (0.09 + 0.04 * fold)) * half;
+        let tip = wrist + (hand_way * (0.58 - 0.50 * fold) - ahead * (0.17 + 0.62 * fold)) * half;
+        let a = (wrist - shoulder) * seen_;
+        let b = (tip - wrist) * seen_;
+        wing[k] = vec4<f32>(wrist * seen_, tip * seen_);
+        // As much of their breadth as is turned to the eye.
+        let across = abs(vec2<f32>(
+            a.x * flat_ahead.y - a.y * flat_ahead.x,
+            b.x * flat_ahead.y - b.y * flat_ahead.x,
+        )) / max(vec2<f32>(length(a), length(b)), vec2<f32>(1e-3));
+        wide[k] = (vec2<f32>(0.135, 0.105) * across * plumage.x * (1.0 - 0.4 * fold) + 0.012) * half;
+        let top = back * cos(s.c.x) - side * hand * sin(s.c.x);
+        let below = dot(top, eye) > 0.0;
+        let turned = 0.55 + 0.45 * clamp(dot(top, u.light.xyz) * 1.4, -0.6, 1.0);
+        light[k] = select(plumage.z * turned, plumage.w * (0.62 - 0.22 * turned), below);
     }
-    let alpha = cover(dist, w);
-    let tip = smoothstep(0.7, 0.9, abs(q.x) / half) * s.c.z;
-    let colour = mix(mix(u.cloud_shade.rgb, u.cloud_lit.rgb, 0.7), u.cloud_shade.rgb * 0.2, tip);
-    return paint(colour, alpha, s.a.w);
+    out.far = wing[0];
+    out.near = wing[1];
+    out.wide = vec4<f32>(wide[0], wide[1]);
+    out.body = vec4<f32>(ahead * (build.x * half) * seen_, ahead * (build.y * half) * seen_);
+    out.light = vec4<f32>(light[0], light[1], mix(plumage.z, plumage.w, 0.75) * 0.72, build.z * half);
+    out.look = vec4<f32>(shoulder * seen_, plumage.y, s.a.w);
+    let corner = mix(s.area.xy, s.area.zw, quad_corner(v));
+    out.scale = u.frame.w / s.a.z;
+    out.at = (level(corner) - s.a.xy) / s.a.z;
+    out.position = vec4<f32>(corner * u.frame.z / u.frame.x, 0.0, 1.0);
+    return out;
+}
+
+// How far `p` is off the line from `a` to `b`, and how far along it.
+fn off_bone(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+    let way_ = b - a;
+    let along = clamp(dot(p - a, way_) / max(dot(way_, way_), 1e-6), 0.0, 1.0);
+    return vec2<f32>(length(p - a - way_ * along), along);
+}
+
+// A wing's cover and its light at `p`: broad at the arm, its hand tapering
+// to a dark tip.
+fn wing_at(p: vec2<f32>, shoulder: vec2<f32>, wing: vec4<f32>, wide: vec2<f32>, light: f32, tip: f32, w: f32) -> vec2<f32> {
+    let arm = off_bone(p, shoulder, wing.xy);
+    let hand = off_bone(p, wing.xy, wing.zw);
+    let taper = wide.y * (1.0 - 0.85 * hand.y * hand.y);
+    let dist = min(arm.x - mix(wide.x, wide.y, arm.y), hand.x - taper);
+    return vec2<f32>(cover(dist, w), light * (1.0 - tip * smoothstep(0.55, 0.8, hand.y)));
+}
+
+@fragment
+fn fs_sight_bird(in: BirdVarying) -> @location(0) vec4<f32> {
+    let p = in.at;
+    let w = in.scale;
+    let far = wing_at(p, in.look.xy, in.far, in.wide.xy, in.light.x, in.look.z, w);
+    let near = wing_at(p, in.look.xy, in.near, in.wide.zw, in.light.y, in.look.z, w);
+    // Its body: deep at the breast, a narrow tail, a small head and a bill.
+    let spine = off_bone(p, in.body.xy, in.body.zw);
+    let b = (spine.y - 0.60) / select(0.62, 0.42, spine.y > 0.60);
+    let body = cover(spine.x - in.light.w * (0.10 + 0.90 * (1.0 - b * b)), w);
+    let alpha = max(max(far.x, near.x), body);
+    let light = mix(mix(far.y, in.light.z, body), near.y, near.x);
+    let colour = mix(u.cloud_shade.rgb * 0.2, mix(u.cloud_shade.rgb, u.cloud_lit.rgb, 0.8), light);
+    return paint(colour, alpha, in.look.w);
 }
 
 // A fish out of the water (`b`: the cosine and sine of its heading on the

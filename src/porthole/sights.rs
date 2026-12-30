@@ -103,7 +103,7 @@ pub const KINDS: [(&str, &str); 35] = [
     ("vs_sight", "fs_sight_back"),
     ("vs_sight", "fs_sight_splash"),
     ("vs_sight", "fs_sight_fish"),
-    ("vs_sight", "fs_sight_bird"),
+    ("vs_bird", "fs_sight_bird"),
     ("vs_sight", "fs_sight_bottle"),
     ("vs_sight", "fs_sight_streak"),
 ];
@@ -818,7 +818,7 @@ impl Planned {
         // Comes in and goes over its first and last seconds.
         let shown = smooth(0.0, 3.0, age) * smooth(self.length, self.length - 3.0, age);
         match self.sight {
-            Sight::Gulls => gulls(age, t, shown, &mut dice, eye, out),
+            Sight::Gulls => gulls(age, self.length, &mut dice, eye, out),
             Sight::FlyingFish => flying_fish(age, &mut dice, eye, out),
             Sight::Ship => ship(age, self.length, t, look.lamps, &mut dice, eye, out),
             Sight::Lightning => lightning(age, self.length, &mut dice, eye, out),
@@ -827,7 +827,7 @@ impl Planned {
             Sight::Dolphins => dolphins(age, self.length, &mut dice, eye, out),
             Sight::Whale => whale(age, self.length, &mut dice, eye, out),
             Sight::Albatross => albatross(age, self.length, &mut dice, eye, out),
-            Sight::Gannets => gannets(age, t, self.length, &mut dice, eye, out),
+            Sight::Gannets => gannets(age, self.length, &mut dice, eye, out),
             Sight::SunDogs => sun_dogs(shown, look.sun, eye, out),
             Sight::Floe => floe(age, self.length, &mut dice, eye, out),
             Sight::Breach => breach(age, &mut dice, eye, out),
@@ -839,8 +839,8 @@ impl Planned {
             Sight::Turtle => turtle(age, self.length, &mut dice, eye, out),
             Sight::SharkFin => shark_fin(age, self.length, &mut dice, eye, out),
             Sight::Orcas => orcas(age, self.length, &mut dice, eye, out),
-            Sight::Puffins => puffins(age, t, self.length, &mut dice, eye, out),
-            Sight::StormPetrels => storm_petrels(age, t, self.length, &mut dice, eye, out),
+            Sight::Puffins => puffins(age, self.length, &mut dice, eye, out),
+            Sight::StormPetrels => storm_petrels(age, self.length, &mut dice, eye, out),
             Sight::Satellite => satellite(age, self.length, &mut dice, eye, out),
             Sight::MeteorShower => meteor_shower(age, self.length, &mut dice, eye, out),
             Sight::FishingFleet => {
@@ -1532,38 +1532,43 @@ fn fireball(age: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) 
     }
 }
 
-/// 3 to 6 gulls wheeling over the water off the side, hanging on the
-/// wind, flapping in bursts, dropping to the water now and then.
-fn gulls(age: f32, t: f32, shown: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
+/// 3 to 6 gulls keeping up with the ship, hanging on the wind off the side,
+/// wandering up and down it, flapping to climb and gliding down, dropping
+/// to the water now and then. They come up from astern and fall back there.
+fn gulls(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let n = 3 + (dice.next() * 4.0) as usize;
-    // They come in from the right and leave to the left.
-    let enter = (1.0 - shown) * 90.0 * if age < 10.0 { 1.0 } else { -1.0 };
     for _ in 0..n {
         let centre = [
-            dice.range(-20.0, 20.0),
-            dice.range(2.0, 14.0),
-            dice.range(25.0, 60.0),
+            dice.range(-9.0, 9.0),
+            dice.range(0.5, 7.0),
+            dice.range(14.0, 32.0),
         ];
-        let radius = dice.range(5.0, 12.0);
-        let speed = dice.range(0.18, 0.35) * dice.sign();
-        let phase = dice.range(0.0, std::f32::consts::TAU);
-        let burst = dice.range(0.0, std::f32::consts::TAU);
-        let a = t * speed + phase;
-        // Dropping towards the water now and then.
-        let drop = (t * 0.09 + burst).sin().max(0.0).powi(12) * (centre[1] + EYE - 0.5);
-        let at = [
-            centre[0] + radius * a.cos() + enter,
-            centre[1] + 0.25 * radius * (a * 2.0).sin() - drop,
-            centre[2] + radius * 0.6 * a.sin(),
-        ];
-        let flapping = (t * 0.45 + burst).sin() > 0.2;
-        let flap = if flapping {
-            (t * 9.0 + phase).sin()
-        } else {
-            0.15 + 0.1 * (t * 0.7 + phase).sin()
+        let pace = dice.range(0.24, 0.42);
+        let [p, q, r] = [(); 3].map(|()| dice.range(0.0, std::f32::consts::TAU));
+        let late = dice.range(0.0, 3.0);
+        let path = |age: f32| {
+            let a = age * pace;
+            let astern =
+                1.0 - smooth(late, late + 8.0, age) * smooth(length, length - 9.0, age + late);
+            // Dropping towards the water now and then.
+            let drop = (age * 0.11 + q).sin().max(0.0).powi(10) * (centre[1] + EYE - 0.6);
+            [
+                centre[0] + 5.5 * (a + p).sin() + 2.5 * (a * 2.3 + q).sin()
+                    - astern * (reach(centre[2]) + 32.0),
+                centre[1] + 1.6 * (a * 1.6 + r).sin() + 0.7 * (a * 3.7 + p).sin() - drop,
+                centre[2] + 4.5 * (a * 0.8 + r).sin() + 2.0 * (a * 1.9 + p).sin(),
+            ]
         };
-        let bank = 0.45 * a.cos() * speed.signum();
-        bird(at, [flap, bank, 0.65], [0.45, 1.0, 0.8, 0.0], eye, out);
+        let climb = (path(age + 0.4)[1] - path(age - 0.2)[1]) / 0.6;
+        let effort = smooth(-0.5, 1.3, climb + 0.8 * (age * 0.43 + r).sin());
+        let wings = Wings {
+            species: 0.0,
+            half: 0.65,
+            beat: [age * 16.0 + p, 0.05 + 0.6 * effort],
+            held: [0.20, -0.10],
+            fold: 0.0,
+        };
+        fly(&path, age, 7.0, wings, eye, out);
     }
 }
 
@@ -1858,14 +1863,7 @@ fn orcas(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind,
 
 /// Puffins whirring past low over the sea in a string, their stubby wings
 /// a blur.
-fn puffins(
-    age: f32,
-    t: f32,
-    length: f32,
-    dice: &mut Dice,
-    eye: &Eye,
-    out: &mut Vec<(Kind, Shape)>,
-) {
+fn puffins(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let n = 3 + (dice.next() * 6.0) as usize;
     let way = dice.sign();
     let z = dice.range(8.0, 14.0);
@@ -1878,47 +1876,61 @@ fn puffins(
         let start = lag + dice.range(0.0, length - 10.0);
         let since = age - start;
         let span = reach(lane[0]) * 1.4;
-        let x = -way * span + way * speed * since;
-        if since < 0.0 || x.abs() > span {
+        let phase = dice.range(0.0, std::f32::consts::TAU);
+        if since < 0.0 || speed * since > 2.0 * span {
             continue;
         }
-        let phase = dice.range(0.0, std::f32::consts::TAU);
-        let at = [x, -EYE + lane[1] + 0.2 * (t * 1.7 + phase).sin(), lane[0]];
-        let flap = (t * 26.0 + phase).sin();
-        bird(at, [flap, 0.0, 0.3], [0.2, 1.5, 1.0, 0.0], eye, out);
+        let path = |since: f32| {
+            [
+                way * (speed * since - span),
+                -EYE + lane[1] + 0.35 * (since * 1.7 + phase).sin(),
+                lane[0] + 0.8 * (since * 1.1 + phase).sin(),
+            ]
+        };
+        let wings = Wings {
+            species: 4.0,
+            half: 0.3,
+            beat: [since * 40.0 + phase, 0.75],
+            held: [0.1, 0.0],
+            fold: 0.0,
+        };
+        fly(&path, since, 0.0, wings, eye, out);
     }
 }
 
 /// Storm petrels fluttering over the crests close by, darting and
 /// dropping to patter on the water, hardly ever still.
-fn storm_petrels(
-    age: f32,
-    t: f32,
-    length: f32,
-    dice: &mut Dice,
-    eye: &Eye,
-    out: &mut Vec<(Kind, Shape)>,
-) {
+fn storm_petrels(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let n = 2 + (dice.next() * 4.0) as usize;
-    let enter = smooth(0.0, 4.0, age) * smooth(length, length - 4.0, age);
     for _ in 0..n {
         let z = dice.range(10.0, 22.0);
         let centre = dice.range(-0.4, 0.4) * reach(z);
         let wander = dice.range(3.0, 6.0);
-        let speed = dice.range(0.3, 0.6);
+        let pace = dice.range(0.5, 0.8);
         let phase = dice.range(0.0, std::f32::consts::TAU);
-        let a = t * speed + phase;
-        // Away off the side until they come, and as they go.
-        let away = (1.0 - enter) * reach(z) * 1.5 * if age < length * 0.5 { -1.0 } else { 1.0 };
-        let patter = (t * 0.8 + phase).sin().max(0.0).powi(6);
-        let at = [
-            centre + wander * a.sin() + 1.2 * (t * 2.3 + phase).sin() + away,
-            -EYE + 0.25 + 0.9 * (1.0 - patter) + 0.3 * (t * 3.1 + phase).sin().abs(),
-            z + 2.0 * a.cos(),
-        ];
-        let flap = (t * 16.0 + phase).sin() * (1.0 - 0.6 * patter);
-        let bank = 0.5 * (t * 1.3 + phase).sin();
-        bird(at, [flap, bank, 0.22], [0.35, 1.2, 1.0, 0.0], eye, out);
+        let patter = |age: f32| (age * 0.8 + phase).sin().max(0.0).powi(6);
+        let path = |age: f32| {
+            let a = age * pace + phase;
+            // Away off the side until they come, and as they go.
+            let enter = smooth(0.0, 4.0, age) * smooth(length, length - 4.0, age);
+            let side = if age < length * 0.5 { -1.0 } else { 1.0 };
+            let away = (1.0 - enter) * reach(z) * 1.5 * side;
+            [
+                centre + wander * a.sin() + 1.1 * (age * 1.9 + phase).sin() + away,
+                -EYE + 0.3 + 0.9 * (1.0 - patter(age)) + 0.25 * (age * 2.6 + phase).sin(),
+                z + 2.5 * (a * 1.3).cos() + 0.7 * (age * 1.6 + phase).cos(),
+            ]
+        };
+        let glide = smooth(0.5, 0.9, (age * 0.9 + 2.0 * phase).sin());
+        let wings = Wings {
+            species: 3.0,
+            half: 0.22,
+            beat: [age * 27.0 + phase, 0.75 - 0.65 * glide],
+            // Held up over it as it patters.
+            held: [0.12 + 0.5 * patter(age), 0.05],
+            fold: 0.0,
+        };
+        fly(&path, age, 3.0, wings, eye, out);
     }
 }
 
@@ -2034,25 +2046,56 @@ fn fishing_fleet(
     }
 }
 
-/// A bird at `at` (metres from the eye), `[flap, bank, half its span]`,
-/// its wings' look `c` (as `fs_sight_bird` takes it).
-fn bird(
-    at: [f32; 3],
-    [flap, bank, half]: [f32; 3],
-    c: [f32; 4],
+/// How a bird holds its wings: its species, as `species` in the shader
+/// takes it; half its span, metres; where in its beat it is, radians, and
+/// how far they go, radians; how far up its arms and its hands are held; how
+/// far they are folded back, 0 to 1.
+struct Wings {
+    species: f32,
+    half: f32,
+    beat: [f32; 2],
+    held: [f32; 2],
+    fold: f32,
+}
+
+/// A bird along `path` (metres from the eye, by seconds), now at `now`. It
+/// heads the way it goes through the air, which goes by the ship at
+/// `along` metres a second, noses up and down with its climb, and leans
+/// into its turns as far as they take.
+fn fly(
+    path: &dyn Fn(f32) -> [f32; 3],
+    now: f32,
+    along: f32,
+    wings: Wings,
     eye: &Eye,
     out: &mut Vec<(Kind, Shape)>,
 ) {
+    const STEP: f32 = 0.12;
+    let [before, mut at, after] = [now - STEP, now, now + STEP].map(path);
+    let [x, y, z] = [0, 1, 2].map(|i| (after[i] - before[i]) / (2.0 * STEP));
+    let x = x + along;
+    let level = x.hypot(z).max(1e-3);
+    let heading = z.atan2(x);
+    let climb = y.atan2(level);
+    let turn = [0, 2].map(|i| (after[i] - 2.0 * at[i] + before[i]) / (STEP * STEP));
+    let bank = (1.4 * (turn[1] * x - turn[0] * z) / level / 9.8).atan();
+    // The hands a little behind the arms, and drawn in on the way up; the
+    // body rising as the wings press down.
+    let [beat, far] = wings.beat;
+    let arm = wings.held[0] + far * beat.sin();
+    let hand = wings.held[1] + far * 1.35 * (beat - 0.9).sin();
+    let fold = (wings.fold + 0.35 * far * beat.cos().max(0.0)).min(1.0);
+    at[1] -= 0.14 * wings.half * far * beat.sin();
     let Some((level, k)) = eye.see(at) else {
         return;
     };
-    let range = (at[0] * at[0] + at[2] * at[2]).sqrt();
+    let range = at[0].hypot(at[2]);
     if let Some(shape) = eye.shape(
         level,
-        [half * 1.2 * k, half * 1.2 * k],
+        [wings.half * 1.2 * k; 2],
         eye.anchor(level, k, range),
-        [flap, bank.cos(), bank.sin(), half],
-        c,
+        [heading, climb, bank, wings.half],
+        [arm, hand, fold, wings.species],
     ) {
         out.push((Kind::Bird, shape));
     }
@@ -2252,78 +2295,76 @@ fn whale(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind,
     }
 }
 
-/// An albatross gliding on stiff wings, rising and swooping to the wave
-/// tops, banking at each turn, hardly ever a beat.
+/// An albatross gliding on stiff wings, up into the wind and down again to
+/// the wave tops in wide curves, leaning hard into each, hardly ever a beat.
 fn albatross(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let way = dice.sign();
-    let z = dice.range(25.0, 50.0);
-    let across = reach(z) * 1.3;
-    let swoop = dice.range(0.3, 0.45);
-    let a = age * swoop;
-    let at = [
-        crossing(across, way, age / length),
-        -EYE + 2.0 + 7.0 * (0.5 + 0.5 * a.sin()),
-        z + 8.0 * a.cos(),
-    ];
-    let bank = 0.7 * a.cos() * way;
-    bird(at, [-0.12, bank, 1.6], [0.12, 0.55, 1.0, 0.0], eye, out);
+    let z = dice.range(34.0, 54.0);
+    let across = reach(z) * 1.5;
+    let swoop = dice.range(0.5, 0.65);
+    let path = |age: f32| {
+        let a = age * swoop;
+        [
+            crossing(across, way, age / length) + 3.0 * (2.0 * a).sin(),
+            -EYE + 1.6 + 8.5 * (0.5 + 0.5 * a.sin()).powf(1.3),
+            z + 13.0 * (a + 0.5).cos(),
+        ]
+    };
+    // A beat or two, now and then, low down.
+    let effort = smooth(0.93, 1.0, (age * 0.31).sin());
+    let wings = Wings {
+        species: 1.0,
+        half: 1.6,
+        beat: [age * 7.0, 0.012 + 0.3 * effort],
+        held: [0.09, -0.07],
+        fold: 0.0,
+    };
+    fly(&path, age, 7.0 * way, wings, eye, out);
 }
 
 /// Gannets wheeling high over a shoal, folding one by one into a dart and
 /// plunging, spray thrown up where each goes in.
-fn gannets(
-    age: f32,
-    t: f32,
-    length: f32,
-    dice: &mut Dice,
-    eye: &Eye,
-    out: &mut Vec<(Kind, Shape)>,
-) {
+fn gannets(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let n = 3 + (dice.next() * 4.0) as usize;
-    let centre = [dice.range(-0.4, 0.4), dice.range(30.0, 55.0)];
+    let centre = [dice.range(-0.4, 0.4), dice.range(26.0, 42.0)];
     let centre = [centre[0] * reach(centre[1]), centre[1]];
     for _ in 0..n {
-        let radius = dice.range(4.0, 10.0);
+        let radius = dice.range(7.0, 14.0);
         let height = dice.range(12.0, 22.0);
-        let speed = dice.range(0.25, 0.4) * dice.sign();
+        let pace = dice.range(0.45, 0.65) * dice.sign();
         let phase = dice.range(0.0, std::f32::consts::TAU);
         let dives = dice.range(5.0, length - 4.0);
         let fall = 1.2;
-        let a = (age.min(dives)) * speed + phase;
-        let above = [
-            centre[0] + radius * a.cos(),
-            centre[1] + radius * 0.6 * a.sin(),
-        ];
+        let path = |age: f32| {
+            // Going over into its dive, it soon stops wheeling.
+            let since = (age - dives).max(0.0);
+            let a = (age.min(dives) + 0.3 * (1.0 - (-since / 0.3).exp())) * pace + phase;
+            let wide = radius * (1.0 + 0.2 * (a * 0.37 + phase).sin());
+            let up = height + 1.1 * (age.min(dives) * 0.5 + phase).sin();
+            [
+                centre[0] + wide * a.cos(),
+                -EYE + up * (1.0 - (since / fall).powi(2)),
+                centre[1] + wide * 0.8 * a.sin(),
+            ]
+        };
         let since = age - dives;
         if since > fall {
             if since < fall + 1.6 {
-                splash(
-                    above,
-                    since - fall,
-                    [1.6, 1.0, 1.0],
-                    eye.haze(above[1]),
-                    eye,
-                    out,
-                );
+                let [x, _, z] = path(dives + fall);
+                splash([x, z], since - fall, [1.6, 1.0, 1.0], eye.haze(z), eye, out);
             }
             continue;
         }
-        let diving = since > 0.0;
-        let drop = if diving { (since / fall).powi(2) } else { 0.0 };
-        let at = [above[0], -EYE + height * (1.0 - drop), above[1]];
-        let flap = (t * 7.0 + phase).sin()
-            * if (t * 0.5 + phase).sin() > 0.0 {
-                1.0
-            } else {
-                0.2
-            };
-        let bank = if diving {
-            0.25 * speed.signum()
-        } else {
-            0.4 * a.cos() * speed.signum()
+        let fold = smooth(0.0, 0.45, since);
+        let effort = smooth(-0.3, 0.5, (age * 0.55 + phase).sin()) * (1.0 - fold);
+        let wings = Wings {
+            species: 2.0,
+            half: 0.9,
+            beat: [age * 14.0 + phase, 0.03 + 0.5 * effort],
+            held: [0.12 * (1.0 - fold), -0.05],
+            fold,
         };
-        let dive = if diving { 1.0 } else { 0.0 };
-        bird(at, [flap, bank, 0.9], [0.3, 0.75, 1.0, dive], eye, out);
+        fly(&path, age, 0.0, wings, eye, out);
     }
 }
 
@@ -2732,7 +2773,7 @@ pub fn band(shapes: &[Shape; SHAPES], drawn: &[(usize, std::ops::Range<u32>)]) -
     for (kind, range) in drawn {
         // The stars, the farthest, are the first shape, and keep to it.
         let stars = *kind == Kind::Stars as usize;
-        if !stars && (range.start >= MANY || KINDS[*kind].0 != "vs_sight") {
+        if !stars && (range.start >= MANY || !matches!(KINDS[*kind].0, "vs_sight" | "vs_bird")) {
             return [0.0, 2.0];
         }
         let range = if stars { 0..1 } else { range.clone() };
@@ -2947,6 +2988,35 @@ mod tests {
             }
         }
         assert!(some > 0);
+    }
+
+    #[test]
+    fn a_bird_heads_climbs_and_leans_as_it_flies() {
+        let eye = Eye {
+            view: [1.0, 0.0, 1.0, 0.0],
+            haze: 1e4,
+            pixel: 1.0 / 520.0,
+        };
+        let flown = |path: &dyn Fn(f32) -> [f32; 3]| {
+            let wings = Wings {
+                species: 0.0,
+                half: 0.6,
+                beat: [0.0, 0.0],
+                held: [0.0, 0.0],
+                fold: 0.0,
+            };
+            let mut out = Vec::new();
+            fly(path, 0.0, 0.0, wings, &eye, &mut out);
+            out[0].1.b
+        };
+        let [heading, climb, bank, _] = flown(&|t| [8.0 * t, 0.0, 30.0]);
+        assert!(heading.abs() < 1e-3 && climb.abs() < 1e-3 && bank.abs() < 1e-2);
+        let [heading, climb, ..] = flown(&|t| [-8.0 * t, 4.0 * t, 30.0]);
+        assert!((heading.abs() - std::f32::consts::PI).abs() < 1e-3 && climb > 0.4);
+        // Turning to the left of its way, then to the right, it leans apart.
+        let [.., left, _] = flown(&|t| [8.0 * t, 0.0, 30.0 + 2.0 * t * t]);
+        let [.., right, _] = flown(&|t| [8.0 * t, 0.0, 30.0 - 2.0 * t * t]);
+        assert!(left > 0.3 && right < -0.3);
     }
 
     #[test]
