@@ -65,6 +65,9 @@ const STRIP: f32 = 1.9;
 /// how many frames it is drawn over, a slice each.
 const HEAVENS: [u32; 2] = [BAKE[0], 512];
 const SLICES: u32 = 8;
+/// How many frames the cloud strip is baked over behind the mist, some
+/// columns each: the thunderhead's takes 65 ms.
+const CLOUD_SLICES: u32 = 16;
 /// How far the clouds may drift from the strip's middle before it is.
 const DRIFT: f32 = 0.38;
 /// The sine of the highest elevation the strip holds.
@@ -73,6 +76,10 @@ const STRIP_TOP: f32 = 0.72;
 /// is baked behind it, and it clears from the rim inward in its first.
 const MIST_IN: f32 = 4.0;
 const MIST_OUT: f32 = 5.0;
+/// How far out its edge is, at least, while it hides the whole glass: there
+/// it is closed over even where its billows are thinnest (`fs_mist`), for the
+/// first 0.4 s of a stop.
+const MIST_HIDES: f32 = 1.7;
 
 /// The uniform block (`Params` in the shader).
 #[repr(C)]
@@ -1266,19 +1273,33 @@ pub struct Porthole {
     shift: f64,
     /// Swipes not yet taken up by a frame.
     pending: i32,
-    /// The stop shown and its condition; the clouds' strip as last baked:
-    /// for which visit and stop, and how far the clouds had drifted.
+    /// The stop shown and its condition; its sky, as far as it is drawn.
     stop: i64,
     condition: Condition,
-    baked: Option<(u64, i64, f32)>,
-    /// The heavens drawn ahead: for which of those, the voyage's clock at
-    /// their last slice, and which that was.
-    ahead_of: Option<((u64, i64, f32), f64, u32)>,
+    sky: Option<Sky>,
     /// The voyage's clock and course, for the HUD.
     clock: f64,
     course: f32,
     origin: [f32; 2],
     glass: Glass,
+}
+
+/// What of a stop's sky is drawn ahead of its frames.
+struct Sky {
+    /// The visit and the stop.
+    of: (u64, i64),
+    /// How far the clouds have drifted at the strip's middle.
+    at: f32,
+    /// The thunderhead's bearing among them, the same for every slice: worked
+    /// out again each frame it would round otherwise.
+    tower: f32,
+    /// How many of the strip's slices are baked, of [`CLOUD_SLICES`].
+    clouds: u32,
+    /// How many slices of the heavens are drawn: [`SLICES`] and on, all of
+    /// them, and the next to draw again is that less [`SLICES`].
+    heavens: u32,
+    /// The voyage's clock at the last of them.
+    clock: f64,
 }
 
 impl Porthole {
@@ -1380,8 +1401,7 @@ impl Porthole {
             pending: 0,
             stop: 0,
             condition: Condition::CalmDawn,
-            baked: None,
-            ahead_of: None,
+            sky: None,
             clock: 0.0,
             course: 0.0,
             origin: [0.0; 2],
@@ -1446,52 +1466,78 @@ impl Porthole {
     }
 
     /// Draw `params` into `frame`, baking the clouds first if they are not
-    /// yet for this stop or have drifted off the strip.
+    /// yet for this stop or have drifted off the strip: a slice a frame, and
+    /// the heavens after them, while the mist hides them.
     fn draw(&mut self, gpu: &Graphics, params: &mut Params, frame: usize) -> Result<()> {
         let seed = self.seed.unwrap_or(0);
-        // How far the clouds have drifted (`params` holds it in
-        // `strip.x`), and how far they had when the strip was baked.
+        // How far the clouds have drifted (`params` holds it in `strip.x`).
         let drift = params.strip[0];
-        let baked = match self.baked {
-            Some((s, stop, at)) if s == seed && stop == self.stop && (drift - at).abs() < DRIFT => {
-                at
+        let hidden = params.mist[3] >= 1.0 && params.mist_edge[0] >= MIST_HIDES;
+        let first = self.sky.is_none();
+        let mut sky = self
+            .sky
+            .take()
+            .filter(|s| s.of == (seed, self.stop) && (drift - s.at).abs() < DRIFT)
+            .unwrap_or(Sky {
+                of: (seed, self.stop),
+                // They drift one way: from the strip's one end to its other,
+                // so it lasts the stop.
+                at: drift + 0.9 * DRIFT,
+                tower: params.bake_seed[2],
+                clouds: 0,
+                heavens: 0,
+                clock: self.clock,
+            });
+        params.bake[0] = -sky.at;
+        params.bake_seed[2] = sky.tower;
+        if sky.clouds < CLOUD_SLICES {
+            let _bake = tracing::trace_span!("porthole bake").entered();
+            params.strip[0] = 0.0;
+            if first {
+                // The wave tile, the moon's face, the mist's billows and
+                // the Milky Way, which never change, the first time.
+                self.lens.bake(gpu, bytemuck::bytes_of(params), 1);
+                self.lens.bake(gpu, bytemuck::bytes_of(params), 2);
+                self.lens.bake(gpu, bytemuck::bytes_of(params), 4);
+                // The Milky Way is dear to bake, so kept on disk.
+                self.lens
+                    .bake_kept(gpu, bytemuck::bytes_of(params), 3, galaxy_file().as_deref());
             }
-            _ => {
-                let _bake = tracing::trace_span!("porthole bake").entered();
-                params.bake[0] = -drift;
-                params.strip[0] = 0.0;
-                if self.baked.is_none() {
-                    // The wave tile, the moon's face, the mist's billows and
-                    // the Milky Way, which never change, the first time.
-                    self.lens.bake(gpu, bytemuck::bytes_of(params), 1);
-                    self.lens.bake(gpu, bytemuck::bytes_of(params), 2);
-                    self.lens.bake(gpu, bytemuck::bytes_of(params), 4);
-                    // The Milky Way is dear to bake, so kept on disk.
-                    self.lens.bake_kept(
-                        gpu,
-                        bytemuck::bytes_of(params),
-                        3,
-                        galaxy_file().as_deref(),
-                    );
-                }
-                self.lens.bake(gpu, bytemuck::bytes_of(params), 0);
-                self.baked = Some((seed, self.stop, drift));
-                drift
-            }
+            let to = if hidden && !first {
+                sky.clouds + 1
+            } else {
+                CLOUD_SLICES
+            };
+            let slices = sky.clouds..to;
+            self.lens
+                .bake_slices(gpu, bytemuck::bytes_of(params), 0, slices, CLOUD_SLICES);
+            sky.clouds = to;
+        }
+        params.strip[0] = drift - sky.at;
+        // The next slice of the heavens; all of them if some are not drawn
+        // yet for this sky, or were too long ago, and show.
+        if !(0.0..0.25).contains(&(self.clock - sky.clock)) {
+            sky.heavens = 0;
+        }
+        sky.clock = self.clock;
+        let drawn = sky.heavens;
+        let slice = if drawn >= SLICES {
+            Some(Some(drawn % SLICES))
+        } else if !hidden || first {
+            Some(None)
+        } else {
+            // Once the clouds it shows are baked.
+            ((drawn + 1) * CLOUD_SLICES <= sky.clouds * SLICES).then_some(Some(drawn))
         };
-        params.bake[0] = -baked;
-        params.strip[0] = drift - baked;
-        // The next slice of the heavens; all of them when none are drawn for
-        // this sky yet, or too long ago.
-        let sky = (seed, self.stop, baked);
-        let slice = match self.ahead_of {
-            Some((of, at, slice)) if of == sky && (0.0..0.25).contains(&(self.clock - at)) => {
-                Some((slice + 1) % SLICES)
-            }
-            _ => None,
+        sky.heavens = match slice {
+            Some(None) => SLICES,
+            Some(Some(k)) if k + 1 == SLICES => SLICES,
+            Some(Some(_)) => drawn + 1,
+            None => drawn,
         };
-        self.ahead_of = Some((sky, self.clock, slice.unwrap_or(SLICES - 1)));
-        params.scene_look[0] = (slice.unwrap_or(0) * (HEAVENS[0] / SLICES)) as f32;
+        self.sky = Some(sky);
+        let from = slice.flatten().unwrap_or(0) * (HEAVENS[0] / SLICES);
+        params.scene_look[0] = from as f32;
         let with = &self.drawn_with[self.pipeline];
         let drops = self.glass.drops.len().min(params.drops.len()) as u32;
         let over: Vec<(usize, u32)> = with
@@ -1507,7 +1553,7 @@ impl Porthole {
         let shot = crate::lens::Shot {
             variant: None,
             shapes: &self.drawn,
-            ahead: Some((self.condition.index(), slice)),
+            ahead: slice.map(|slice| (self.condition.index(), slice)),
             over: &over,
         };
         self.lens
@@ -2374,6 +2420,46 @@ mod tests {
         assert_eq!(scene.stop, from + legs);
         assert_eq!(scene.condition, WEATHERS[row].condition);
         assert_eq!(scene.barometer.here, row);
+    }
+
+    /// A stop's sky drawn a slice a frame behind the mist is done before the
+    /// mist opens, and is the sky drawn at once; and one strip of clouds
+    /// lasts any stop.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn the_sky_changes_unseen() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let seed = 11;
+        for condition in [Condition::Thunderhead, Condition::Hurricane] {
+            let stop = (1..2000)
+                .find(|&k| Porthole::condition_of(seed, k) == condition)
+                .expect("a stop with it");
+            let begins = stop as f64 * HOLD;
+            let mut sliced = Porthole::new(&gpu).expect("a porthole");
+            let start = sliced.seconds_for(begins, seed);
+            sliced.frame_at(&gpu, start - 0.01, seed);
+            let mut frames = 0;
+            for k in 0..60 {
+                sliced.frame_at(&gpu, start + 0.001 + k as f64 / 60.0, seed);
+                let sky = sliced.sky.as_ref().expect("a sky");
+                if sky.clouds == CLOUD_SLICES && sky.heavens >= SLICES {
+                    frames = k + 1;
+                    break;
+                }
+            }
+            assert_eq!(frames, CLOUD_SLICES, "frames for {condition:?}");
+            let mut whole = Porthole::new(&gpu).expect("a porthole");
+            whole.seconds_for(begins, seed);
+            whole.frame_at(&gpu, start + 0.001, seed);
+            let at = sliced.sky.as_ref().expect("a sky").at;
+            for into in [15.0, HOLD - 0.1] {
+                let a = sliced.frame_at(&gpu, start + into, seed);
+                let b = whole.frame_at(&gpu, start + into, seed);
+                let off = a.iter().zip(&b).filter(|(a, b)| a != b).count();
+                assert_eq!(off, 0, "{condition:?} {into} s in");
+            }
+            assert_eq!(sliced.sky.as_ref().expect("a sky").at, at, "{condition:?}");
+        }
     }
 
     /// The Milky Way is kept as it was drawn, and a blank one, read back
