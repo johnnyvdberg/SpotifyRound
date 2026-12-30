@@ -1249,7 +1249,10 @@ mod tests {
             if !wanted.iter().any(|w| what.contains(w)) {
                 continue;
             }
-            let clock = clock.unwrap_or(0.0);
+            // `LENS_AFTER` seconds on, to see how a sight goes on.
+            let after = std::env::var("LENS_AFTER").ok();
+            let after = after.map_or(0.0, |s| s.parse().expect("seconds"));
+            let clock = clock.unwrap_or(0.0) + after;
             let draw = |scene: &mut dyn Visual, i: usize| {
                 let at = clock + i as f64 / 60.0;
                 scene.render(&gpu, at, seed, i % SLOTS).expect("a frame");

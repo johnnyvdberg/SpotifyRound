@@ -84,9 +84,9 @@ const STRIP_TOP: f32 = 0.72;
 /// its first.
 const MIST_IN: f32 = 4.0;
 const MIST_OUT: f32 = 5.0;
-/// How long before the change, and after it, it hides the whole glass: long
-/// enough for the bake.
-const HIDDEN: [f32; 2] = [0.5, 0.62];
+/// How long before the change, for when time runs back, and after it, it
+/// hides the whole glass: long enough for the bake.
+const HIDDEN: [f32; 2] = [0.75, 0.62];
 /// Where a wave's line lies clear under the glass and clear over it, field
 /// units, however it laps (`fs_wave`).
 const UNDER: f32 = -1.5;
@@ -118,8 +118,8 @@ impl Cover {
     fn over(self, left: f32, into: f32) -> f32 {
         // A sea slams on in a second and is off the glass before a swell is.
         let (comes, goes) = match self {
-            Cover::Wave(rough) if rough > 0.5 => (1.7, 3.8),
-            _ => (MIST_IN - 0.2, MIST_OUT - 0.1),
+            Cover::Wave(rough) if rough > 0.5 => (1.9, 3.8),
+            _ => (MIST_IN - 0.1, MIST_OUT - 0.1),
         };
         if left < into {
             smooth(comes, HIDDEN[0], left)
@@ -1890,7 +1890,7 @@ impl Porthole {
                     MIST_IN + into
                 };
                 // Counted from when a sea strikes.
-                wave = (line, (since - 2.6).max(0.0), rough);
+                wave = (line, (since - 2.4).max(0.0), rough);
                 drains = if left < into {
                     0.0
                 } else {
