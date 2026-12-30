@@ -1391,7 +1391,7 @@ fn lighthouse(
     let blind = turn.cos().abs().powi(40);
     // How far above and below the lamp its light reaches, in metres: further
     // as a beam comes round.
-    let tall = 27.0 + 17.0 * blind.sqrt();
+    let tall = 25.0 + 19.0 * blind.sqrt();
     let c = [turn.sin().abs().max(0.02), blind, tall, 0.0];
     let b = [turn, shown, t % 1000.0, dice.range(0.0, 100.0)];
     // The beams, as wide as the glass, round the lamp.

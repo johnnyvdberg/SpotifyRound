@@ -191,6 +191,12 @@ fn glowing() -> bool {
     return moonlit() || milky_way();
 }
 
+// Seas too calm to break (`Weather::breaking` out of their waves' reach):
+// a calm dawn's, fog's, the doldrums', a starry night's.
+fn calm() -> bool {
+    return CONDITION == 0 || CONDITION == 4 || CONDITION == 8 || CONDITION == 9;
+}
+
 fn snow() -> bool {
     return CONDITION == 10;
 }
@@ -566,8 +572,11 @@ fn sea(d: vec3<f32>) -> Sea {
         out.over = u.glint.rgb * pow(max(dot(n, h), 0.0), smooth_by) * sqrt(smooth_by) * 0.08;
     }
     // Whitecaps where the swell and the chop pile up past breaking.
-    let crest = big.w * far_big + small.w * far_small * 0.6;
-    var foam = smoothstep(0.0, 0.12, crest - u.foam.w) * (0.4 + 0.6 * small.z);
+    var foam = 0.0;
+    if (!calm()) {
+        let crest = big.w * far_big + small.w * far_small * 0.6;
+        foam = smoothstep(0.0, 0.12, crest - u.foam.w) * (0.4 + 0.6 * small.z);
+    }
     if (gale()) {
         // Foam blown into long streaks down the wind, over the backs of
         // the waves; lost in the mist as it comes over them.

@@ -531,6 +531,12 @@ impl Solar {
                 let made = pipeline(&label, "vs_streak", "fs_streak", add, &constants);
                 pipelines.insert(Pipe::WarpStreaks(k), made);
             }
+            if spool_streaks(k, usize::MAX).is_some() {
+                let constants = [("WARP", k as f64), ("SPOOLED", 1.0)];
+                let label = format!("Solar spool {name} streaks");
+                let made = pipeline(&label, "vs_streak", "fs_streak", add, &constants);
+                pipelines.insert(Pipe::SpoolStreaks(k), made);
+            }
             // Its light torn open over the next system as the jump drops
             // out: ahead of the front opaque, before everything else, and
             // writing the depth so nothing it hides is shaded; behind the

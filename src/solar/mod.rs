@@ -930,13 +930,26 @@ fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// The cells down each column of streaks (`STREAK_ROWS` in the shader).
+const STREAK_ROWS: u32 = 19;
+
+/// As [`warp_streaks`], for what streams in as the drive `drive` starts up,
+/// in `stage` of it (`spool_stage`).
+fn spool_streaks(drive: u32, stage: usize) -> Option<u32> {
+    match drive {
+        1 => Some(180 * STREAK_ROWS),
+        3 if stage >= 3 => Some(260 * STREAK_ROWS),
+        _ => None,
+    }
+}
+
 /// How many cells the streaks of the light of look `look` are drawn from, a
 /// wedge each (`vs_streak`: its layers' columns, `STREAK_ROWS` cells down
 /// each), if they are drawn apart.
 fn warp_streaks(look: u32) -> Option<u32> {
     match look {
-        1 => Some((260 + 120) * 18),
-        3 => Some((300 + 140 + 90) * 18),
+        1 => Some((260 + 120) * STREAK_ROWS),
+        3 => Some((300 + 140 + 90) * STREAK_ROWS),
         _ => None,
     }
 }

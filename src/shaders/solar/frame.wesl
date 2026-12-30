@@ -169,6 +169,8 @@ override STAGE: i32 = 4;
 // far it has risen (`warp.x`), with its start-up added over it after
 // (`fs_spool`), not the calm sky.
 override RISING: bool = false;
+// The streaks of its start-up, not of its light (`vs_streak`).
+override SPOOLED: bool = false;
 // Which of the stacked cloud layers drawn in low orbit (from 1): each a shell
 // a little higher, showing only the clouds dense enough to reach it.
 override LAYER: i32 = 1;
@@ -479,9 +481,16 @@ struct Streaks {
     bright: f32,
 };
 
-const STREAK_ROWS: u32 = 18u;
+const STREAK_ROWS: u32 = 19u;
 
 fn streak_layer(k: u32) -> Streaks {
+    if (SPOOLED) {
+        // What streams in as the drive starts up, round the next star.
+        if (WARP == 1) {
+            return Streaks(180.0, -5.0, 0.7, 5.0, vec2<f32>(0.06, 0.5), 1.6);
+        }
+        return Streaks(260.0, -2.5, 0.5, 31.0, vec2<f32>(0.03, 0.3), 0.9);
+    }
     if (WARP == 1) {
         if (k == 0u) {
             return Streaks(260.0, 10.0, 0.85, 3.0, vec2<f32>(0.05, 0.4), 1.0);
@@ -526,14 +535,24 @@ fn vs_streak(@builtin(vertex_index) index: u32, @builtin(instance_index) instanc
     let theta = (column + 0.5 + out.at.x * 0.125) / layer.count * TAU;
     let r = exp((cell.y + along * (1.0 - layer.length_) + out.at.y * layer.length_ - shifted) / 6.0);
     // At the far end of the depth mask, as the light it is over.
-    out.position = vec4<f32>(vec2<f32>(cos(theta), sin(theta)) * r, 1.0, 1.0);
+    var centre = vec2<f32>(0.0);
+    var amount = params.warp.x;
+    if (SPOOLED) {
+        let c = target_at();
+        let stages = spool_stages(params.spool.x);
+        centre = c.xy;
+        amount = params.spool.y * c.z * select(stages.z, stages.x, WARP == 1) * (1.0 - params.warp.x);
+    }
+    out.position = vec4<f32>(vec2<f32>(cos(theta), sin(theta)) * r + centre, 1.0, 1.0);
     var tint = vec3<f32>(1.0, 0.95, 0.9);
-    if (WARP == 1) {
+    if (SPOOLED && WARP == 1) {
+        tint = vec3<f32>(0.6, 0.85, 1.0);
+    } else if (WARP == 1) {
         tint = select(vec3<f32>(0.85, 0.95, 1.0), vec3<f32>(0.70, 0.90, 1.0), k == 0u);
     } else if (k < 2u) {
         tint = fold_shift(r);
     }
-    out.colour = tint * ((0.4 + h * 1.7) * layer.bright * smoothstep01(layer.fade.x, layer.fade.y, r) * params.warp.x);
+    out.colour = tint * ((0.4 + h * 1.7) * layer.bright * smoothstep01(layer.fade.x, layer.fade.y, r) * amount);
     return out;
 }
 
@@ -685,8 +704,7 @@ fn spool_effect(r: f32, theta: f32, logr: f32, around: vec2<f32>, p: f32) -> vec
         // Lumen Drift: starlight drunk in. Motes of light stream in from
         // every side to the star, a lens ring closes on it, fine rays of
         // light converge, and a blue-white corona swells round it.
-        let inward = streaks(theta, logr, 180.0, -5.0, 0.7, 5) * smoothstep01(0.06, 0.5, r);
-        colour += vec3<f32>(0.6, 0.85, 1.0) * inward * k.x * 1.6;
+        // (The motes are wedges, `vs_streak`.)
         if (STAGE >= 2) {
             let lens = mix(0.62, 0.1, k.y);
             colour += vec3<f32>(0.7, 0.9, 1.0) * bump((r - lens) / 0.008) * k.y * (1.0 - 0.6 * k.w) * 0.8;
@@ -740,8 +758,7 @@ fn spool_effect(r: f32, theta: f32, logr: f32, around: vec2<f32>, p: f32) -> vec
             colour += vec3<f32>(0.45, 0.6, 1.0) * bump(d * 0.25) * 0.25 * k.y;
         }
         if (STAGE >= 3) {
-            let shift = mix(vec3<f32>(0.85, 0.92, 1.0), vec3<f32>(1.0, 0.62, 0.42), smoothstep01(0.2, 1.1, r));
-            colour += shift * streaks(theta, logr, 260.0, -2.5, 0.5, 31) * smoothstep01(0.03, 0.3, r) * k.z * 0.9;
+            // (The stars are wedges, `vs_streak`.)
             colour += vec3<f32>(1.0, 0.97, 0.92) * exp(-r * 12.0) * (0.5 * k.z + 1.2 * k.w);
         }
     } else if (WARP == 4) {
