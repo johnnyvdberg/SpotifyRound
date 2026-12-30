@@ -126,8 +126,8 @@ fn shine(p: vec2<f32>) -> vec3<f32> {
     let d = ray(p);
     let reach = u.optics.y / max(-d.y, 1e-3);
     let at = d.xz * reach;
-    let big = wave_tile(at * u.waves.z + u.wave_shift.xy);
-    let small = wave_tile(rotate(at, 0.9) * u.waves.w + u.wave_shift.zw);
+    let big = far_waves(at * u.waves.z + u.wave_shift.xy, u.waves.z, reach);
+    let small = far_waves(rotate(at, 0.9) * u.waves.w + u.wave_shift.zw, u.waves.w, reach);
     let clear = exp(-reach * reach * 0.00006);
     let slope = big.xy * u.waves.x + rotate(small.xy, -0.9) * u.waves.y;
     let lit = smoothstep(0.22, 0.62, small.w * 0.65 + big.w * 0.35);
@@ -138,7 +138,7 @@ fn shine(p: vec2<f32>) -> vec3<f32> {
 fn glimmer(p: vec2<f32>) -> vec3<f32> {
     let d = way(p);
     let reach = u.optics.y / max(-d.y, 1e-3);
-    let small = wave_tile(rotate(d.xz * reach, 0.9) * u.waves.w + u.wave_shift.zw);
+    let small = far_waves(rotate(d.xz * reach, 0.9) * u.waves.w + u.wave_shift.zw, u.waves.w, reach);
     let clear = exp(-reach * reach * 0.00006);
     let lit = smoothstep(0.2, 0.62, small.w * 0.88 + 0.06);
     return vec3<f32>(rotate(small.xy, -0.9) * (u.waves.y * clear * 1.4), mix(0.42, lit, clear));

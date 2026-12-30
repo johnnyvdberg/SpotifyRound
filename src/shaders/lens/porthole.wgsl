@@ -536,6 +536,15 @@ fn wave_tile(at: vec2<f32>) -> vec4<f32> {
     return textureSampleLevel(waves, repeating, at, 0.0);
 }
 
+// It for the sea `scale` tiles a metre, `reach` metres off: from its smaller
+// copies once a pixel's footprint there steps over texels.
+fn far_waves(at: vec2<f32>, scale: f32, reach: f32) -> vec4<f32> {
+    let texels = reach * reach * u.optics.w * scale * ((TILE - 2.0) / 30.0 / SHARPER);
+    return textureSampleLevel(waves, repeating, at, log2(max(texels, 1.0)));
+}
+// The footprint is long but narrow: how much less than its length to go by.
+const SHARPER: f32 = 2.0;
+
 // The sea at a pixel, all but the sky it reflects: which way it reflects,
 // how much (Fresnel), the water under it, what lies over it (glitter, the
 // wake's glow), how much foam covers it and how much haze.
@@ -565,8 +574,8 @@ fn sea(d: vec3<f32>) -> Sea {
     // flat where a pixel's footprint on the sea (which grows with the
     // square of the distance, looking along it) outgrows its waves, before
     // they would shimmer.
-    let big = wave_tile(at * u.waves.z + u.wave_shift.xy);
-    let small = wave_tile(rotate(at, 0.9) * u.waves.w + u.wave_shift.zw);
+    let big = far_waves(at * u.waves.z + u.wave_shift.xy, u.waves.z, reach);
+    let small = far_waves(rotate(at, 0.9) * u.waves.w + u.wave_shift.zw, u.waves.w, reach);
     let footprint = -reach * reach * u.optics.w;
     let far_big = exp(footprint * u.waves.z);
     let far_small = exp(footprint * u.waves.w);
@@ -634,8 +643,8 @@ fn sea(d: vec3<f32>) -> Sea {
     }
     // The sea ends where it curves away, short of where the haze hides it on
     // a clear day; its edge is soft over a pixel or two.
-    let edge = 1.0 - smoothstep(0.0, 1.6 * u.frame.w * u.optics.x, down);
-    out.haze = max(1.0 - exp(-min(reach, SEA_ENDS) * u.horizon.w), 0.85 * edge);
+    let edge = clamp(reach * u.optics.w * (0.8 / 30.0) - 0.5, 0.0, 1.0);
+    out.haze = 1.0 - exp(-min(reach, SEA_ENDS) * u.horizon.w - 1.9 * edge);
     return out;
 }
 
