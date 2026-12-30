@@ -111,7 +111,7 @@ impl Kind {
     /// those made of many small ones, placed by their own vertex shaders.
     const fn quads(self) -> u32 {
         match self {
-            Kind::Stars => 1750,
+            Kind::Stars => 1200,
             Kind::Lanterns => 2 * 230,
             Kind::Burst => 1 + 96,
             Kind::Arm => 26 + 1,
@@ -992,6 +992,24 @@ fn above(low: f32, eye: &Eye) -> Option<([f32; 2], [f32; 2])> {
     Some(([0.0, (1.1 + low) * 0.5], [1.05, (1.1 - low) * 0.5]))
 }
 
+/// `shape`, which fills much of the glass, in strips across it no longer than
+/// the round glass is there: a quad's corners past the rim are not drawn.
+fn strips(shape: Shape) -> impl Iterator<Item = Shape> {
+    const STRIPS: usize = 6;
+    // The bevel shows a little past the rim.
+    const RIM: f32 = 1.055;
+    let [left, low, right, high] = shape.area;
+    let at = move |i: usize| low + (high - low) * i as f32 / STRIPS as f32;
+    (0..STRIPS).filter_map(move |i| {
+        let (low, high) = (at(i), at(i + 1));
+        // Where it comes nearest the middle, the glass is widest.
+        let near = 0f32.clamp(low, high);
+        let wide = (RIM * RIM - near * near).max(0.0).sqrt();
+        let area = [left.max(-wide), low, right.min(wide), high];
+        (area[0] < area[2]).then_some(Shape { area, ..shape })
+    })
+}
+
 /// The stars: all of the sky.
 pub fn stars(eye: &Eye) -> Option<(Kind, Shape)> {
     let (middle, half) = above(0.0, eye)?;
@@ -1085,14 +1103,16 @@ fn sunbeams(
     ) else {
         return;
     };
-    if let Some(shape) = eye.shape(
+    if let Some(mut shape) = eye.shape(
         middle,
         half,
         [rift[0], rift[1], horizon[1], shown],
         [dice.range(0.0, 100.0), t % 1000.0, 0.0, 0.0],
         [0.0; 4],
     ) {
-        out.push((Kind::Beams, shape));
+        // Where it fades out by, whatever strip.
+        shape.b[2] = shape.area[1];
+        out.extend(strips(shape).map(|s| (Kind::Beams, s)));
     }
 }
 
@@ -1112,7 +1132,7 @@ fn rainbow(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kin
         [dice.range(0.0, 100.0), 0.0, 0.0, 0.0],
         [0.0; 4],
     ) {
-        out.push((Kind::Bow, shape));
+        out.extend(strips(shape).map(|s| (Kind::Bow, s)));
     }
 }
 
@@ -1460,7 +1480,7 @@ fn fireball(age: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) 
         [since, 3.4, dice.range(0.0, 100.0), horizon[1]],
         [from[0] + path[0] * g, from[1] + path[1] * g, g, flare],
     ) {
-        out.push((Kind::Fireball, shape));
+        out.extend(strips(shape).map(|s| (Kind::Fireball, s)));
     }
     // Pieces breaking off it, falling behind and below, glowing out.
     for i in 0..9 {
@@ -2697,6 +2717,29 @@ mod tests {
                 }
                 let big: Vec<_> = planned.iter().filter(|p| p.sight == Sight::Ship).collect();
                 assert!(big.len() <= 1);
+            }
+        }
+    }
+
+    #[test]
+    fn strips_leave_out_only_what_is_past_the_rim() {
+        let whole = Shape {
+            area: [-1.05, -0.5, 1.05, 1.1],
+            ..Shape::default()
+        };
+        let cut: Vec<Shape> = strips(whole).collect();
+        for i in 0..=100 {
+            for j in 0..=100 {
+                let p = [i as f32 * 0.021 - 1.05, j as f32 * 0.015995 - 0.4999];
+                let held = cut
+                    .iter()
+                    .filter(|s| {
+                        let [x0, y0, x1, y1] = s.area;
+                        (x0..=x1).contains(&p[0]) && (y0..y1).contains(&p[1])
+                    })
+                    .count();
+                let inside = p[0].hypot(p[1]) < 1.05;
+                assert!(held <= 1 && (held == 1 || !inside), "{p:?} in {held}");
             }
         }
     }

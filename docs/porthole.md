@@ -68,45 +68,53 @@ stop's weather and position, and each sight as it was first seen. A tap outside 
 
 ## How it is drawn
 
-- **The sky.** The gradient, the sun or the moon (its face baked once, lit for its phase) and
-  their glow are worked out each frame; the clouds come from a wide strip baked again each stop
-  and as they drift, the stars from a hash. The thunderhead is part of the cloud strip: a column
-  heaped with rounded billows (a cellular pattern, so the light catches each heap) flaring into
-  an anvil. The Milky Way is baked once, in detail (many octaves of noise for its star clouds and
-  dust, and its own faint stars at about a pixel of the frame to a texel), and kept on disk under
-  the user's cache directory, named for the shader that made it, so it is baked once per shader
-  change rather than at every start (`SPOTIFY_ROUND_BAKE_CACHE=0` turns the keeping off); the
-  frame reads it with one lookup. Snow is drawn over the view, three depths of flakes from a
-  hash.
-- **The sea.** Each pixel's view ray meets the sea plane; four rounded wave trains and a small
-  baked tile of ripples give its slope, which reflects the sky, the sun's or moon's glitter and,
-  where it is steep enough for the weather, foam; haze thickens towards the horizon.
-- **The glass.** Up to 64 raindrops and their streaks run down it, simulated on the CPU; each
-  square of an 8 × 8 grid has a bit for each that reaches it. A pixel under a drop sees the scene
-  at a bent view, the scene upside down in it.
+- **The heavens.** The gradient, the sun's glow, the clouds and the aurora change too slowly to
+  show from one frame to the next, so they are drawn ahead into a wide strip by bearing and
+  elevation, a slice of it a frame. The clouds' shapes come from another strip, baked again each
+  stop and as they drift; the thunderhead is part of it, a column heaped with rounded billows (a
+  cellular pattern, so the light catches each heap) flaring into an anvil.
+- **The sky.** The frame reads the heavens once, and adds the sun's disc, the moon (its face
+  baked once, lit for its phase), lightning and the Milky Way. That is baked once, in detail (many
+  octaves of noise for its star clouds and dust, and its own faint stars at about a pixel of the
+  frame to a texel), and kept on disk under the user's cache directory, named for the shader that
+  made it, so it is baked once per shader change rather than at every start
+  (`SPOTIFY_ROUND_BAKE_CACHE=0` turns the keeping off).
+- **The stars.** 1,200 strewn over the sky ahead, a quad each, no larger than it shows, in the
+  sights' layer: under every sight, dimmed by the clouds before them, hidden by the moon.
+- **The sea.** Each pixel's view ray meets the sea plane; two layers of a small repeating tile of
+  waves, the swell and the chop across it, give its slope, which reflects the heavens, the sun's
+  or moon's glitter and, where it is steep enough for the weather, foam; haze thickens towards
+  the horizon.
+- **The glass.** The sea and the sky are drawn apart, each up to the horizon, and the window's
+  rim over them as a thin ring. Raindrops, simulated on the CPU, are a quad each, the scene drawn
+  again in it, bent and upside down. The rain's streaks and the snow's flakes are small quads too.
+- **The mist.** Laid over all of it: two layers of baked billows drifting apart, the sun or the
+  moon glowing through. Where it is solid the view behind is not drawn, and as it closes in the
+  sea is smoothed and the gale's streaks fade out, which it would hide.
 - **The sights.** Before the view, the sights are drawn into a layer of their own: every moving
   part (a bird, a back, a splash, a ship, a streak) is a quad over the part of the glass it covers,
   posed on the CPU from simple curves of the clock, and drawn by its kind's own small pipeline.
   A firework's sparks, the lanterns and the kraken's arms are many small quads each, placed by
-  vertex shaders of their own, so the empty glass between them costs nothing. What shines over the
-  sea lies on the same waves the view draws.
-  The view reads the layer once, at the point the glass bends its pixel to, so drops refract the
-  sights and the mist hides them. The landmarks on the horizon and their reflections are drawn
-  this way too.
+  vertex shaders of their own, so the empty glass between them costs nothing. A large sight is
+  several shapes, none larger than what it shows: the volcano is its glow, its ash, its mountain
+  and its light in the sea. What shines over the sea lies on the same waves the view draws.
+  The view reads the layer once, only in the band of the glass the shapes are in, at the point the
+  glass bends its pixel to, so drops refract the sights and the mist hides them. The landmarks on
+  the horizon and their reflections are drawn this way too.
 
 ## Cost
 
-One draw for the sights' layer, then one for the view, from one uniform block, only the round
-panel shaded.
+- **A pipeline a part.** Each part's shader is specialised to the condition and to what of it is
+  in view at that hour (the sun's disc, the moon, the stars, the gale's lightning or green
+  water); a frame takes those with the least that covers it. What decides a part's cost on the
+  V3D is its instructions, and whether it keeps to 32 registers, past which it runs two threads
+  instead of four; `deploy/v3d-shaderdb/baseline.txt` has both for every shader.
+- **A pipeline a kind of sight,** each shading only the quads of its kind into a half-float
+  layer; at most 32 shapes a frame. With nothing in it the layer is not drawn again.
+- **Baked once.** The wave tile, the moon's face, the mist's billows and the Milky Way.
 
-- **A pipeline a view.** The view's shader is specialised to each condition and to what of it is
-  in view at that hour (the sun's disc, the moon, the stars, drops, the mist, the aurora, the
-  gale's lightning or green water); a frame takes the one with the least that covers it. Forty
-  pipelines, 677 to 1221 instructions on the V3D, none spilling.
-- **A pipeline a kind of sight.** Thirteen, from 78 instructions (a streak) to 857 (the
-  landmarks), each shading only the quads of its kind into a half-float layer the view then
-  reads; at most 32 shapes a frame. With no sight on the glass the layer is not drawn again.
-- **Baked.** The clouds' strip each stop, the wave tile and the moon's face once.
+What did not pay: branches round small parts of a pixel's work. Geometry that leaves the pixels out
+does.
 
 `cargo test --release lens::tests::frame_time -- --ignored` times it with the other lens scenes;
 `porthole::tests::previews` writes each condition, a day, the mists and every sight to

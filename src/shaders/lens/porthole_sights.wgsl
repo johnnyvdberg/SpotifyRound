@@ -63,14 +63,22 @@ struct StarVarying {
     @location(2) @interpolate(flat) behind: vec2<f32>,
 };
 
+// The `n`th of a row of numbers in 0..1 with nothing to do with each other
+// (PCG): `hash21` is not up to neighbours in one row.
+fn strewn(n: u32) -> f32 {
+    let state = n * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return f32(((word >> 22u) ^ word) >> 8u) / 16777216.0;
+}
+
 // The stars, a quad each, no larger than it shows: strewn evenly over a
 // stereographic map of the sky ahead, from the horizon to above the glass,
 // most of them faint. The moon hides those behind it.
 @vertex
 fn vs_star(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> StarVarying {
-    let n = f32(i % MANY);
-    let h = hash22(vec2<f32>(n, 3.0));
-    let g = hash22(vec2<f32>(n, 71.0));
+    let n = (i % MANY) * 4u;
+    let h = vec2<f32>(strewn(n), strewn(n + 1u));
+    let g = vec2<f32>(strewn(n + 2u), strewn(n + 3u));
     // The tangent of half its angle from overhead.
     let r = sqrt(mix(0.1975, 1.0, h.x));
     let az = (h.y - 0.5) * 1.2;
@@ -797,7 +805,7 @@ fn fs_sight_bow(in: SightVarying) -> @location(0) vec4<f32> {
 }
 
 // The sun's shafts (`a`: the rift they fan out from and the horizon's
-// height, on the level glass, how strong; `b`: a seed, seconds): bright and
+// height, on the level glass, how strong; `b`: a seed, seconds, its lower edge): bright and
 // dark by their bearing from the rift, and where they come down, the sea
 // shining.
 @fragment
@@ -818,14 +826,16 @@ fn fs_sight_beams(in: SightVarying) -> @location(0) vec4<f32> {
     let over = p.y - s.a.z;
     if (over >= 0.0) {
         // Brightest up in the rift, dimming down through the air.
-        let light = spread * (shaft * (0.50 + 0.85 * over) + 0.25 * over * over);
+        let ends = smoothstep(0.0, 0.16, f.y - s.b.z);
+    let light = spread * (shaft * (0.50 + 0.85 * over) + 0.25 * over * over);
         return vec4<f32>(gold * light * s.a.w, gloom);
     }
     // The light lying on the sea: a bright line far off, breaking into
     // sparkle nearer.
     let sparkle = glimmer(f).z;
-    let light = spread * (0.08 + shaft) * (exp(over * 14.0) * 0.9 + sparkle * sparkle * exp(over * 3.2) * 2.0) * runs_out(f, s);
-    return vec4<f32>(gold * light * s.a.w, gloom * runs_out(f, s));
+    let ends = smoothstep(0.0, 0.16, f.y - s.b.z);
+    let light = spread * (0.08 + shaft) * (exp(over * 14.0) * 0.9 + sparkle * sparkle * exp(over * 3.2) * 2.0) * ends;
+    return vec4<f32>(gold * light * s.a.w, gloom * ends);
 }
 
 // A volcano in eruption on the horizon (`a`: its bearing, half its width in
@@ -1379,7 +1389,7 @@ fn fs_sight_lighthouse(in: SightVarying) -> @location(0) vec4<f32> {
     let blind = s.c.y;
     if (q.y < 0.0) {
         // The lamp's light on the water.
-        let sea_ = shine(f);
+        let sea_ = glimmer(f);
         let x = (q.x - LAMP.x + sea_.x * 30.0) / (4.5 - q.y * 0.22);
         let light = exp(-x * x) * (0.1 + 1.3 * sea_.z * sea_.z) * exp(q.y * 0.075) * smoothstep(-21.0, -14.0, q.y);
         return vec4<f32>(vec3<f32>(1.0, 0.85, 0.55) * light * (0.40 + 1.2 * blind) * s.b.y, 0.0);
