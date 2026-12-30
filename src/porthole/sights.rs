@@ -9,8 +9,8 @@
 //! sight costs pixels only where it is and no pipeline holds every kind.
 
 use super::{
-    Condition, DAWN, DUSK, EYE, HOLD, LENS, MIDDAY, MIST_IN, MIST_OUT, MORNING, NIGHT, SUN_RADIUS,
-    WAY, direction, on_level, rolled, scale3,
+    Condition, DAWN, DUSK, EYE, HOLD, LENS, MIDDAY, MIST_IN, MIST_OUT, MORNING, NIGHT, SLIDES,
+    SUN_RADIUS, WAY, direction, on_level, rolled, scale3,
     settings::{Often, Showings},
 };
 use crate::lens::{Dice, smooth};
@@ -265,22 +265,13 @@ fn seldom(sight: Sight) -> f32 {
 }
 
 impl Sight {
-    /// How long it lasts at the most, if it is sailed past; the others last
-    /// as long as they are given.
+    /// How long it is there at the most: what the ship sails past until it is
+    /// past, the others as long as they are given.
     pub fn lasts(self) -> f32 {
-        let about = ABOUT.iter().find(|a| a.sight == self);
-        match about.map(|a| &a.length) {
-            Some(Lasts::Between(_, longest)) if self.sailed_past() || self == Sight::Turtle => {
-                *longest
-            }
+        match ABOUT.iter().find(|a| a.sight == self).map(|a| &a.length) {
+            Some(Lasts::Passing(_, longest)) => *longest,
             _ => HOLD as f32,
         }
-    }
-
-    /// Whether it comes in at one side of the glass and goes out at the
-    /// other, by the ship's own way.
-    fn sailed_past(self) -> bool {
-        matches!(self, Sight::Floe | Sight::Bottle | Sight::IceTower)
     }
 
     /// Whether it flashes or streaks, which would strobe with time run fast.
@@ -321,6 +312,9 @@ struct About {
 #[derive(Clone, Copy)]
 enum Lasts {
     Between(f32, f32),
+    /// Likewise, but it lies in the water and the ship sails past it, in at
+    /// one side of the glass and out at the other: all of that or none.
+    Passing(f32, f32),
     Stop,
 }
 
@@ -469,7 +463,7 @@ const ABOUT: [About; 40] = [
         conditions: COLD,
         when: DAYLIGHT,
         weight: 1.6,
-        length: Lasts::Between(78.0, 84.0),
+        length: Lasts::Passing(78.0, 84.0),
         big: true,
     },
     About {
@@ -606,7 +600,7 @@ const ABOUT: [About; 40] = [
         conditions: WARM,
         when: DAYLIGHT,
         weight: 1.0,
-        length: Lasts::Between(11.0, 14.0),
+        length: Lasts::Passing(11.0, 14.0),
         big: false,
     },
     About {
@@ -683,7 +677,7 @@ const ABOUT: [About; 40] = [
         conditions: COLD,
         when: DAYLIGHT,
         weight: 1.5,
-        length: Lasts::Between(30.0, 38.0),
+        length: Lasts::Passing(30.0, 38.0),
         big: true,
     },
     // The rare.
@@ -740,7 +734,7 @@ const ABOUT: [About; 40] = [
         conditions: WARM,
         when: DAYLIGHT,
         weight: 0.15,
-        length: Lasts::Between(12.0, 15.0),
+        length: Lasts::Passing(12.0, 15.0),
         big: false,
     },
 ];
@@ -799,16 +793,13 @@ pub fn plan(
     // however little else suits a storm.
     let mut suited: Vec<(&About, f32)> = Vec::new();
     for about in ABOUT.iter().filter(suits) {
-        if !matches!(about.length, Lasts::Between(..)) || about.big && filled {
+        if matches!(about.length, Lasts::Stop) || about.big && filled {
             continue;
         }
         let often = showings.sight(about.sight);
-        let chance = match often {
-            Often::Rare => 0.3 * seldom(about.sight),
-            _ => often.chance(seldom(about.sight)),
-        };
+        let chance = often.chance(seldom(about.sight));
         if chance >= 1.0 || dice.next() < chance {
-            suited.push((about, often.chance(0.33) * 3.0 * about.weight));
+            suited.push((about, often.times() * about.weight));
         }
     }
     let mut wanted = 2 + (dice.next() * 3.0) as usize;
@@ -828,17 +819,16 @@ pub fn plan(
             pick -= weight;
         }
         let (about, _) = suited.remove(chosen);
-        let Lasts::Between(shortest, longest) = about.length else {
-            continue;
+        let (shortest, longest, sailed) = match about.length {
+            Lasts::Between(shortest, longest) => (shortest, longest, false),
+            Lasts::Passing(shortest, longest) => (shortest, longest, true),
+            Lasts::Stop => continue,
         };
         // Those the ship sails past need the time for it, so start in time.
-        let sailed = about.sight.sailed_past();
-        let start = if sailed { at.min(close - shortest) } else { at };
-        let start = if about.big {
-            start.max(big_until)
-        } else {
-            start
-        };
+        let mut start = if sailed { at.min(close - shortest) } else { at };
+        if about.big {
+            start = start.max(big_until);
+        }
         let length = dice.range(shortest, longest).min(close - start);
         if length < shortest * if sailed { 1.0 } else { 0.5 } {
             continue;
@@ -892,7 +882,7 @@ impl Planned {
             Sight::Albatross => albatross(age, self.length, &mut dice, eye, out),
             Sight::Gannets => gannets(age, self.length, &mut dice, eye, out),
             Sight::SunDogs => sun_dogs(shown, look.sun, eye, out),
-            Sight::Floe => floe(age, self.length, &mut dice, eye, out),
+            Sight::Floe => floe(age, &mut dice, eye, out),
             Sight::Breach => breach(age, &mut dice, eye, out),
             Sight::Waterspout => waterspout(age, self.length, t, &mut dice, eye, out),
             Sight::GreenFlash => green_flash(look.sun, eye, out),
@@ -1226,7 +1216,6 @@ fn ice_tower(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(K
     let z = dice.range(230.0, 280.0) / NEAR;
     let height = dice.range(62.0, 76.0);
     let half = dice.range(75.0, 90.0);
-    let _ = dice.sign();
     let Some((level, k)) = eye.see([passed(age, length), -EYE, z]) else {
         return;
     };
@@ -1258,6 +1247,8 @@ fn ghost_ship(
     let size = 62.0;
     let shown = smooth(0.0, 14.0, age) * smooth(length, length - 14.0, age);
     let x = crossing(reach(z) * 0.45, way, age / length);
+    let rolls = 0.030 * (t * 0.55).sin() + 0.012;
+    let burns = 0.86 + 0.14 * (t * 1.3 + 2.0 * (t * 0.7).sin()).sin();
     let Some((level, k)) = eye.see([x, -EYE + 1.5 * (t * 0.5).sin(), z]) else {
         return;
     };
@@ -1266,7 +1257,7 @@ fn ghost_ship(
         [size * 0.72 * k, size * 0.86 * k],
         [level[0], level[1], k, 0.0],
         [way, shown, size, t % 1000.0],
-        [dice.range(0.0, 100.0), 0.0, 0.0, 0.0],
+        [dice.range(0.0, 100.0), rolls, burns, 0.0],
     ) {
         out.push((Kind::Ghost, shape));
     }
@@ -1467,7 +1458,6 @@ fn lighthouse(
     const NEAR: f32 = 1.5;
     let z = dice.range(190.0, 240.0) / NEAR;
     let shown = smooth(0.0, 8.0, age) * smooth(length, length - 8.0, age);
-    let _ = dice.sign();
     // The ship sails past it, no further off to a side than it has faded by.
     let x = passed(age, length).clamp(-reach(z) * 1.6, reach(z) * 1.6);
     let Some((level, k)) = eye.see([x, -EYE, z]) else {
@@ -1482,7 +1472,9 @@ fn lighthouse(
     // How far above and below the lamp its light reaches, in metres: further
     // as a beam comes round.
     let tall = 25.0 + 19.0 * blind.sqrt();
-    let c = [turn.sin().abs().max(0.02), blind, tall, 0.0];
+    // How much the beam to the right comes this way; the other as much goes.
+    let comes = turn.cos() * turn.sin().signum();
+    let c = [turn.sin().abs().max(0.02), blind, tall, comes];
     let b = [turn, shown, t % 1000.0, dice.range(0.0, 100.0)];
     // The beams, as wide as the glass, round the lamp.
     let lamp = level[1] + 46.5 * k;
@@ -1861,8 +1853,8 @@ fn turtle(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind
     }
 }
 
-/// A shark's fin cutting along beside the ship, now ahead, now behind, a ripple at its
-/// foot, the body under the water.
+/// A shark's fin cutting along beside the ship, now ahead, now behind, a
+/// ripple at its foot, the body under the water.
 fn shark_fin(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let z = dice.range(12.0, 22.0);
     let centre = dice.range(-0.15, 0.15) * reach(z);
@@ -1870,9 +1862,6 @@ fn shark_fin(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(K
     let period = dice.range(22.0, 30.0);
     let a = age / period * std::f32::consts::TAU;
     let x = centre + across * a.sin();
-    // It keeps up with the ship, falling back and coming on again, so it
-    // always swims the one way.
-    let way = 1.0;
     // Sinking at its start and end.
     let up = smooth(0.0, 4.0, age) * smooth(length, length - 4.0, age);
     if up < 0.05 {
@@ -1880,7 +1869,8 @@ fn shark_fin(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(K
     }
     Body {
         length: 3.0,
-        way,
+        // It keeps up with the ship, falling back and coming on again.
+        way: 1.0,
         dark: 0.9,
         fin: 0.16 * up,
         deep: 0.15,
@@ -2306,9 +2296,6 @@ fn splash(
 /// where they go back in.
 fn dolphins(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let n = 3 + (dice.next() * 4.0) as usize;
-    // Racing the ship, so they always go its way.
-    let _ = dice.sign();
-    let way = 1.0;
     let z = dice.range(25.0, 55.0);
     let across = reach(z) * 1.2;
     for _ in 0..n {
@@ -2316,13 +2303,14 @@ fn dolphins(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Ki
         let period = dice.range(2.4, 3.4);
         let phase = dice.range(0.0, period);
         let size = dice.range(2.0, 2.6);
-        let x = lane[0] + crossing(across, way, age / length);
+        let x = lane[0] + crossing(across, 1.0, age / length);
         let airborne = 1.1;
         let into = (age + phase) % period;
         if into < airborne {
             Body {
                 length: size,
-                way,
+                // Racing the ship.
+                way: 1.0,
                 dark: 0.65,
                 fin: 0.14,
                 deep: 0.0,
@@ -2332,7 +2320,7 @@ fn dolphins(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Ki
         let since = into - airborne;
         if (0.0..1.0).contains(&since) {
             splash(
-                [x + way * size * 0.9, lane[1]],
+                [x + size * 0.9, lane[1]],
                 since,
                 [1.0, 0.7, 1.0],
                 eye.haze(lane[1]),
@@ -2346,16 +2334,14 @@ fn dolphins(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Ki
 /// A whale off the beam: it blows, rolls its back through, blows again,
 /// and sounds, its flukes raised.
 fn whale(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
-    // Going the ship's way, a little slower.
-    let _ = dice.sign();
-    let way = 1.0;
     let z = dice.range(70.0, 150.0);
     let x0 = dice.range(-0.1, 0.6) * reach(z);
     let size = dice.range(12.0, 16.0);
+    // Going the ship's way, a little slower.
     let x = x0 - 0.35 * WAY * age;
     let body = Body {
         length: size,
-        way,
+        way: 1.0,
         dark: 0.85,
         fin: 0.035,
         deep: 0.06,
@@ -2366,7 +2352,7 @@ fn whale(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind,
         let since = age - at;
         if (0.0..5.0).contains(&since) {
             splash(
-                [x + way * size * 0.3, z],
+                [x + size * 0.3, z],
                 since,
                 [6.0, 1.0, 2.0],
                 eye.haze(z),
@@ -2520,7 +2506,7 @@ fn sun_dogs(shown: f32, sun: [f32; 3], eye: &Eye, out: &mut Vec<(Kind, Shape)>) 
 
 /// A floe drifting by close aboard with seals or penguins on it, one
 /// sliding off into the sea as it passes.
-fn floe(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
+fn floe(age: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let penguins = if dice.next() < 0.5 { 0.0 } else { 1.0 };
     let z = dice.range(22.0, 40.0);
     let half = dice.range(4.0, 7.0);

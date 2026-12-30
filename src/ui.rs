@@ -1263,7 +1263,7 @@ mod preview {
         save(&window, &soft, "13-porthole-barometer");
         window.global::<Idle>().set_barometer_page(1);
         save(&window, &soft, "13-porthole-logbook");
-        window.set_porthole_settings(&crate::porthole::settings_page());
+        window.set_porthole_settings(&crate::porthole::settings::Settings::default().rows());
         window.global::<Idle>().set_barometer_page(2);
         save(&window, &soft, "13-porthole-settings");
         window.global::<Idle>().set_barometer_page(0);

@@ -1,5 +1,7 @@
-import { Pointer, Theme } from "../theme.slint";
+import { Theme } from "../theme.slint";
 import { Idle } from "../state.slint";
+import { DialArea } from "../components/dial_area.slint";
+import { TapArea } from "../components/tap_area.slint";
 
 // A row of the settings: its name and a word on it, and its options side by
 // side, the one it is set to filled; under the name where they are many.
@@ -84,12 +86,11 @@ component SettingLine inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            TouchArea {
+            TapArea {
                 // Taller than it looks, to hit it easily.
                 y: -10px;
                 height: 66px;
-                mouse-cursor: Pointer.plain;
-                clicked => { root.chosen(k); }
+                tapped => { root.chosen(k); }
             }
         }
     }
@@ -104,8 +105,8 @@ component SettingLine inherits Rectangle {
 }
 
 // The porthole's barometer, logbook and settings, which a long press on the
-// porthole opens. The barometer: a brass dial with a cream face, the weathers round
-// it and its needle on the one the ship is in. The dial turns with a finger
+// porthole opens. The barometer: a brass dial with a cream face, the
+// weathers round it and its needle on the one the ship is in. The dial turns with a finger
 // taken round it, and clicks to the nearest weather; a tap on the face sails into the weather at the top,
 // on to the next stop that has it. The logbook: the ship's stops and the
 // sights seen, the latest at the foot of the page. The settings: a list,
@@ -118,35 +119,14 @@ export component Barometer inherits Rectangle {
     visible: Idle.charting && Idle.scene == 5 && Idle.weathers.length > 0;
 
     private property <int> count: Idle.weathers.length;
-    // The weather at the top of the dial, counted on round it without
-    // wrapping, so the dial turns the short way past the last.
-    private property <int> pick: 0;
-    private property <int> shown: Math.mod(Math.mod(root.pick, max(1, root.count)) + root.count, max(1, root.count));
+    private property <int> shown: dial.shown;
     private property <int> ahead: Idle.weathers[root.shown].ahead;
 
-    // How far round the finger has taken the dial while it is down, degrees
-    // clockwise, and where it was last. The dial goes with it, and clicks to
-    // the nearest weather once it lets go.
-    private property <float> turned: 0;
-    private property <float> last-angle: 0;
-    private property <bool> dragged: false;
-    private property <float> turn: root.pick - root.turned * root.count / 360;
-    animate turn { duration: root.tracking ? 0ms : 220ms; easing: ease-out; }
-
-    // The angle of a point round the dial's middle, degrees.
-    pure function angle-of(x: length, y: length) -> float {
-        return Math.atan2((y - root.cy) / 1px, (x - root.cx) / 1px) / 1deg;
-    }
-
-    private property <length> start-x: 0;
-    private property <length> start-y: 0;
-    private property <bool> tracking: false;
-    private property <length> slop: 14px;
+    private property <float> turn: dial.turn;
 
     in property <bool> open: Idle.charting;
     changed open => {
-        root.pick = Idle.weather;
-        root.turned = 0;
+        dial.show(Idle.weather);
         Idle.barometer-page = 0;
     }
 
@@ -507,65 +487,25 @@ export component Barometer inherits Rectangle {
         background: root.brass.with-alpha(0.6);
     }
 
-    // A drag round the dial turns it; a tap on a tab changes page, one on the face
-    // sails, one on the page does nothing, one elsewhere closes.
-    TouchArea {
-        mouse-cursor: Pointer.plain;
-        pointer-event(event) => {
-            if (event.kind == PointerEventKind.down) {
-                if (event.button != PointerEventButton.left) { return; }
-                root.start-x = self.mouse-x;
-                root.start-y = self.mouse-y;
-                root.last-angle = root.angle-of(self.mouse-x, self.mouse-y);
-                root.turned = 0;
-                root.dragged = false;
-                root.tracking = true;
-            } else if (event.kind == PointerEventKind.up) {
-                if (!root.tracking) { return; }
-                root.tracking = false;
-                root.pick -= Math.round(root.turned * root.count / 360);
-                root.turned = 0;
-                if (root.dragged) { return; }
-                if (self.mouse-y > root.tabs-y - 20px && self.mouse-y < root.tabs-y + 60px
-                    && Math.abs(self.mouse-x - root.cx) < 300px) {
-                    Idle.barometer-page = self.mouse-x < root.cx - 100px ? 0 : (self.mouse-x < root.cx + 100px ? 1 : 2);
-                    return;
-                }
-                if (Idle.barometer-page >= 1) {
-                    if (self.mouse-x > 190px && self.mouse-x < 890px && self.mouse-y > 150px && self.mouse-y < 870px) {
-                        return;
-                    }
-                } else {
-                    let rx = self.mouse-x - root.cx;
-                    let ry = self.mouse-y - root.cy;
-                    if (rx * rx + ry * ry < root.face-r * root.face-r) {
-                        if (root.ahead > 0) {
-                            Idle.order(0, root.shown);
-                        } else {
-                            return;
-                        }
-                    }
-                }
-                Idle.charting = false;
-            } else if (event.kind == PointerEventKind.cancel) {
-                root.tracking = false;
-                root.turned = 0;
+    // A tap on a tab changes page, one on the face sails, one on the page does
+    // nothing, one elsewhere closes.
+    dial := DialArea {
+        cx: root.cx;
+        cy: root.cy;
+        count: root.count;
+        turns: Idle.barometer-page == 0;
+        tapped(x, y) => {
+            if (y > root.tabs-y - 20px && y < root.tabs-y + 60px && Math.abs(x - root.cx) < 300px) {
+                Idle.barometer-page = x < root.cx - 100px ? 0 : (x < root.cx + 100px ? 1 : 2);
+                return;
             }
-        }
-        moved => {
-            if (!root.tracking) { return; }
-            if (Math.abs(self.mouse-x - root.start-x) > root.slop || Math.abs(self.mouse-y - root.start-y) > root.slop) {
-                root.dragged = true;
+            if (Idle.barometer-page >= 1) {
+                if (x > 190px && x < 890px && y > 150px && y < 870px) { return; }
+            } else if (self.within(x, y, root.face-r)) {
+                if (root.ahead <= 0) { return; }
+                Idle.order(0, root.shown);
             }
-            let rx = (self.mouse-x - root.cx) / 1px;
-            let ry = (self.mouse-y - root.cy) / 1px;
-            let at = root.angle-of(self.mouse-x, self.mouse-y);
-            // Not close by the middle, where a finger's breadth is half a turn.
-            if (Idle.barometer-page == 0 && root.dragged && rx * rx + ry * ry > 6400) {
-                // The short way round from where it was.
-                root.turned += Math.mod(at - root.last-angle + 540, 360) - 180;
-            }
-            root.last-angle = at;
+            Idle.charting = false;
         }
     }
 
@@ -578,7 +518,6 @@ export component Barometer inherits Rectangle {
         height: 720px;
         border-radius: 6px;
         background: root.paper;
-        clip: true;
 
         Text {
             y: 26px;

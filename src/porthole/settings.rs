@@ -52,23 +52,28 @@ pub enum Often {
 }
 
 impl Often {
-    /// What it makes of a chance: none, less than a third, itself, thrice.
-    pub fn chance(self, usual: f32) -> f32 {
+    /// How many times as often as it comes by itself.
+    pub fn times(self) -> f32 {
         match self {
             Often::Off => 0.0,
-            Often::Rare => usual * 0.3,
-            Often::Normal => usual,
-            Often::Often => (usual * 3.0).min(1.0),
+            Often::Rare => 0.3,
+            Often::Normal => 1.0,
+            Often::Often => 3.0,
         }
     }
 
-    /// What it makes of the time between two of something; none when off.
-    pub fn apart(self) -> Option<f32> {
+    /// What it makes of a chance.
+    pub fn chance(self, usual: f32) -> f32 {
+        (usual * self.times()).min(1.0)
+    }
+
+    /// What it makes of the time between two of something: endless when off.
+    pub fn apart(self) -> f32 {
         match self {
-            Often::Off => None,
-            Often::Rare => Some(3.0),
-            Often::Normal => Some(1.0),
-            Often::Often => Some(0.5),
+            Often::Off => f32::INFINITY,
+            Often::Rare => 3.0,
+            Often::Normal => 1.0,
+            Often::Often => 0.5,
         }
     }
 }
@@ -467,9 +472,7 @@ struct Wall {
 }
 
 fn local_time() -> Wall {
-    let since = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
+    let since = crate::diagnostics::unix_now() as i64;
     #[cfg(target_os = "linux")]
     {
         let mut at = std::mem::MaybeUninit::<libc::tm>::uninit();

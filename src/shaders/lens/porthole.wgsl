@@ -30,7 +30,8 @@ struct Params {
     // the haze's density a metre.
     zenith: vec4<f32>,
     horizon: vec4<f32>,
-    // The glow round the sun, and the sea's own colour under the surface.
+    // The glow round the sun; the sea's own colour under the surface, and how
+    // far over the horizon the far seas heave, a sine.
     glow: vec4<f32>,
     water: vec4<f32>,
     // The clouds: shaded and lit colours; the direction the light on them
@@ -76,8 +77,8 @@ struct Params {
     // The bolt: points along it, bearing and sine of elevation, two each,
     // from the cloud base down to the sea.
     bolt: array<vec4<f32>, 8>,
-    // A lighthouse on the horizon (in fog): its bearing, which way its
-    // beam points (0 at the ship), and how bright it shows.
+    // A lighthouse on the horizon (in fog): its bearing, how far across the
+    // view its beam points, how bright it shows, and how far at the ship.
     beacon: vec4<f32>,
     // The first column of the heavens drawn this frame; the aurora's strength, how much ships' lamps show, seconds.
     scene_look: vec4<f32>,
@@ -203,6 +204,13 @@ fn glowing() -> bool {
 // its whitecaps the compiler finds it four threads, which run slower.
 fn calm() -> bool {
     return CONDITION == 0 || CONDITION == 4 || CONDITION == 8;
+}
+
+// Seas whose far crests stand over the horizon (`water.w`): those of a wind
+// of force 4 and up.
+fn heaving() -> bool {
+    return CONDITION == 1 || CONDITION == 2 || CONDITION == 3 || CONDITION == 6
+        || CONDITION == 10 || CONDITION == 12 || CONDITION == 13;
 }
 
 fn snow() -> bool {
@@ -498,13 +506,9 @@ fn aurora(az: f32, e: f32) -> vec3<f32> {
 // round to the ship.
 fn beacon(az: f32, e: f32) -> vec3<f32> {
     let off = vec2<f32>(az - u.beacon.x, e - 0.008);
-    let side = sin(u.beacon.y);
-    let toward = cos(u.beacon.y);
+    let side = u.beacon.y;
+    let toward = u.beacon.w;
     let r = length(off);
-    // The banks drifting by, near the lamp finer.
-    let bank = noise(vec2<f32>(az * 6.0 - u.rain.y * 0.07, e * 17.0 + u.rain.y * 0.015));
-    let wisp = noise(vec2<f32>(az * 17.0 - u.rain.y * 0.13, e * 45.0));
-    let thick = 0.45 + 0.75 * bank + 0.35 * wisp;
     // Of the beam on this side of the lamp: how much it comes this way.
     let on = off.x * sign(side);
     let comes = select(-toward, toward, on > 0.0);
@@ -513,17 +517,32 @@ fn beacon(az: f32, e: f32) -> vec3<f32> {
     let across = off.y / wide;
     let beam = exp(-across * across - reach * (4.6 - 1.4 * comes)) * (1.0 + 0.45 * comes)
         * smoothstep(0.0, 0.035, abs(off.x)) * smoothstep(0.02, 0.35, abs(side)) * 0.013 / (wide + 0.006);
-    let glare = pow(abs(toward), 14.0);
+    let glare = glare_of(toward);
     let lamp = exp(-r * r / 0.00006) * (0.35 + 1.6 * glare);
     let halo = exp(-r * 34.0) * (0.16 + 0.55 * glare) + exp(-r * 9.0) * (0.045 + 0.13 * glare);
-    return vec3<f32>(1.0, 0.90, 0.70) * (lamp + (halo + beam * 0.30) * thick) * u.beacon.z;
+    var lit = halo + beam * 0.30;
+    // The banks drifting by, near the lamp finer; none where there is no
+    // light in them to see.
+    if (lit * u.beacon.z > 2e-4) {
+        let bank = noise(vec2<f32>(az * 6.0 - u.rain.y * 0.07, e * 17.0 + u.rain.y * 0.015));
+        let wisp = noise(vec2<f32>(az * 17.0 - u.rain.y * 0.13, e * 45.0));
+        lit *= 0.45 + 0.75 * bank + 0.35 * wisp;
+    }
+    return vec3<f32>(1.0, 0.90, 0.70) * (lamp + lit) * u.beacon.z;
+}
+
+// How a beam that points `toward` the ship by so much glares: its 14th power.
+fn glare_of(toward: f32) -> f32 {
+    let two = toward * toward;
+    let four = two * two;
+    return four * four * four * two;
 }
 
 // Its light on the water, from which the waves send `reflects`: a broken
 // path under the lamp, and a sheen of the fog's.
 fn beacon_on_sea(reflects: vec3<f32>, down: f32) -> vec3<f32> {
     let off = bearing(reflects) - u.beacon.x;
-    let glare = pow(abs(cos(u.beacon.y)), 14.0);
+    let glare = glare_of(u.beacon.w);
     let path = exp(-off * off * 420.0) * exp(-down * 11.0) * (0.10 + 0.42 * glare);
     let sheen = exp(-abs(off) * 5.0 - down * 16.0) * (0.03 + 0.08 * glare);
     return vec3<f32>(1.0, 0.88, 0.66) * (path + sheen) * u.beacon.z;
@@ -602,7 +621,7 @@ struct Sea {
 const SEA_ENDS: f32 = 7100.0;
 
 // How far over the horizon the seas on it stand towards `d`, a sine: a rough
-// sea's far crests heave up against the sky (`mist_edge.x`, the highest).
+// sea's far crests heave up against the sky (`water.w`, the highest).
 fn lumps(d: vec3<f32>) -> f32 {
     let az = bearing(d);
     let t = u.scene_look.w;
@@ -610,7 +629,7 @@ fn lumps(d: vec3<f32>) -> f32 {
     // meet they stand highest, with long low stretches between.
     let seas = sin(az * 23.0 + t * 0.31) + 0.8 * sin(az * 41.0 - t * 0.37 + 1.3)
         + 0.55 * sin(az * 71.0 + t * 0.52 + 4.1) + 0.3 * sin(az * 127.0 - t * 0.7 + 2.2);
-    return u.mist_edge.x * smoothstep(-2.2, 2.7, seas);
+    return u.water.w * smoothstep(-2.2, 2.7, seas);
 }
 
 // The sea at `d` (looking down): its waves, glitter where they catch the
@@ -618,7 +637,7 @@ fn lumps(d: vec3<f32>) -> f32 {
 // them, and the haze between.
 fn sea(towards: vec3<f32>) -> Sea {
     var d = towards;
-    if (u.mist_edge.x > 0.0 && d.y > -0.15) {
+    if (heaving() && d.y > -0.15) {
         // Seen as much lower as the seas there stand over the horizon, less
         // and less nearer by.
         d.y = min(d.y - lumps(d) * exp(min(d.y, 0.0) * 28.0), -1e-4);
@@ -714,8 +733,8 @@ fn sea_over(s: Sea, reflected: vec3<f32>) -> vec3<f32> {
 
 // The window's edge, laid over all that is seen through it: a thin bright
 // bevel on it, right at the edge of the round panel, and darkening into the
-// thick glass towards it; black past it. A ring of quads (`porthole::RING`), so no pixel
-// further in pays for it.
+// thick glass towards it; black past it. A ring of quads (`porthole::RING`),
+// so no pixel further in pays for it.
 @vertex
 fn vs_rim(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
     return Varying(round_glass(ring(index, i, 0.86, 1.05)));
@@ -765,7 +784,7 @@ fn part(index: u32, i: u32, sea: bool) -> vec4<f32> {
     q.y = max(q.y, u.green.x - 0.75);
     let horizon = -u.view.w / (u.view.z * u.optics.x);
     // The sea as far over it as its crests stand there.
-    let line = horizon + select(0.0, 2.0 * u.frame.w + u.mist_edge.x * 1.4 / u.optics.x, sea);
+    let line = horizon + select(0.0, 2.0 * u.frame.w + u.water.w * 1.4 / u.optics.x, sea);
     if ((q.y > line) == sea) {
         // To where its circle meets the horizon, so the two parts leave no
         // gap between them at the rim.
@@ -793,10 +812,10 @@ fn fs_sea(in: Varying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sky(in: Varying) -> @location(0) vec4<f32> {
     let p = field_position(in.position.xy, u.frame);
-    if (u.mist_edge.x > 0.0) {
+    if (heaving()) {
         // The sea's crests against it.
         let d = ray(p);
-        if (d.y < u.mist_edge.x && d.y < lumps(d)) {
+        if (d.y < u.water.w && d.y < lumps(d)) {
             discard;
         }
     }

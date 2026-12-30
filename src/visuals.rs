@@ -318,7 +318,8 @@ pub(crate) trait Visual: Send {
         false
     }
 
-    /// The run over: back to what the scene was showing.
+    /// The run over: back to what the scene was showing. It is configured
+    /// again before its next frame.
     fn end_diagnosis(&mut self) {}
 
     /// Whether the scene is still making what it shows (maps, starfields):

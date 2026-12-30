@@ -39,7 +39,7 @@ mod passage;
 pub mod settings;
 mod sights;
 use passage::Passage;
-use settings::{Detail, Hours, Often, Settings, Showings};
+use settings::{Detail, Hours, Often, Settings, Showings, Time};
 use sights::{Coast, Eye, Kind, Look, Planned, Shape, Sight};
 
 /// Seconds in a day.
@@ -206,13 +206,13 @@ impl Gale {
         }
     }
 
-    /// `into` a stop; `seas` and `strikes` are how often those come.
-    fn at(into: f32, dice: &Dice, seas: Often, strikes_come: Often) -> Self {
+    /// `into` a stop; `seas` and `lightning` are how often those come.
+    fn at(into: f32, dice: &Dice, seas: Often, lightning: Often) -> Self {
         // Green water every half-minute or so: the line climbs up the glass
         // in under a second, holds, and drains away.
         let mut green = (-2.0, 0.0);
         let mut waves = dice.clone();
-        let apart = seas.apart().unwrap_or(1e6);
+        let apart = seas.apart();
         let mut t = waves.range(8.0, 20.0) * apart;
         while t < HOLD as f32 {
             let peak = waves.range(-0.2, 1.4);
@@ -231,7 +231,7 @@ impl Gale {
             green,
             ..Gale::none()
         };
-        let apart = strikes_come.apart().unwrap_or(1e6);
+        let apart = lightning.apart();
         let mut t = strikes.range(2.0, 8.0) * apart;
         while t < HOLD as f32 {
             let mut strike = Dice::new(t.to_bits() as u64 ^ 0x11_9e37);
@@ -1362,7 +1362,7 @@ pub struct Porthole {
     planned: Vec<Planned>,
     /// The coast on the stop's horizon, planned with them.
     coast: Option<Coast>,
-    planned_for: Option<(u64, i64)>,
+    planned_for: Option<Stop>,
     forced: Option<Sight>,
     drawn: Vec<(usize, std::ops::Range<u32>)>,
     log: Vec<(String, String)>,
@@ -1392,20 +1392,21 @@ pub struct Porthole {
     course: f32,
     origin: [f32; 2],
     glass: Glass,
-    /// What the settings page has set, and the settings the frame is drawn
-    /// by: those, but for the benchmark, which is always of the same voyage;
-    /// and the hours of the stops by them.
-    set: Settings,
+    /// The settings the frame is drawn by: the page's, but for the benchmark,
+    /// which is always of the same voyage; and the hours of the stops by them.
     settings: Settings,
     hours: Hours,
     /// Whether the stop's sights are to be planned again, for other settings.
     replan: bool,
 }
 
+/// What is made ready for a stop is made for: the visit, the stop, and the
+/// time of day set, which gives it another hour and weather.
+type Stop = (u64, i64, Time);
+
 /// What of a stop's sky is drawn ahead of its frames.
 struct Sky {
-    /// The visit and the stop.
-    of: (u64, i64),
+    of: Stop,
     /// How far the clouds have drifted at the strip's middle.
     at: f32,
     /// The thunderhead's bearing among them, the same for every slice: worked
@@ -1535,7 +1536,6 @@ impl Porthole {
             course: 0.0,
             origin: [0.0; 2],
             glass: Glass::default(),
-            set: Settings::default(),
             settings: Settings::default(),
             hours: Hours::default(),
             replan: false,
@@ -1566,20 +1566,14 @@ impl Porthole {
             return pool[at];
         }
         let shuffled = |round: i64| {
-            let mut order = pool.clone();
-            let mut dice = Dice::new(seed ^ (round as u64).wrapping_mul(0x2545_f491_4f6c_dd1d));
-            for i in (1..order.len()).rev() {
-                let j = (dice.next() * (i + 1) as f32) as usize;
-                order.swap(i, j.min(i));
-            }
-            order
+            Dice::new(seed ^ (round as u64).wrapping_mul(0x2545_f491_4f6c_dd1d)).order(pool.len())
         };
         let mut order = shuffled(round);
         // Never the round before's last first: its last is not moved by this.
         if shuffled(round - 1).last() == order.first() {
             order.swap(0, 1);
         }
-        order[at]
+        pool[order[at]]
     }
 
     /// The condition of stop `stop`: one that suits the hour at its middle,
@@ -1647,12 +1641,13 @@ impl Porthole {
         let drift = params.strip[0];
         let hidden = params.mist[3] >= 1.0;
         let first = self.sky.is_none();
+        let of = (seed, self.stop, self.settings.time);
         let mut sky = self
             .sky
             .take()
-            .filter(|s| s.of == (seed, self.stop) && (drift - s.at).abs() < DRIFT)
+            .filter(|s| s.of == of && (drift - s.at).abs() < DRIFT)
             .unwrap_or(Sky {
-                of: (seed, self.stop),
+                of,
                 // They drift one way, or the other if time runs back: from
                 // the strip's one end to its other, so it lasts the stop.
                 at: if self.passage.back() {
@@ -1784,7 +1779,7 @@ impl Porthole {
             self.passage = Passage::none();
         }
         let clock = seconds + self.shift;
-        let here = (seed, (clock / HOLD).floor() as i64);
+        let here = (seed, (clock / HOLD).floor() as i64, self.settings.time);
         let drawn = self
             .sky
             .as_ref()
@@ -2052,7 +2047,8 @@ impl Porthole {
         // every twelve seconds, brighter the darker it is.
         let beacon = if condition == Condition::Fog {
             let turn = (sea / 12.0).rem_euclid(1.0) as f32 * std::f32::consts::TAU;
-            [dice.range(-0.45, 0.45), turn, 1.0 - 0.8 * light.day, 0.0]
+            let bright = 1.0 - 0.8 * light.day;
+            [dice.range(-0.45, 0.45), turn.sin(), bright, turn.cos()]
         } else {
             [0.0; 4]
         };
@@ -2147,7 +2143,13 @@ impl Porthole {
             zenith: [light.zenith[0], light.zenith[1], light.zenith[2], stars],
             horizon: [light.horizon[0], light.horizon[1], light.horizon[2], haze],
             glow: [light.glow[0], light.glow[1], light.glow[2], 0.0],
-            water: [water[0], water[1], water[2], 0.0],
+            water: [
+                water[0],
+                water[1],
+                water[2],
+                // How far over the horizon the far seas heave, a sine.
+                0.0024 * (weather.force as f32 - 3.0).max(0.0),
+            ],
             cloud_shade: [
                 light.cloud_shade[0],
                 light.cloud_shade[1],
@@ -2210,8 +2212,7 @@ impl Porthole {
                 if covered >= 1.0 { 1.0 } else { weathered },
             ],
             mist_edge: [
-                // How far over the horizon the far seas heave, a sine.
-                0.0024 * (weather.force as f32 - 3.0).max(0.0),
+                0.0,
                 band[0],
                 band[1],
                 // Nothing is drawn behind it while it hides it all.
@@ -2311,42 +2312,42 @@ impl Porthole {
 
     /// Plan the sights of `stop`, `f` through the day, if they are not yet.
     fn plan(&mut self, seed: u64, stop: i64, f: f32) {
-        let comes = self.planned_for != Some((seed, stop));
-        if comes || std::mem::take(&mut self.replan) {
-            // A new visit starts a new log.
-            if self.planned_for.is_none_or(|(was, _)| was != seed) {
-                self.log.clear();
-                self.logged.clear();
-                self.barometer.log.clear();
+        let of = (seed, stop, self.settings.time);
+        let comes = self.planned_for != Some(of);
+        let replan = std::mem::take(&mut self.replan);
+        if !comes && !replan {
+            return;
+        }
+        // A new visit starts a new log.
+        if self.planned_for.is_none_or(|(was, ..)| was != seed) {
+            self.log.clear();
+            self.logged.clear();
+            self.barometer.log.clear();
+        }
+        if comes {
+            self.chart(seed, stop, f);
+        }
+        self.planned_for = Some(of);
+        (self.planned, self.coast) = match self.forced {
+            // Shown alone.
+            Some(sight) => {
+                let whole = HOLD as f32 - MIST_OUT - MIST_IN - 2.0;
+                let length = whole.min(sight.lasts());
+                let planned = Planned {
+                    sight,
+                    start: MIST_OUT + 1.0 + 0.5 * (whole - length),
+                    length,
+                    seed: seed ^ stop as u64,
+                };
+                (vec![planned], None)
             }
-            if comes {
-                self.chart(seed, stop, f);
-            }
-            self.planned_for = Some((seed, stop));
-            (self.planned, self.coast) = match self.forced {
-                // Shown alone.
-                Some(sight) => {
-                    let whole = HOLD as f32 - MIST_OUT - MIST_IN - 2.0;
-                    let length = whole.min(sight.lasts());
-                    let planned = Planned {
-                        sight,
-                        start: MIST_OUT + 1.0 + 0.5 * (whole - length),
-                        length,
-                        seed: seed ^ stop as u64,
-                    };
-                    (vec![planned], None)
-                }
-                None => Self::sights_of(seed, stop, self.hours, &self.settings.showings),
-            };
-            if let Some(coast) = self.coast
-                && comes
-            {
-                Self::write_log(
-                    &mut self.barometer.log,
-                    self.hours.words(f),
-                    coast.words().into(),
-                );
-            }
+            None => Self::sights_of(seed, stop, self.hours, &self.settings.showings),
+        };
+        if let Some(coast) = self.coast
+            && comes
+        {
+            let time = self.hours.words(f);
+            Self::write_log(&mut self.barometer.log, time, coast.words().into());
         }
     }
 
@@ -2593,14 +2594,7 @@ impl Porthole {
     /// Draw by `settings` from here on.
     fn go_by(&mut self, settings: Settings) {
         if self.settings.time != settings.time {
-            // Another sky, other weathers ahead, and so another stop: of no
-            // number any has, of the same visit, which keeps its log. The sky
-            // is not taken away: without one, what never changes is baked too.
-            if let Some(sky) = &mut self.sky {
-                sky.of.1 = i64::MIN;
-            }
             self.hours = Hours::new(settings.time);
-            self.planned_for = self.planned_for.map(|(seed, _)| (seed, i64::MIN));
         }
         self.replan |= self.settings.showings != settings.showings;
         self.settings = settings;
@@ -2662,10 +2656,7 @@ impl Visual for Porthole {
     }
 
     fn configure(&mut self, settings: &Settings) {
-        self.set = settings.clone();
-        if self.steps.is_none() {
-            self.go_by(settings.clone());
-        }
+        self.go_by(settings.clone());
     }
 
     fn barometer(&self) -> Option<&Barometer> {
@@ -2719,8 +2710,6 @@ impl Visual for Porthole {
         // The next frame starts a visit.
         self.planned_for = None;
         self.seed = None;
-        self.steps = None;
-        self.go_by(self.set.clone());
     }
 
     fn hud(&self) -> Option<Hud> {
@@ -2757,12 +2746,6 @@ impl Visual for Porthole {
     }
 }
 
-/// The settings page as it comes, for the UI's previews.
-#[cfg(test)]
-pub(crate) fn settings_page() -> Vec<settings::Row> {
-    Settings::default().rows()
-}
-
 /// A frame `seconds` into the visit with `seed`, its HUD, and its barometer
 /// and logbook, filled as the voyage to it would have filled them: for the
 /// UI's previews.
@@ -2788,7 +2771,6 @@ mod tests {
     /// stop, and comes round to all that do.
     #[test]
     fn a_standing_hour_keeps_its_weather_changing() {
-        use settings::Time;
         for time in [Time::Dawn, Time::Noon, Time::Evening, Time::Night] {
             let hours = Hours::new(time);
             let part = part_of_day(middle_of(hours.of(0)));

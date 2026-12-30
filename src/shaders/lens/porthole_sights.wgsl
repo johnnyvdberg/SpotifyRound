@@ -1354,8 +1354,8 @@ fn fs_sight_ember(in: SightVarying) -> @location(0) vec4<f32> {
 }
 
 // The Flying Dutchman (`a`: her waterline amidships and field units a metre;
-// `b`: which way she goes, how much of her shows, her length, seconds; `c.x`:
-// a seed): an old East Indiaman, her hull black with age, her canvas in
+// `b`: which way she goes, how much of her shows, her length, seconds; `c`:
+// a seed, how far she rolls, how bright her light burns): an old East Indiaman, her hull black with age, her canvas in
 // tatters on its yards, half lost in the fog she brings with her; and in her
 // a cold light with no lamp to it, on the canvas over it and on the water.
 @fragment
@@ -1380,8 +1380,7 @@ fn fs_sight_ghost(in: SightVarying) -> @location(0) vec4<f32> {
     }
     q.x *= s.b.x;
     // She rolls, slowly, and more aloft.
-    let roll = 0.030 * sin(t * 0.55) + 0.012;
-    q = vec2<f32>(q.x - q.y * roll, q.y);
+    q.x -= q.y * s.c.y;
     let grain = wave_tile(q * vec2<f32>(0.016, 0.055) + s.c.x);
     let along = q.x / (L * 0.5);
 
@@ -1447,7 +1446,7 @@ fn fs_sight_ghost(in: SightVarying) -> @location(0) vec4<f32> {
 
     // Lit by the night's own light, and from the waist by hers.
     let from_ = (q - vec2<f32>(-L * 0.10, L * 0.10)) / vec2<f32>(L * 0.46, L * 0.36);
-    let hers = exp(-dot(from_, from_)) * (0.86 + 0.14 * sin(t * 1.3 + 2.0 * sin(t * 0.7)));
+    let hers = exp(-dot(from_, from_)) * s.c.z;
     let fold = clamp(0.62 + 0.30 * u_ + cloth.x * 1.8, 0.15, 1.2);
     let seam = 1.0 - 0.22 * smoothstep(0.38, 0.5, abs(fract(dx / 1.9) - 0.5));
     let stain = 0.55 + 0.75 * grain.w;
@@ -1467,7 +1466,7 @@ fn fs_sight_ghost(in: SightVarying) -> @location(0) vec4<f32> {
 
     let timber = cover(min(min(min(mast, yard), min(beak, sprit)), top), w);
     let body = cover(hull, w);
-    var colour = mix(sailcloth, sailcloth * 1.1, ribbons);
+    var colour = sailcloth * (1.0 + 0.1 * ribbons);
     var shown = max(canvas * 0.90, ribbons * 0.7);
     colour = mix(colour, wood, lines * (1.0 - 0.5 * shown));
     shown = max(shown, lines);
@@ -1843,7 +1842,8 @@ const LAMP: vec2<f32> = vec2<f32>(-4.0, 46.5);
 // A lighthouse's beams going round (`a`: its rock's middle at the waterline,
 // field units a metre; `b`: how far round its lamp has turned, how much
 // shows, seconds; `c`: how much they point across, how much one blinds,
-// how far above and below the lamp they reach, metres):
+// how far above and below the lamp they reach, metres, how much the one
+// to the right comes this way):
 // long when they point across, short and wide as one comes
 // round to the eye, when it blinds. Only light.
 @fragment
@@ -1856,7 +1856,7 @@ fn fs_sight_sweep(in: SightVarying) -> @location(0) vec4<f32> {
     let run = abs(o.x) / across;
     // How much the beam on this side comes this way: that one is wider and
     // brighter, the other narrows away.
-    let comes = cos(s.b.x) * sign(o.x * sin(s.b.x));
+    let comes = s.c.w * sign(o.x);
     let wide = 1.0 + run * (0.034 + 0.016 * comes);
     let spread = o.y / wide;
     // Rain and spindrift in them, coarse and fine, sheeting down.

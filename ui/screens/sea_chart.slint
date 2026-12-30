@@ -1,9 +1,10 @@
-import { Pointer, Theme } from "../theme.slint";
+import { Theme } from "../theme.slint";
 import { Idle } from "../state.slint";
+import { DialArea } from "../components/dial_area.slint";
 
 // The Nautilus' chart of the seas, which a long press on the dive opens: a
 // brass dial over the salon window's glass, the seas of the circuit round its
-// rim in the order the boat sails them. A swipe turns the dial a sea at a time;
+// rim in the order the boat sails them. A finger taken round the dial turns it;
 // a tap on the glass sets course for the sea at the top, and the boat sails
 // there as a swipe on the dive would take it, leg by leg. A tap outside the
 // dial closes it.
@@ -14,29 +15,16 @@ export component SeaChart inherits Rectangle {
     visible: Idle.charting && Idle.scene == 1 && Idle.seas.length > 0;
 
     private property <int> count: Idle.seas.length;
-    // The sea at the top of the dial, counted on round the circuit without
-    // wrapping, so the dial turns the short way past the last sea.
-    private property <int> pick: 0;
-    private property <int> shown: Math.mod(Math.mod(root.pick, max(1, root.count)) + root.count, max(1, root.count));
+    private property <int> shown: dial.shown;
     // Legs from where the boat is bound to the sea shown, the short way round.
     private property <int> ahead: Math.mod(root.shown - Idle.sea + root.count, max(1, root.count));
     private property <int> legs: root.ahead > root.count / 2 ? root.ahead - root.count : root.ahead;
 
-    // The finger's pull on the dial while it is down, and how far a sea is.
-    private property <length> pull: 0;
-    private property <length> notch: 150px;
-    private property <float> turn: root.pick - root.pull / root.notch;
-    animate turn { duration: 220ms; easing: ease-out; }
-
-    private property <length> start-x: 0;
-    private property <length> start-y: 0;
-    private property <bool> tracking: false;
-    private property <length> slop: 14px;
+    private property <float> turn: dial.turn;
 
     in property <bool> open: Idle.charting;
     changed open => {
-        root.pick = Idle.sea;
-        root.pull = 0;
+        dial.show(Idle.sea);
     }
 
     private property <length> cx: 540px;
@@ -240,53 +228,23 @@ export component SeaChart inherits Rectangle {
         y: root.cy + 200px;
         width: 520px;
         height: 26px;
-        text: root.legs == 0 ? "Swipe to turn the dial · tap outside to close" : "Tap the glass to sail · swipe to turn the dial";
+        text: root.legs == 0 ? "Turn the dial round · tap outside to close" : "Tap the glass to sail · turn the dial for others";
         color: Theme.ink-faint;
         font-family: Theme.font;
         font-size: 16px;
         horizontal-alignment: center;
     }
 
-    // Swipes turn the dial; a tap on the glass sails, one outside closes.
-    TouchArea {
-        mouse-cursor: Pointer.plain;
-        pointer-event(event) => {
-            if (event.kind == PointerEventKind.down) {
-                if (event.button != PointerEventButton.left) { return; }
-                root.start-x = self.mouse-x;
-                root.start-y = self.mouse-y;
-                root.tracking = true;
-            } else if (event.kind == PointerEventKind.up) {
-                if (!root.tracking) { return; }
-                root.tracking = false;
-                let dx = self.mouse-x - root.start-x;
-                let dy = self.mouse-y - root.start-y;
-                root.pull = 0;
-                if (Math.abs(dx) > root.slop || Math.abs(dy) > root.slop) {
-                    // A sea for every notch pulled, and at least one.
-                    let steps = Math.max(1, Math.round(Math.abs(dx) / root.notch));
-                    if (Math.abs(dx) > Math.abs(dy)) {
-                        root.pick += dx < 0 ? steps : -steps;
-                    }
-                    return;
-                }
-                let rx = self.mouse-x - root.cx;
-                let ry = self.mouse-y - root.cy;
-                if (rx * rx + ry * ry < root.glass-r * root.glass-r) {
-                    if (root.legs != 0) {
-                        Idle.travel(root.legs);
-                    }
-                }
-                Idle.charting = false;
-            } else if (event.kind == PointerEventKind.cancel) {
-                root.tracking = false;
-                root.pull = 0;
+    // A tap on the glass sails, one outside closes.
+    dial := DialArea {
+        cx: root.cx;
+        cy: root.cy;
+        count: root.count;
+        tapped(x, y) => {
+            if (self.within(x, y, root.glass-r) && root.legs != 0) {
+                Idle.travel(root.legs);
             }
-        }
-        moved => {
-            if (root.tracking) {
-                root.pull = self.mouse-x - root.start-x;
-            }
+            Idle.charting = false;
         }
     }
 }
