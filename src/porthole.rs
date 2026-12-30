@@ -1290,6 +1290,9 @@ struct Sky {
     of: (u64, i64),
     /// How far the clouds have drifted at the strip's middle.
     at: f32,
+    /// The thunderhead's bearing among them, the same for every slice: worked
+    /// out again each frame it would round otherwise.
+    tower: f32,
     /// How many of the strip's slices are baked, of [`CLOUD_SLICES`].
     clouds: u32,
     /// How many slices of the heavens are drawn: [`SLICES`] and on, all of
@@ -1480,11 +1483,13 @@ impl Porthole {
                 // They drift one way: from the strip's one end to its other,
                 // so it lasts the stop.
                 at: drift + 0.9 * DRIFT,
+                tower: params.bake_seed[2],
                 clouds: 0,
                 heavens: 0,
                 clock: self.clock,
             });
         params.bake[0] = -sky.at;
+        params.bake_seed[2] = sky.tower;
         if sky.clouds < CLOUD_SLICES {
             let _bake = tracing::trace_span!("porthole bake").entered();
             params.strip[0] = 0.0;

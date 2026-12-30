@@ -1089,19 +1089,38 @@ mod tests {
                 continue;
             }
             let clock = clock.unwrap_or(0.0);
-            let mut draw = |i: usize| {
+            let draw = |scene: &mut dyn Visual, i: usize| {
                 let at = clock + i as f64 / 60.0;
                 scene.render(&gpu, at, seed, i % SLOTS).expect("a frame");
                 gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
             };
             // The first bakes, and brings the GPU's clock up.
-            (0..12).for_each(&mut draw);
-            let begun = Instant::now();
-            (12..36).for_each(&mut draw);
-            let ms = begun.elapsed().as_secs_f64() * 1e3 / 24.0;
-            println!("{ms:6.2} ms  {what}");
-            if let Some(dir) = &dir {
-                let pixels = read_texture(&gpu, &scene.texture(35 % SLOTS));
+            (0..12).for_each(|i| draw(&mut *scene, i));
+            // How long the frames take, and the slowest of them and which.
+            let time = |scene: &mut dyn Visual, frames: std::ops::Range<usize>| {
+                let (mut sum, mut slowest) = (0.0, (0.0f64, 0));
+                for i in frames {
+                    let begun = Instant::now();
+                    draw(scene, i);
+                    let ms = begun.elapsed().as_secs_f64() * 1e3;
+                    sum += ms;
+                    if ms > slowest.0 {
+                        slowest = (ms, i);
+                    }
+                }
+                (sum, slowest)
+            };
+            let (sum, first) = time(&mut *scene, 12..36);
+            println!("{:6.2} ms  {what}", sum / 24.0);
+            let pixels = dir
+                .is_some()
+                .then(|| read_texture(&gpu, &scene.texture(35 % SLOTS)));
+            // A change of stop comes at the 30th, and its sky is drawn over
+            // the next few.
+            let (_, then) = time(&mut *scene, 36..72);
+            let (ms, frame) = if then.0 > first.0 { then } else { first };
+            println!("        slowest {ms:.2} ms, frame {frame}");
+            if let (Some(dir), Some(pixels)) = (&dir, pixels) {
                 let file: String = what
                     .chars()
                     .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
