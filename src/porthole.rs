@@ -2518,13 +2518,20 @@ mod tests {
         let gpu = crate::gpu::headless().expect("a GPU adapter");
         let dir = std::env::var_os("LENS_PREVIEW_DIR").map(std::path::PathBuf::from);
         let seed = 11;
+        // By day, between two others of it.
         let stop = (30..2000)
-            .find(|&k| Porthole::condition_of(seed, k) == Condition::Thunderhead)
-            .expect("a thunderhead")
-            - 1;
+            .find(|&k| {
+                let by_day = |k| part_of_day(middle_of(k)) & (MORNING | MIDDAY | AFTERNOON) != 0;
+                Porthole::condition_of(seed, k) == Condition::TradeWinds
+                    && (k - 1..=k + 1).all(by_day)
+            })
+            .expect("trade winds");
         for (name, legs, lands) in [("on", 1, 1), ("back", -1, -1), ("three", 3, 3)] {
             let mut scene = Porthole::new(&gpu).expect("a porthole");
-            let start = scene.seconds_for(stop as f64 * HOLD + 30.0, seed);
+            // Its sky drawn at the stop's start, as on any voyage.
+            let begins = scene.seconds_for(stop as f64 * HOLD, seed);
+            scene.frame_at(&gpu, begins, seed);
+            let start = begins + 30.0;
             let mut slowest = (0.0f64, 0.0);
             let mut frame = 0;
             loop {
