@@ -10,7 +10,7 @@
 
 use super::{
     Condition, DAWN, DUSK, EYE, HOLD, LENS, MIDDAY, MIST_IN, MIST_OUT, MORNING, NIGHT, SUN_RADIUS,
-    direction, on_level, rolled, scale3,
+    direction, middle_of, on_level, rolled, scale3, sun_at,
 };
 use crate::lens::{Dice, smooth};
 
@@ -32,11 +32,32 @@ pub struct Shape {
 /// drawn, the farthest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
+    Stars,
+    Comet,
+    Eclipse,
+    Fireball,
+    Rocket,
     Halo,
+    Bow,
     Flash,
+    Glow,
+    Ash,
+    Volcano,
+    Ember,
     Scenery,
+    Town,
+    Shine,
+    Burst,
+    Beams,
+    Lanterns,
+    Airship,
     Spout,
+    Sweep,
+    Lighthouse,
+    Ghost,
     Ship,
+    Berg,
+    Arm,
     Floe,
     Bolt,
     Back,
@@ -47,22 +68,61 @@ pub enum Kind {
     Streak,
 }
 
-/// Each kind's fragment entry point, in [`Kind`]'s order.
-pub const KINDS: [&str; 13] = [
-    "fs_sight_halo",
-    "fs_sight_flash",
-    "fs_sight_scenery",
-    "fs_sight_spout",
-    "fs_sight_ship",
-    "fs_sight_floe",
-    "fs_sight_bolt",
-    "fs_sight_back",
-    "fs_sight_splash",
-    "fs_sight_fish",
-    "fs_sight_bird",
-    "fs_sight_bottle",
-    "fs_sight_streak",
+/// Each kind's vertex and fragment entry points, in [`Kind`]'s order.
+pub const KINDS: [(&str, &str); 34] = [
+    ("vs_star", "fs_sight_star"),
+    ("vs_sight", "fs_sight_comet"),
+    ("vs_sight", "fs_sight_eclipse"),
+    ("vs_sight", "fs_sight_fireball"),
+    ("vs_sight", "fs_sight_rocket"),
+    ("vs_sight", "fs_sight_halo"),
+    ("vs_sight", "fs_sight_bow"),
+    ("vs_sight", "fs_sight_flash"),
+    ("vs_sight", "fs_sight_glow"),
+    ("vs_sight", "fs_sight_ash"),
+    ("vs_sight", "fs_sight_volcano"),
+    ("vs_sight", "fs_sight_ember"),
+    ("vs_sight", "fs_sight_scenery"),
+    ("vs_sight", "fs_sight_town"),
+    ("vs_sight", "fs_sight_shine"),
+    ("vs_spark", "fs_sight_burst"),
+    ("vs_sight", "fs_sight_beams"),
+    ("vs_lantern", "fs_sight_lanterns"),
+    ("vs_sight", "fs_sight_airship"),
+    ("vs_sight", "fs_sight_spout"),
+    ("vs_sight", "fs_sight_sweep"),
+    ("vs_sight", "fs_sight_lighthouse"),
+    ("vs_sight", "fs_sight_ghost"),
+    ("vs_sight", "fs_sight_ship"),
+    ("vs_sight", "fs_sight_berg"),
+    ("vs_arm", "fs_sight_arm"),
+    ("vs_sight", "fs_sight_floe"),
+    ("vs_sight", "fs_sight_bolt"),
+    ("vs_sight", "fs_sight_back"),
+    ("vs_sight", "fs_sight_splash"),
+    ("vs_sight", "fs_sight_fish"),
+    ("vs_sight", "fs_sight_bird"),
+    ("vs_sight", "fs_sight_bottle"),
+    ("vs_sight", "fs_sight_streak"),
 ];
+
+impl Kind {
+    /// How many quads a shape of this kind is: one over all of it, but for
+    /// those made of many small ones, placed by their own vertex shaders.
+    const fn quads(self) -> u32 {
+        match self {
+            Kind::Stars => 1200,
+            Kind::Lanterns => 2 * 230,
+            Kind::Burst => 1 + 96,
+            Kind::Arm => 26 + 1,
+            _ => 1,
+        }
+    }
+}
+
+/// What an instance of a kind of many quads is numbered from, a shape
+/// (`MANY` in the shader).
+const MANY: u32 = 2048;
 
 /// How the frame looks out: the view's roll and pitch (`view` in the
 /// shader), how thick the haze over the sea is, a pixel in field units.
@@ -170,6 +230,20 @@ pub enum Sight {
     Satellite,
     MeteorShower,
     FishingFleet,
+    Eclipse,
+    Comet,
+    Volcano,
+    Sunbeams,
+    Rainbow,
+    IceTower,
+    GhostShip,
+    Fireworks,
+    Lanterns,
+    Airship,
+    Rocket,
+    Lighthouse,
+    Kraken,
+    Fireball,
 }
 
 /// What a sight needs and how often it comes.
@@ -219,6 +293,10 @@ const CLEAR: u16 = bits(&[
     Condition::Thunderhead,
 ]);
 
+/// The clear skies but the high latitudes', whose aurora is spectacle enough,
+/// and leaves the GPU no room for another that fills the sky.
+const CLEAR_SOUTH: u16 = CLEAR & !bits(&[Condition::HighLatitude]);
+
 /// Fair weather, where birds and whales are about.
 const FAIR: u16 = bits(&[
     Condition::CalmDawn,
@@ -241,7 +319,140 @@ const COLD: u16 = bits(&[Condition::HighLatitude, Condition::Snow]);
 const DARK: u16 = bits(&[Condition::MoonlitNight, Condition::StarryNight]);
 const SUN_LOW: u8 = DAWN | MORNING | super::AFTERNOON | DUSK;
 
-const ABOUT: [About; 26] = [
+/// The stormy weathers, where only the hardiest things show.
+const STORMY: u16 = bits(&[
+    Condition::Gale,
+    Condition::Thunderstorm,
+    Condition::Hurricane,
+]);
+
+const ABOUT: [About; 40] = [
+    About {
+        sight: Sight::Fireworks,
+        conditions: DARK | bits(&[Condition::Landfall]),
+        when: DUSK | NIGHT,
+        weight: 0.8,
+        length: Lasts::Between(40.0, 60.0),
+        big: true,
+    },
+    About {
+        sight: Sight::Lanterns,
+        conditions: DARK | bits(&[Condition::Landfall, Condition::CalmDawn]),
+        when: DAWN | DUSK | NIGHT,
+        weight: 0.8,
+        length: Lasts::Between(55.0, 75.0),
+        big: true,
+    },
+    About {
+        sight: Sight::Airship,
+        conditions: CLEAR_SOUTH,
+        when: DAYLIGHT | NIGHT,
+        weight: 0.5,
+        length: Lasts::Between(60.0, 80.0),
+        big: true,
+    },
+    About {
+        sight: Sight::Rocket,
+        conditions: CLEAR_SOUTH,
+        when: DAWN | DUSK | NIGHT,
+        weight: 0.5,
+        length: Lasts::Between(45.0, 52.0),
+        big: true,
+    },
+    About {
+        sight: Sight::Lighthouse,
+        // Not in a hurricane, which leaves the GPU no room for its beams.
+        conditions: bits(&[
+            Condition::Gale,
+            Condition::Thunderstorm,
+            Condition::MoonlitNight,
+            Condition::Landfall,
+        ]),
+        when: DUSK | NIGHT,
+        weight: 1.5,
+        length: Lasts::Between(60.0, 80.0),
+        big: true,
+    },
+    About {
+        sight: Sight::Kraken,
+        conditions: STORMY,
+        when: DAYLIGHT | NIGHT,
+        weight: 0.5,
+        length: Lasts::Between(26.0, 34.0),
+        big: true,
+    },
+    About {
+        sight: Sight::Fireball,
+        conditions: CLEAR_SOUTH,
+        when: NIGHT,
+        weight: 0.7,
+        length: Lasts::Between(9.0, 10.0),
+        big: true,
+    },
+    // The great ones, that fill the glass.
+    About {
+        sight: Sight::Sunbeams,
+        conditions: bits(&[
+            Condition::Squall,
+            Condition::Gale,
+            Condition::Snow,
+            Condition::Thunderstorm,
+        ]),
+        when: DAYLIGHT,
+        weight: 3.0,
+        length: Lasts::Between(45.0, 70.0),
+        big: false,
+    },
+    About {
+        sight: Sight::Rainbow,
+        conditions: bits(&[Condition::Squall, Condition::Thunderstorm]),
+        when: DAYLIGHT,
+        weight: 2.0,
+        length: Lasts::Between(40.0, 60.0),
+        big: false,
+    },
+    About {
+        sight: Sight::IceTower,
+        conditions: COLD,
+        when: DAYLIGHT,
+        weight: 1.6,
+        length: Lasts::Between(65.0, 80.0),
+        big: true,
+    },
+    About {
+        sight: Sight::Volcano,
+        conditions: DARK | bits(&[Condition::Landfall]),
+        when: DUSK | NIGHT,
+        weight: 0.3,
+        length: Lasts::Stop,
+        big: true,
+    },
+    About {
+        sight: Sight::Comet,
+        conditions: CLEAR_SOUTH,
+        when: NIGHT,
+        weight: 0.3,
+        length: Lasts::Stop,
+        big: false,
+    },
+    // In the stops with the sun well up and still in the window, before the
+    // moon is out ([`ECLIPSED`]).
+    About {
+        sight: Sight::Eclipse,
+        conditions: CLEAR,
+        when: super::AFTERNOON,
+        weight: 0.4,
+        length: Lasts::Stop,
+        big: true,
+    },
+    About {
+        sight: Sight::GhostShip,
+        conditions: bits(&[Condition::Fog, Condition::Gale]),
+        when: DAWN | DUSK | NIGHT,
+        weight: 0.5,
+        length: Lasts::Between(50.0, 70.0),
+        big: true,
+    },
     About {
         sight: Sight::GlowingWake,
         conditions: DARK,
@@ -491,6 +702,10 @@ pub struct Planned {
     pub seed: u64,
 }
 
+/// How high the sun stands (radians) in the middle of a stop that may have an
+/// eclipse: in the window all through it.
+const ECLIPSED: std::ops::Range<f32> = 0.12..0.46;
+
 /// The sights of stop `stop` of the visit with `seed`, under `condition`
 /// at the part of the day `part`: two to four that suit it, the first in
 /// its first minute, no two big ones at once, all between the mists; and
@@ -500,8 +715,14 @@ pub fn plan(seed: u64, stop: i64, condition: Condition, part: u8) -> Vec<Planned
     let suits = |a: &&About| a.conditions & (1 << condition as u16) != 0 && a.when & part != 0;
     let mut out = Vec::new();
     // Those that wait all the stop on something, each by its chance.
+    let mut filled = false;
     for about in ABOUT.iter().filter(suits) {
         if matches!(about.length, Lasts::Stop) && dice.next() < about.weight {
+            let (_, sun) = sun_at(middle_of(stop));
+            if about.big && filled || about.sight == Sight::Eclipse && !ECLIPSED.contains(&sun) {
+                continue;
+            }
+            filled |= about.big;
             out.push(Planned {
                 sight: about.sight,
                 start: 0.0,
@@ -513,7 +734,7 @@ pub fn plan(seed: u64, stop: i64, condition: Condition, part: u8) -> Vec<Planned
     let mut suited: Vec<&About> = ABOUT
         .iter()
         .filter(suits)
-        .filter(|a| matches!(a.length, Lasts::Between(..)))
+        .filter(|a| matches!(a.length, Lasts::Between(..)) && !(a.big && filled))
         .collect();
     let mut wanted = 2 + (dice.next() * 3.0) as usize;
     let close = HOLD as f32 - MIST_IN - 1.0;
@@ -561,6 +782,8 @@ pub fn plan(seed: u64, stop: i64, condition: Condition, part: u8) -> Vec<Planned
 pub struct Look<'a> {
     pub clock: f64,
     pub lamps: f32,
+    /// How bright the stars are.
+    pub stars: f32,
     pub sun: [f32; 3],
     pub scenery: &'a [[f32; 4]],
 }
@@ -604,6 +827,20 @@ impl Planned {
             Sight::FishingFleet => {
                 fishing_fleet(age, self.length, t, look.lamps, &mut dice, eye, out)
             }
+            Sight::Eclipse => self.eclipse(age, look.sun, &mut dice, eye, out),
+            Sight::Comet => comet(&mut dice, eye, out),
+            Sight::Volcano => volcano(t, &mut dice, eye, out),
+            Sight::Sunbeams => sunbeams(t, age, self.length, &mut dice, eye, out),
+            Sight::Rainbow => rainbow(age, self.length, &mut dice, eye, out),
+            Sight::IceTower => ice_tower(age, self.length, &mut dice, eye, out),
+            Sight::GhostShip => ghost_ship(age, self.length, t, &mut dice, eye, out),
+            Sight::Fireworks => fireworks(age, self.length, t, &mut dice, eye, out),
+            Sight::Lanterns => lanterns(age, self.length, &mut dice, eye, out),
+            Sight::Airship => airship(age, self.length, t, look.lamps, &mut dice, eye, out),
+            Sight::Rocket => rocket(age, self.length, &mut dice, eye, out),
+            Sight::Lighthouse => lighthouse(age, self.length, t, &mut dice, eye, out),
+            Sight::Kraken => kraken(age, self.length, &mut dice, eye, out),
+            Sight::Fireball => fireball(age, &mut dice, eye, out),
         }
     }
 
@@ -615,6 +852,69 @@ impl Planned {
         }
         let rise = (std::f32::consts::PI * age / self.length).sin();
         rise * rise * (0.85 + 0.15 * (age * 0.7).sin())
+    }
+
+    /// How far off the sun's middle the moon's is, in the sun's radii, `age`
+    /// seconds into an eclipse: in from one side, over it for a quarter of
+    /// the time, and off the other.
+    fn moon_off(&self, age: f32) -> f32 {
+        let v = 2.0 * age / self.length - 1.0;
+        v.signum() * (v.abs() - 0.25).max(0.0) / 0.75 * 2.6
+    }
+
+    /// How dark an eclipse has made the day, 0 to 1 at its height, `age`
+    /// seconds after this sight started, with the sun at `sun`; and how much
+    /// larger than usual the sun looms for it.
+    pub fn darkness(&self, age: f32, sun: [f32; 3]) -> (f32, f32) {
+        let in_view = smooth(0.54, 0.5, sun[1]);
+        if self.sight != Sight::Eclipse || !(0.0..self.length).contains(&age) || in_view <= 0.0 {
+            return (0.0, 0.0);
+        }
+        // The light goes slowly, then all at once.
+        let dark = smooth(1.5, 0.0, self.moon_off(age).abs());
+        let near = smooth(0.0, 14.0, age) * smooth(self.length, self.length - 14.0, age);
+        (dark * dark * in_view, near * in_view)
+    }
+
+    /// The moon crossing the sun, the corona round them while it is covered,
+    /// and the brightest stars out.
+    fn eclipse(
+        &self,
+        age: f32,
+        sun: [f32; 3],
+        dice: &mut Dice,
+        eye: &Eye,
+        out: &mut Vec<(Kind, Shape)>,
+    ) {
+        let (dark, near) = self.darkness(age, sun);
+        if near <= 0.0 {
+            return;
+        }
+        let Some((level, _)) = eye.see(scale3(sun, 1e3)) else {
+            return;
+        };
+        let half = eclipsed_radius(near) * 9.0 / LENS;
+        if let Some(shape) = eye.shape(
+            level,
+            [half, half],
+            [level[0], level[1], self.moon_off(age), dark],
+            [dice.range(0.0, 100.0), 0.0, 0.0, 0.0],
+            [0.0; 4],
+        ) {
+            out.push((Kind::Eclipse, shape));
+        }
+        let out_now = smooth(0.8, 1.0, dark);
+        if out_now > 0.0 {
+            for i in 0..7 {
+                let Some(at) = eye.toward(dice.range(-0.45, 0.45), dice.range(0.12, 0.55)) else {
+                    continue;
+                };
+                let bright = if i == 0 { 1.4 } else { dice.range(0.15, 0.5) };
+                let width = eye.pixel * if i == 0 { 1.6 } else { 1.1 };
+                let look = [width, bright * out_now, 0.0];
+                streak(at, at, width * 4.0, look, [0.9, 0.95, 1.0], eye, out);
+            }
+        }
     }
 
     /// The log's words for it.
@@ -660,7 +960,556 @@ impl Planned {
             Sight::Satellite => "A satellite crossing the stars".into(),
             Sight::MeteorShower => "A meteor shower".into(),
             Sight::FishingFleet => "A fishing fleet's lights".into(),
+            Sight::Eclipse => "The sun eclipsed".into(),
+            Sight::Comet => "A great comet".into(),
+            Sight::Volcano => "A volcano erupting".into(),
+            Sight::Sunbeams => "The sun breaking through".into(),
+            Sight::Rainbow => "A double rainbow".into(),
+            Sight::IceTower => "A great iceberg close by".into(),
+            Sight::GhostShip => "The Flying Dutchman".into(),
+            Sight::Fireworks => "Fireworks over a harbour".into(),
+            Sight::Lanterns => "Sky lanterns rising".into(),
+            Sight::Airship => "An airship passing".into(),
+            Sight::Rocket => "A rocket going up".into(),
+            Sight::Lighthouse => "A lighthouse on its rock".into(),
+            Sight::Kraken => "The kraken!".into(),
+            Sight::Fireball => "A fireball".into(),
         }
+    }
+}
+
+/// The sun's radius when an eclipse has it loom by `near`: larger than life,
+/// or the corona's detail would be lost.
+pub fn eclipsed_radius(near: f32) -> f32 {
+    SUN_RADIUS * (1.0 + 0.8 * near)
+}
+
+/// The middle and half the size, on the level glass, of all of the view from
+/// the elevation `low` (its sine) up.
+fn above(low: f32, eye: &Eye) -> Option<([f32; 2], [f32; 2])> {
+    let low = eye.toward(0.0, low)?[1].max(-1.0);
+    // A little past the rim, where the window rolls.
+    Some(([0.0, (1.1 + low) * 0.5], [1.05, (1.1 - low) * 0.5]))
+}
+
+/// `shape`, which fills much of the glass, in strips across it no longer than
+/// the round glass is there: a quad's corners past the rim are not drawn.
+fn strips(shape: Shape) -> impl Iterator<Item = Shape> {
+    const STRIPS: usize = 6;
+    // The bevel shows a little past the rim.
+    const RIM: f32 = 1.055;
+    let [left, low, right, high] = shape.area;
+    let at = move |i: usize| low + (high - low) * i as f32 / STRIPS as f32;
+    (0..STRIPS).filter_map(move |i| {
+        let (low, high) = (at(i), at(i + 1));
+        // Where it comes nearest the middle, the glass is widest.
+        let near = 0f32.clamp(low, high);
+        let wide = (RIM * RIM - near * near).max(0.0).sqrt();
+        let area = [left.max(-wide), low, right.min(wide), high];
+        (area[0] < area[2]).then_some(Shape { area, ..shape })
+    })
+}
+
+/// The stars: all of the sky.
+pub fn stars(eye: &Eye) -> Option<(Kind, Shape)> {
+    let (middle, half) = above(0.0, eye)?;
+    let shape = eye.shape(middle, half, [0.0; 4], [0.0; 4], [0.0; 4])?;
+    Some((Kind::Stars, shape))
+}
+
+/// A great comet hanging over the sea, its tails streaming up away from the
+/// sun: a straight blue one of gas, a broad curved one of dust.
+fn comet(dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
+    let Some(head) = eye.toward(dice.range(0.1, 0.24), dice.range(0.15, 0.22)) else {
+        return;
+    };
+    // Leaning to the left, clear of the Milky Way's core.
+    let lean = dice.range(0.25, 0.5);
+    let size = dice.range(0.85, 1.0);
+    let (s, c) = lean.sin_cos();
+    let middle = [head[0] - s * size * 0.5, head[1] + c * size * 0.5];
+    if let Some(shape) = eye.shape(
+        middle,
+        [size * 0.55, size * 0.62],
+        [head[0], head[1], -s, c],
+        [size, dice.range(0.0, 100.0), 0.0, 0.0],
+        [0.0; 4],
+    ) {
+        out.push((Kind::Comet, shape));
+    }
+}
+
+/// A volcano on the horizon in eruption: a fountain of fire at its crater,
+/// lava down its flanks, its ash lit from below, all of it in the sea.
+fn volcano(t: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
+    let bearing = dice.range(0.1, 0.25) * dice.sign();
+    let half = dice.range(0.3, 0.36);
+    let height = dice.range(0.13, 0.17);
+    let seed = dice.range(0.0, 100.0);
+    // Lightning in the ash, now and then: how bright, and how high.
+    let strike = (t * 1.7).floor();
+    let mut bolt = Dice::new(u64::from(strike.to_bits()) ^ (u64::from(seed.to_bits()) << 32));
+    let flash = if bolt.next() > 0.8 {
+        (-(t * 1.7 - strike) * 5.0).exp()
+    } else {
+        0.0
+    };
+    let a = [bearing, half, height, t % 1000.0];
+    let b = [seed, 0.0, 0.0, 0.0];
+    let c = [flash, 0.10 + 0.1 * bolt.next(), 0.0, 0.0];
+    let vent = height * 0.84;
+    // Each from and to: radians from the crater, the sine of an elevation.
+    for (kind, [x0, x1], [e0, e1]) in [
+        (Kind::Glow, [-0.31, 0.31], [0.0, vent + 0.38]),
+        (Kind::Ash, [-0.12, 0.5], [vent - 0.02, vent + 0.43]),
+        (Kind::Volcano, [-half, half], [0.0, height]),
+        (Kind::Ember, [-0.27, 0.27], [-0.2, 0.0]),
+    ] {
+        let mut low = [f32::MAX; 2];
+        let mut high = [f32::MIN; 2];
+        for (x, e) in [(x0, e0), (x0, e1), (x1, e0), (x1, e1), (0.0, e0), (0.0, e1)] {
+            let Some(at) = eye.toward(bearing + x, e) else {
+                return;
+            };
+            for k in 0..2 {
+                low[k] = low[k].min(at[k] - 0.004);
+                high[k] = high[k].max(at[k] + 0.004);
+            }
+        }
+        let middle = [(low[0] + high[0]) * 0.5, (low[1] + high[1]) * 0.5];
+        let size = [(high[0] - low[0]) * 0.5, (high[1] - low[1]) * 0.5];
+        if let Some(shape) = eye.shape(middle, size, a, b, c) {
+            out.push((kind, shape));
+        }
+    }
+}
+
+/// The sun breaking through the cloud: shafts fanning down from a rift above
+/// the window, wandering, and the sea shining where they come down.
+fn sunbeams(
+    t: f32,
+    age: f32,
+    length: f32,
+    dice: &mut Dice,
+    eye: &Eye,
+    out: &mut Vec<(Kind, Shape)>,
+) {
+    let shown = smooth(0.0, 10.0, age) * smooth(length, length - 10.0, age);
+    let bearing = dice.range(-0.35, 0.35);
+    let (Some(rift), Some((middle, half)), Some(horizon)) = (
+        eye.toward(bearing, 0.8),
+        above(-0.25, eye),
+        eye.toward(0.0, 0.0),
+    ) else {
+        return;
+    };
+    if let Some(mut shape) = eye.shape(
+        middle,
+        half,
+        [rift[0], rift[1], horizon[1], shown],
+        [dice.range(0.0, 100.0), t % 1000.0, 0.0, 0.0],
+        [0.0; 4],
+    ) {
+        // Where it fades out by, whatever strip.
+        shape.b[2] = shape.area[1];
+        out.extend(strips(shape).map(|s| (Kind::Beams, s)));
+    }
+}
+
+/// A double rainbow, one foot of it on the sea, the rest arching out of the
+/// window. The sun is behind the cloud here, so nothing gives away that it
+/// stands on the wrong side for it.
+fn rainbow(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
+    let shown = smooth(0.0, 12.0, age) * smooth(length, length - 12.0, age);
+    let middle_of_it = direction(dice.range(0.36, 0.5) * dice.sign(), dice.range(-0.2, -0.12));
+    let Some((middle, half)) = above(-0.06, eye) else {
+        return;
+    };
+    if let Some(shape) = eye.shape(
+        middle,
+        half,
+        [middle_of_it[0], middle_of_it[1], middle_of_it[2], shown],
+        [dice.range(0.0, 100.0), 0.0, 0.0, 0.0],
+        [0.0; 4],
+    ) {
+        out.extend(strips(shape).map(|s| (Kind::Bow, s)));
+    }
+}
+
+/// A great iceberg going by a few cables off: spires over an arch worn
+/// through it, blue inside, its foot glowing green under the water.
+fn ice_tower(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
+    let z = dice.range(230.0, 280.0);
+    let height = dice.range(62.0, 76.0);
+    let half = dice.range(75.0, 90.0);
+    let x = crossing(reach(z) + half * 0.9, dice.sign(), age / length);
+    let Some((level, k)) = eye.see([x, -EYE, z]) else {
+        return;
+    };
+    // As much below the water as above, for its reflection.
+    if let Some(shape) = eye.shape(
+        level,
+        [half * k * 1.05, height * k * 1.1],
+        [level[0], level[1], k, eye.haze(z) * 0.6],
+        [half, height, dice.range(0.0, 100.0), 0.0],
+        [0.0; 4],
+    ) {
+        out.push((Kind::Berg, shape));
+    }
+}
+
+/// The Flying Dutchman: a barque alight with no lamp, coming out of the fog
+/// and gone into it again.
+fn ghost_ship(
+    age: f32,
+    length: f32,
+    t: f32,
+    dice: &mut Dice,
+    eye: &Eye,
+    out: &mut Vec<(Kind, Shape)>,
+) {
+    let z = dice.range(170.0, 210.0);
+    let way = dice.sign();
+    let size = 62.0;
+    let shown = smooth(0.0, 14.0, age) * smooth(length, length - 14.0, age);
+    let x = crossing(reach(z) * 0.45, way, age / length);
+    let Some((level, k)) = eye.see([x, -EYE + 1.5 * (t * 0.5).sin(), z]) else {
+        return;
+    };
+    if let Some(shape) = eye.shape(
+        level,
+        [size * 0.72 * k, size * 0.86 * k],
+        [level[0], level[1], k, 0.0],
+        [way, shown, size, t % 1000.0],
+        [dice.range(0.0, 100.0), 0.0, 0.0, 0.0],
+    ) {
+        out.push((Kind::Ghost, shape));
+    }
+}
+
+/// Fireworks over a harbour town on the horizon: a shell up every second or
+/// so, bursting, its light in the sea below it, and a volley to end.
+fn fireworks(
+    age: f32,
+    length: f32,
+    t: f32,
+    dice: &mut Dice,
+    eye: &Eye,
+    out: &mut Vec<(Kind, Shape)>,
+) {
+    const COLOURS: [[f32; 3]; 7] = [
+        [1.0, 0.25, 0.15],
+        [1.0, 0.7, 0.25],
+        [0.3, 1.0, 0.4],
+        [0.3, 0.55, 1.0],
+        [0.9, 0.35, 1.0],
+        [0.35, 0.95, 1.0],
+        [1.0, 0.9, 0.75],
+    ];
+    let bearing = dice.range(-0.2, 0.2);
+    let shown = smooth(0.0, 3.0, age) * smooth(length, length - 3.0, age);
+    let Some(town) = eye.toward(bearing, 0.0) else {
+        return;
+    };
+    if let Some(shape) = eye.shape(
+        town,
+        [0.5, 0.16],
+        [town[0], town[1], shown, t % 1000.0],
+        [dice.range(0.0, 100.0), 0.0, 0.0, 0.0],
+        [0.0; 4],
+    ) {
+        out.push((Kind::Town, shape));
+    }
+    let mut at = 1.5;
+    while at < length - 4.0 {
+        let finale = at > length - 12.0;
+        let c = COLOURS[((dice.next() * 7.0) as usize).min(6)];
+        let b = bearing + dice.range(-0.2, 0.2);
+        let e = dice.range(0.17, 0.42);
+        let size = dice.range(0.16, 0.3);
+        let seed = dice.range(0.0, 100.0);
+        let willow = dice.next() < 0.3;
+        let rise = 1.0;
+        let since = age - at;
+        at += dice.range(0.5, 1.8) * if finale { 0.4 } else { 1.0 };
+        if !(0.0..rise + 3.2).contains(&since) {
+            continue;
+        }
+        let (Some(from), Some(to)) = (eye.toward(bearing, 0.004), eye.toward(b, e)) else {
+            continue;
+        };
+        if since < rise {
+            // The shell going up, slowing.
+            let place = |u: f32| {
+                let u = 1.0 - (1.0 - u) * (1.0 - u);
+                [
+                    from[0] + (to[0] - from[0]) * u,
+                    from[1] + (to[1] - from[1]) * u,
+                ]
+            };
+            let (h, tail) = (place(since / rise), place((since / rise - 0.12).max(0.0)));
+            let width = eye.pixel * 1.3;
+            streak(
+                h,
+                tail,
+                width * 4.0,
+                [width, 0.7, 0.0],
+                [1.0, 0.8, 0.5],
+                eye,
+                out,
+            );
+            continue;
+        }
+        let burst = since - rise;
+        let kind = if willow { 1.0 } else { 0.0 };
+        if let Some(shape) = eye.shape(
+            to,
+            [size * 1.15, size * 1.35],
+            [to[0], to[1], size, burst],
+            [c[0], c[1], c[2], seed],
+            [kind, 0.0, 0.0, 0.0],
+        ) {
+            out.push((Kind::Burst, shape));
+        }
+        // Its light in the sea.
+        let under = [to[0], town[1] - 0.24];
+        if let Some(shape) = eye.shape(
+            under,
+            [size * 1.1, 0.24],
+            [to[0], town[1], size, burst],
+            [c[0], c[1], c[2], seed],
+            [0.0; 4],
+        ) {
+            out.push((Kind::Shine, shape));
+        }
+    }
+}
+
+/// Paper lanterns let go from boats far off, hundreds of them drifting up
+/// and downwind, and their lights in the water.
+fn lanterns(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
+    let shown = smooth(0.0, 12.0, age) * smooth(length, length - 10.0, age);
+    let (Some((middle, half)), Some(horizon)) = (above(-0.42, eye), eye.toward(0.0, 0.0)) else {
+        return;
+    };
+    if let Some(shape) = eye.shape(
+        middle,
+        half,
+        [horizon[1], shown, age + 40.0, dice.sign()],
+        [dice.range(0.0, 100.0), age, 0.0, 0.0],
+        [0.0; 4],
+    ) {
+        out.push((Kind::Lanterns, shape));
+    }
+}
+
+/// An airship crossing over the sea, her cabin lit by night.
+fn airship(
+    age: f32,
+    length: f32,
+    t: f32,
+    lamps: f32,
+    dice: &mut Dice,
+    eye: &Eye,
+    out: &mut Vec<(Kind, Shape)>,
+) {
+    let z = dice.range(430.0, 560.0);
+    let way = dice.sign();
+    let size = 170.0;
+    let x = crossing(reach(z) + size * 0.55, way, age / length);
+    let y = z * dice.range(0.24, 0.34) + 2.0 * (t * 0.21).sin();
+    let Some((level, k)) = eye.see([x, y, z]) else {
+        return;
+    };
+    if let Some(shape) = eye.shape(
+        level,
+        [size * 0.55 * k, size * 0.18 * k],
+        [level[0], level[1], k, eye.haze(z) * 0.7],
+        [way, lamps, size, t % 1000.0],
+        [0.0; 4],
+    ) {
+        out.push((Kind::Airship, shape));
+    }
+}
+
+/// A rocket climbing off the horizon and away downrange, its trail lit
+/// behind it, and high up its exhaust spreading wide.
+fn rocket(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
+    let bearing = dice.range(-0.3, -0.12) * dice.sign();
+    let Some(base) = eye.toward(bearing, 0.0) else {
+        return;
+    };
+    let Some((middle, half)) = above(-0.3, eye) else {
+        return;
+    };
+    // Slowly off the pad, then faster.
+    let u = age / (length - 12.0);
+    let up = 1.25 * u.min(1.3).powf(1.7);
+    let lean = -bearing.signum() * dice.range(0.28, 0.4);
+    let gone = smooth(length, length - 9.0, age);
+    // No wider than its trail, its light and their glow reach, and no higher.
+    const GLOW: f32 = 0.4;
+    let head = base[0] + lean * up * up;
+    let (left, right) = (base[0].min(head) - GLOW, base[0].max(head) + GLOW);
+    let top = (middle[1] + half[1]).min(base[1] + up + GLOW);
+    let low = middle[1] - half[1];
+    let (left, right) = (left.max(-half[0]), right.min(half[0]));
+    if left >= right {
+        return;
+    }
+    if let Some(shape) = eye.shape(
+        [(left + right) * 0.5, (top + low) * 0.5],
+        [(right - left) * 0.5, (top - low) * 0.5],
+        [base[0], base[1], up, lean],
+        [age, gone, dice.range(0.0, 100.0), 0.0],
+        [0.0; 4],
+    ) {
+        out.push((Kind::Rocket, shape));
+    }
+}
+
+/// A lighthouse on a rock, the seas breaking on it, its two beams going
+/// round through the rain.
+fn lighthouse(
+    age: f32,
+    length: f32,
+    t: f32,
+    dice: &mut Dice,
+    eye: &Eye,
+    out: &mut Vec<(Kind, Shape)>,
+) {
+    let z = dice.range(190.0, 240.0);
+    let shown = smooth(0.0, 8.0, age) * smooth(length, length - 8.0, age);
+    let x = crossing(reach(z) * 0.4, dice.sign(), age / length);
+    let Some((level, k)) = eye.see([x, -EYE, z]) else {
+        return;
+    };
+    let turn = (t as f64 / 9.0).rem_euclid(1.0) as f32 * std::f32::consts::TAU;
+    let a = [level[0], level[1], k, 0.0];
+    // How much the beams point across the view, and how much one blinds,
+    // coming round to the eye.
+    let blind = turn.cos().abs().powi(40);
+    // How far above and below the lamp its light reaches, in metres: further
+    // as a beam comes round.
+    let tall = 25.0 + 19.0 * blind.sqrt();
+    let c = [turn.sin().abs().max(0.02), blind, tall, 0.0];
+    let b = [turn, shown, t % 1000.0, dice.range(0.0, 100.0)];
+    // The beams, as wide as the glass, round the lamp.
+    let lamp = level[1] + 46.5 * k;
+    if let Some(shape) = eye.shape([0.0, lamp], [1.12, tall * k], a, b, c) {
+        out.push((Kind::Sweep, shape));
+    }
+    // Its rock, a little of the sea and what bursts over it; and above that
+    // only the tower: metres from the rock, and half the size.
+    for ([x, y], half) in [([-3.0, 5.0], [44.0, 27.0]), ([-4.0, 43.0], [6.0, 11.0])] {
+        let middle = [level[0] + x * k, level[1] + y * k];
+        if let Some(shape) = eye.shape(middle, [half[0] * k, half[1] * k], a, b, c) {
+            out.push((Kind::Lighthouse, shape));
+        }
+    }
+}
+
+/// The kraken: its arms up out of the sea one after another, writhing, and
+/// under again.
+fn kraken(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
+    let z0 = dice.range(48.0, 62.0);
+    let x0 = dice.range(-0.12, 0.12) * z0;
+    let mut arms: Vec<_> = (0..6)
+        .map(|i| {
+            let side = (i as f32 - 2.5) / 2.5;
+            (
+                x0 + side * 19.0 + dice.range(-2.0, 2.0),
+                z0 + dice.range(-9.0, 12.0),
+                dice.range(13.0, 24.0) * (1.15 - 0.35 * side.abs()),
+                if side < 0.0 { 1.0 } else { -1.0 },
+                dice.range(0.0, 4.0),
+                dice.range(0.0, 100.0),
+            )
+        })
+        .collect();
+    // The farthest first.
+    arms.sort_by(|a, b| b.1.total_cmp(&a.1));
+    for (x, z, tall, curl, late, seed) in arms {
+        let since = age - late;
+        let up = smooth(0.0, 5.0, since) * smooth(length, length - 5.0, age + late * 0.5);
+        if up <= 0.0 {
+            continue;
+        }
+        let Some((level, k)) = eye.see([x, -EYE, z]) else {
+            continue;
+        };
+        if let Some(shape) = eye.shape(
+            [level[0], level[1] + tall * 0.5 * k],
+            [tall * 0.62 * k, tall * 0.62 * k],
+            eye.anchor(level, k, z),
+            [tall, up, age, seed],
+            [curl, 0.0, 0.0, 0.0],
+        ) {
+            out.push((Kind::Arm, shape));
+        }
+    }
+}
+
+/// A fireball: a great meteor low across the sky, breaking up, lighting the
+/// sea under it, its trail glowing after it has gone.
+fn fireball(age: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
+    let way = dice.sign();
+    let (Some(from), Some(to), Some((middle, half)), Some(horizon)) = (
+        eye.toward(-0.5 * way, dice.range(0.5, 0.58)),
+        eye.toward(0.34 * way, dice.range(0.14, 0.22)),
+        above(-0.5, eye),
+        eye.toward(0.0, 0.0),
+    ) else {
+        return;
+    };
+    let since = age - 0.5;
+    if since < 0.0 {
+        return;
+    }
+    let path = [to[0] - from[0], to[1] - from[1]];
+    // How far along it is; brightening, flaring twice, and out.
+    let g = (since / 3.4).min(1.0);
+    let flares = |at: f32| (-((g - at) / 0.05).powi(2)).exp();
+    let flare = smooth(0.0, 0.25, g)
+        * smooth(1.0, 0.94, g)
+        * (0.75 + 1.6 * flares(0.62) + 2.4 * flares(0.87));
+    if let Some(shape) = eye.shape(
+        middle,
+        half,
+        [from[0], from[1], to[0], to[1]],
+        [since, 3.4, dice.range(0.0, 100.0), horizon[1]],
+        [from[0] + path[0] * g, from[1] + path[1] * g, g, flare],
+    ) {
+        out.extend(strips(shape).map(|s| (Kind::Fireball, s)));
+    }
+    // Pieces breaking off it, falling behind and below, glowing out.
+    for i in 0..9 {
+        let off = 0.5 + 0.05 * i as f32;
+        let slower = dice.range(0.35, 0.8);
+        let aside = dice.range(-0.03, 0.03);
+        let since = since - off * 3.4;
+        if !(0.0..2.6).contains(&since) {
+            continue;
+        }
+        let place = |since: f32| {
+            let u = off + since / 3.4 * slower;
+            [
+                from[0] + path[0] * u,
+                from[1] + path[1] * u - 0.03 * since * since + aside * since,
+            ]
+        };
+        let width = eye.pixel * 1.4;
+        let look = [width, 1.6 * (-since * 1.3).exp(), 0.0];
+        let tail = place((since - 0.25).max(0.0));
+        streak(
+            place(since),
+            tail,
+            width * 4.0,
+            look,
+            [1.0, 0.66, 0.34],
+            eye,
+            out,
+        );
     }
 }
 
@@ -1723,6 +2572,30 @@ pub fn landmark(thing: [f32; 4], i: usize, eye: &Eye) -> Option<Shape> {
     )
 }
 
+/// The band of the glass the shapes `drawn` of `shapes` are in: its middle and
+/// half its height, field units, less than nothing when there are none. The
+/// frame reads their layer only there. Shapes of many quads place those past
+/// their own area, so theirs is all of it.
+pub fn band(shapes: &[Shape; SHAPES], drawn: &[(usize, std::ops::Range<u32>)]) -> [f32; 2] {
+    let (mut low, mut high) = (f32::MAX, f32::MIN);
+    for (kind, range) in drawn {
+        // The stars, the farthest, are the first shape, and keep to it.
+        let stars = *kind == Kind::Stars as usize;
+        if !stars && (range.start >= MANY || KINDS[*kind].0 != "vs_sight") {
+            return [0.0, 2.0];
+        }
+        let range = if stars { 0..1 } else { range.clone() };
+        for shape in &shapes[range.start as usize..range.end as usize] {
+            low = low.min(shape.area[1]);
+            high = high.max(shape.area[3]);
+        }
+    }
+    if low > high {
+        return [0.0, -1.0];
+    }
+    [(low + high) * 0.5, (high - low) * 0.5]
+}
+
 /// The first [`SHAPES`] of `shapes` (the scenery, then each sight in the
 /// order planned, so a sight is never cut for a later one), in their kinds'
 /// order, and the range of them each kind draws.
@@ -1736,6 +2609,10 @@ pub fn sorted(
     for (i, (kind, shape)) in shapes.into_iter().enumerate() {
         out[i] = shape;
         let i = i as u32;
+        if kind.quads() > 1 {
+            ranges.push((kind as usize, i * MANY..i * MANY + kind.quads()));
+            continue;
+        }
         match ranges.last_mut() {
             Some((k, range)) if *k == kind as usize => range.end = i + 1,
             _ => ranges.push((kind as usize, i..i + 1)),
@@ -1758,7 +2635,7 @@ pub struct Preview {
     pub after: f64,
 }
 
-pub const PREVIEWS: [Preview; 27] = {
+pub const PREVIEWS: [Preview; 42] = {
     use Condition::*;
     use Kind as K;
     use Sight as S;
@@ -1800,6 +2677,21 @@ pub const PREVIEWS: [Preview; 27] = {
         p("satellite", S::Satellite, StarryNight, NIGHT, K::Streak, 20.0, 0.0),
         p("meteor-shower", S::MeteorShower, StarryNight, NIGHT, K::Streak, 20.0, 0.0),
         p("fishing-fleet", S::FishingFleet, StarryNight, NIGHT, K::Ship, 40.0, 0.0),
+        p("eclipse", S::Eclipse, TradeWinds, super::AFTERNOON, K::Eclipse, 50.0, 0.0),
+        p("eclipse-ending", S::Eclipse, TradeWinds, super::AFTERNOON, K::Eclipse, 63.0, 0.0),
+        p("comet", S::Comet, StarryNight, NIGHT, K::Comet, 40.0, 0.0),
+        p("volcano", S::Volcano, StarryNight, NIGHT, K::Volcano, 40.0, 0.0),
+        p("sunbeams", S::Sunbeams, Thunderstorm, DAY, K::Beams, 50.0, 0.0),
+        p("rainbow", S::Rainbow, Thunderstorm, DAY, K::Bow, 50.0, 0.0),
+        p("ice-tower", S::IceTower, HighLatitude, DAY, K::Berg, 45.0, 0.0),
+        p("flying-dutchman", S::GhostShip, Fog, NIGHT, K::Ghost, 45.0, 0.0),
+        p("fireworks", S::Fireworks, StarryNight, NIGHT, K::Burst, 89.0, 0.7),
+        p("lanterns", S::Lanterns, StarryNight, NIGHT, K::Lanterns, 45.0, 0.0),
+        p("airship", S::Airship, Landfall, DUSK, K::Airship, 45.0, 0.0),
+        p("rocket", S::Rocket, StarryNight, NIGHT, K::Rocket, 62.0, 0.0),
+        p("lighthouse", S::Lighthouse, Gale, NIGHT, K::Lighthouse, 47.0, 0.0),
+        p("kraken", S::Kraken, Thunderstorm, super::AFTERNOON | DUSK, K::Arm, 40.0, 0.0),
+        p("fireball", S::Fireball, StarryNight, NIGHT, K::Fireball, 6.0, 2.6),
     ];
     previews
 };
@@ -1827,6 +2719,82 @@ mod tests {
                 assert!(big.len() <= 1);
             }
         }
+    }
+
+    #[test]
+    fn strips_leave_out_only_what_is_past_the_rim() {
+        let whole = Shape {
+            area: [-1.05, -0.5, 1.05, 1.1],
+            ..Shape::default()
+        };
+        let cut: Vec<Shape> = strips(whole).collect();
+        for i in 0..=100 {
+            for j in 0..=100 {
+                let p = [i as f32 * 0.021 - 1.05, j as f32 * 0.015995 - 0.4999];
+                let held = cut
+                    .iter()
+                    .filter(|s| {
+                        let [x0, y0, x1, y1] = s.area;
+                        (x0..=x1).contains(&p[0]) && (y0..y1).contains(&p[1])
+                    })
+                    .count();
+                let inside = p[0].hypot(p[1]) < 1.05;
+                assert!(held <= 1 && (held == 1 || !inside), "{p:?} in {held}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_band_holds_every_shape() {
+        let at = |low: f32, high: f32| Shape {
+            area: [-0.5, low, 0.5, high],
+            ..Shape::default()
+        };
+        let (none, drawn) = sorted(Vec::new());
+        assert!(band(&none, &drawn)[1] < 0.0);
+        let (some, drawn) = sorted(vec![
+            (Kind::Ship, at(-0.1, 0.2)),
+            (Kind::Bird, at(0.1, 0.6)),
+        ]);
+        let [middle, half] = band(&some, &drawn);
+        assert!((middle - half + 0.1).abs() < 1e-6 && (middle + half - 0.6).abs() < 1e-6);
+        let (stars, drawn) = sorted(vec![
+            (Kind::Bird, at(0.1, 0.6)),
+            (Kind::Stars, at(0.0, 1.0)),
+        ]);
+        assert_eq!(band(&stars, &drawn), [0.5, 0.5]);
+        let (many, drawn) = sorted(vec![(Kind::Burst, at(0.1, 0.2))]);
+        assert_eq!(band(&many, &drawn), [0.0, 2.0]);
+    }
+
+    #[test]
+    fn every_kind_has_its_shader() {
+        assert_eq!(KINDS.len(), Kind::Streak as usize + 1);
+        for (kind, entry) in [
+            (Kind::Comet, "fs_sight_comet"),
+            (Kind::Burst, "fs_sight_burst"),
+            (Kind::Lighthouse, "fs_sight_lighthouse"),
+            (Kind::Arm, "fs_sight_arm"),
+            (Kind::Streak, "fs_sight_streak"),
+        ] {
+            assert_eq!(KINDS[kind as usize].1, entry);
+        }
+    }
+
+    #[test]
+    fn an_eclipse_only_comes_with_the_sun_in_the_window() {
+        let stops = (super::super::DAY / HOLD) as i64;
+        let mut some = 0;
+        for stop in 0..stops * 200 {
+            let part = super::super::part_of_day(middle_of(stop));
+            for p in plan(7, stop, Condition::TradeWinds, part) {
+                if p.sight == Sight::Eclipse {
+                    assert!(ECLIPSED.contains(&sun_at(middle_of(stop)).1));
+                    some += 1;
+                }
+            }
+        }
+        assert!(some > 0);
     }
 
     #[test]

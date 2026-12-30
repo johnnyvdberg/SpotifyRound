@@ -1,5 +1,5 @@
 // The sight layer: what passes the porthole, drawn before the view each
-// frame (`Lens::render_layered`) and read by `fs_main` through the glass.
+// frame (`Lens::render_shot`) and read through the glass (`sighted`).
 // Each shape is a quad over the part of the glass it covers, drawn by its
 // kind's pipeline into a transparent layer, premultiplied: what it covers,
 // and light it adds where its alpha is zero. Poses are all worked out on
@@ -16,13 +16,126 @@ struct SightVarying {
 @vertex
 fn vs_sight(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> SightVarying {
     let r = u.shapes[i].area;
-    let high_x = v == 1u || v == 2u || v == 4u;
-    let high_y = v == 2u || v == 4u || v == 5u;
-    let corner = vec2<f32>(select(r.x, r.z, high_x), select(r.y, r.w, high_y));
+    let corner = mix(r.xy, r.zw, quad_corner(v));
     var out: SightVarying;
     out.position = vec4<f32>(corner * u.frame.z / u.frame.x, 0.0, 1.0);
     out.index = i;
     return out;
+}
+
+// Point `q` of the level glass where it is on the glass: `level` undone.
+fn unlevel(q: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(u.view.x * q.x - u.view.y * q.y, u.view.y * q.x + u.view.x * q.y);
+}
+
+// Fades what a shape lays on the sea out before its quad's lower edge.
+fn runs_out(p: vec2<f32>, shape: Shape) -> f32 {
+    return smoothstep(0.0, 0.16, p.y - shape.area.y);
+}
+
+// A shape of many quads (`Kind::quads`) numbers them from `MANY` times its
+// own number.
+const MANY: u32 = 2048u;
+
+struct BitVarying {
+    @builtin(position) position: vec4<f32>,
+    // The shape, and what the kind makes of the rest.
+    @location(0) @interpolate(flat) index: u32,
+    @location(1) at: vec2<f32>,
+    @location(2) @interpolate(flat) look: vec4<f32>,
+};
+
+// The corner of a quad vertex `v` is, each way -1 or 1.
+fn corner(v: u32) -> vec2<f32> {
+    return quad_corner(v) * 2.0 - 1.0;
+}
+
+fn on_glass(q: vec2<f32>) -> vec4<f32> {
+    return vec4<f32>(unlevel(q) * u.frame.z / u.frame.x, 0.0, 1.0);
+}
+
+struct StarVarying {
+    @builtin(position) position: vec4<f32>,
+    @location(0) at: vec2<f32>,
+    // Its colour, and how fast it falls off.
+    @location(1) @interpolate(flat) light: vec4<f32>,
+    // Where the heavens hold the clouds over it.
+    @location(2) @interpolate(flat) behind: vec2<f32>,
+};
+
+// The `n`th of a row of numbers in 0..1 with nothing to do with each other
+// (PCG): `hash21` is not up to neighbours in one row.
+fn strewn(n: u32) -> f32 {
+    let state = n * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return f32(((word >> 22u) ^ word) >> 8u) / 16777216.0;
+}
+
+// The stars, a quad each, no larger than it shows: strewn evenly over a
+// stereographic map of the sky ahead, from the horizon to above the glass,
+// most of them faint. The moon hides those behind it.
+@vertex
+fn vs_star(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> StarVarying {
+    let n = (i % MANY) * 4u;
+    let h = vec2<f32>(strewn(n), strewn(n + 1u));
+    let g = vec2<f32>(strewn(n + 2u), strewn(n + 3u));
+    // The tangent of half its angle from overhead.
+    let r = sqrt(mix(0.1975, 1.0, h.x));
+    let az = (h.y - 0.5) * 1.2;
+    let size = 2.0 / (1.0 + r * r);
+    let d = vec3<f32>(vec2<f32>(sin(az), cos(az)) * r * size, size - 1.0).xzy;
+    // On the level glass: `way` undone.
+    let ahead = d.y * u.view.w + d.z * u.view.z;
+    let q = vec2<f32>(d.x, d.y * u.view.z - d.z * u.view.w) / (ahead * u.optics.x);
+    let m = (unlevel(q) - u.moon.xy) * u.moon.z;
+    // From faint to a rare brilliant one, blue-white to amber.
+    let bright = g.x;
+    let much = g.y * g.y * g.y;
+    let amount = bright * bright * (0.25 * g.y + 1.6 * much * g.y) * smoothstep(0.0, 0.1, d.y) * u.zenith.w;
+    var out: StarVarying;
+    out.position = vec4<f32>(0.0);
+    if (amount < 0.004 || dot(q, q) > 1.08 || dot(m, m) < 1.1) {
+        return out;
+    }
+    let tint = mix(vec3<f32>(1.0, 0.78, 0.55), vec3<f32>(0.72, 0.86, 1.0), fract(g.y * 37.0));
+    let fall = 6.0 - 3.0 * much;
+    let reach = sqrt(log(amount / 0.002) / fall);
+    out.at = corner(v) * reach;
+    out.position = on_glass(q + out.at * size / (270.0 * u.optics.x * ahead));
+    out.light = vec4<f32>(tint * amount, fall);
+    out.behind = vec2<f32>((bearing(d) - u.strip.x) * u.strip.y + 0.5, 1.0 - d.y * u.strip.z);
+    return out;
+}
+
+@fragment
+fn fs_sight_star(in: StarVarying) -> @location(0) vec4<f32> {
+    let clear = textureSampleLevel(heavens, baked_sampler, in.behind, 0.0).a;
+    return vec4<f32>(in.light.rgb * (exp(-dot(in.at, in.at) * in.light.w) * clear), 0.0);
+}
+
+// How the sea at field point `p` catches a light over it: where from the
+// waves send it (their slope), and how much of the pixel shines, from the
+// same waves as `sea`, evening out as they grow too fine to see.
+fn shine(p: vec2<f32>) -> vec3<f32> {
+    let d = ray(p);
+    let reach = u.optics.y / max(-d.y, 1e-3);
+    let at = d.xz * reach;
+    let big = wave_tile(at * u.waves.z + u.wave_shift.xy);
+    let small = wave_tile(rotate(at, 0.9) * u.waves.w + u.wave_shift.zw);
+    let clear = exp(-reach * reach * 0.00006);
+    let slope = big.xy * u.waves.x + rotate(small.xy, -0.9) * u.waves.y;
+    let lit = smoothstep(0.22, 0.62, small.w * 0.65 + big.w * 0.35);
+    return vec3<f32>(slope * clear, mix(0.42, lit, clear));
+}
+
+// It for lights spread over much of the sea: from the chop alone.
+fn glimmer(p: vec2<f32>) -> vec3<f32> {
+    let d = way(p);
+    let reach = u.optics.y / max(-d.y, 1e-3);
+    let small = wave_tile(rotate(d.xz * reach, 0.9) * u.waves.w + u.wave_shift.zw);
+    let clear = exp(-reach * reach * 0.00006);
+    let lit = smoothstep(0.2, 0.62, small.w * 0.88 + 0.06);
+    return vec3<f32>(rotate(small.xy, -0.9) * (u.waves.y * clear * 1.4), mix(0.42, lit, clear));
 }
 
 // The pixel in a shape's own metres, from its anchor `a`.
@@ -579,4 +692,877 @@ fn fs_sight_bottle(in: SightVarying) -> @location(0) vec4<f32> {
     let green = vec3<f32>(0.08, 0.3, 0.16) * u.cloud_lit.rgb + u.cloud_lit.rgb * glint;
     let colour = mix(green, vec3<f32>(0.45, 0.3, 0.15) * u.cloud_lit.rgb, plug);
     return paint(colour, max(glass * 0.85, plug) * afloat, s.a.w);
+}
+
+// The sun eclipsed (`a`: where it is on the level glass, how far off its
+// middle the moon's is in its radii, how dark it is; `b.x`: a seed): the moon
+// black over it, and once it is covered the corona streaming off it, pink
+// flames at its limb, and the last bead of sun flaring as it goes and comes.
+@fragment
+fn fs_sight_eclipse(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let r0 = u.sun.w / u.optics.x;
+    let q = (level(field_position(in.position.xy, u.frame)) - s.a.xy) / r0;
+    let r = length(q);
+    let w = u.frame.w / r0;
+    let moon_at = vec2<f32>(s.a.z, 0.25 * s.a.z);
+    let m = length(q - moon_at);
+    let dark = s.a.w;
+    let whole = smoothstep(0.8, 1.0, dark);
+    // Over the sun only, until the sky is dark enough to show it by the
+    // corona round it.
+    let moon = cover(m - 1.05, w * 1.5);
+    let hides = moon * max(cover(r - 1.03, w * 1.5), whole);
+    var light = vec3<f32>(0.0);
+    if (dark > 0.0) {
+        let way = q / max(r, 1e-3);
+        // Streamers: long at the sun's equator, short plumes at its poles.
+        let fine = wave_tile(way * 0.31 + s.b.x).w;
+        let broad = wave_tile(way * 0.12 + s.b.x * 1.7).w;
+        let equator = way.x * way.x;
+        let reach = 0.55 + 1.5 * equator * broad + 0.9 * fine * fine;
+        let off = max(r - 1.0, 0.0);
+        let inner = exp(-off * 5.0) * 1.6;
+        let outer = exp(-off / reach) * (0.35 + 0.65 * fine);
+        // Gone by the edge of its quad.
+        let fade = smoothstep(8.8, 5.0, r);
+        light = vec3<f32>(0.80, 0.88, 1.0) * (inner + outer) * fade * 0.9 * whole;
+        let flame = smoothstep(0.62, 0.8, fine) * exp(-off * 16.0);
+        light += vec3<f32>(1.0, 0.16, 0.3) * flame * 2.0 * whole;
+        // The diamond, where the sun's limb is last and first uncovered.
+        let bead = exp(-pow((abs(s.a.z) - 0.1) / 0.09, 2.0)) * step(0.002, abs(s.a.z));
+        let at = q + normalize(vec2<f32>(sign(s.a.z), 0.25 * sign(s.a.z)) + vec2<f32>(1e-5, 0.0));
+        let d2 = dot(at, at);
+        let rays = exp(-abs(at.y) * 9.0) * exp(-abs(at.x) * 0.8) + exp(-abs(at.x) * 9.0) * exp(-abs(at.y) * 0.8);
+        light += vec3<f32>(1.0, 0.96, 0.9) * bead * (exp(-d2 * 6.0) * 9.0 + exp(-sqrt(d2) * 1.4) * 0.8 + rays * 0.9) * fade;
+    }
+    // The bead shines past the moon's edge; the corona is behind it.
+    return vec4<f32>(light * (1.0 - hides * 0.99) + u.zenith.rgb * 0.12 * hides, hides);
+}
+
+// A great comet (`a`: its head on the level glass and which way its tails
+// go; `b`: how long they are, a seed). It adds light, covering nothing.
+@fragment
+fn fs_sight_comet(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let p = level(field_position(in.position.xy, u.frame)) - s.a.xy;
+    let along = dot(p, s.a.zw) / s.b.x;
+    let across = (p.x * s.a.w - p.y * s.a.z) / s.b.x;
+    let r = length(p);
+    let shown = u.zenith.w;
+    // Its head: a hard bright point in a green-blue glow.
+    let core = exp(-r * r / 0.00005) * 3.0 + exp(-r / 0.012) * 0.9 + exp(-r / 0.045) * 0.22;
+    var light = vec3<f32>(0.75, 0.95, 0.92) * core;
+    if (along > -0.05) {
+        let l = max(along, 0.0);
+        // The gas tail: narrow, straight, in knots and strands blown along it.
+        let strand = wave_tile(vec2<f32>(across * 5.0 / (0.12 + l), l * 0.5 - u.scene_look.w * 0.004) + s.b.y).w;
+        let gas_wide = 0.010 + 0.075 * l;
+        let g = across / gas_wide;
+        let gas = exp(-g * g) * exp(-l * 1.9) * (0.35 + 0.95 * strand);
+        // The dust tail: broad, curving off behind, in faint bands.
+        let bend = across - 0.42 * l * l - 0.02 * l;
+        let dust_wide = 0.012 + 0.21 * l;
+        let d = bend / dust_wide;
+        let band = wave_tile(vec2<f32>(d * 0.22, l * 0.12) + s.b.y * 1.3).w;
+        let dust = exp(-d * d * select(1.0, 2.6, d < 0.0)) * exp(-l * 2.3) * (0.6 + 0.5 * band);
+        let from_head = smoothstep(-0.02, 0.02, along);
+        // Gone by the end of its quad.
+        let end = smoothstep(1.02, 0.7, l);
+        light += (vec3<f32>(0.22, 0.48, 1.0) * gas * 0.62 + vec3<f32>(1.0, 0.86, 0.62) * dust * 0.42) * from_head * end;
+    }
+    let sky = smoothstep(0.0, 0.1, p.y + s.a.y - level(vec2<f32>(0.0)).y + 0.25);
+    return vec4<f32>(light * shown * sky, 0.0);
+}
+
+// The colours of a rainbow, `t` from its red edge (0) to its violet (1).
+fn spectrum(t: f32) -> vec3<f32> {
+    let a = (vec3<f32>(t) - vec3<f32>(0.18, 0.46, 0.76)) / vec3<f32>(0.2, 0.2, 0.17);
+    let c = exp(-a * a);
+    let v = (t - 0.98) / 0.12;
+    return c + vec3<f32>(0.35, 0.0, 0.15) * exp(-v * v);
+}
+
+// A double rainbow (`a`: the point it is round, how strong; `b.x`: a seed):
+// the bright bow, red outside, the sky paler within it; the faint one round
+// it the other way about, the sky between them darker. It fades where the
+// rain it stands in is thin, and a little way down over the sea.
+@fragment
+fn fs_sight_bow(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let d = ray(field_position(in.position.xy, u.frame));
+    let angle = acos(clamp(dot(d, s.a.xyz), -1.0, 1.0));
+    let first = (0.752 - angle) / 0.052;
+    let second = (angle - 0.872) / 0.075;
+    let rain = 0.55 + 0.6 * wave_tile(vec2<f32>(d.x * 0.35, d.y * 0.5) + s.b.x - u.rain.y * 0.002).w;
+    let low = smoothstep(-0.055, 0.03, d.y);
+    let strong = s.a.w * low * rain;
+    let light = spectrum(first) * 0.42 + spectrum(second) * 0.13
+        + vec3<f32>(0.10, 0.10, 0.095) * smoothstep(0.9, 1.3, first) * exp(-max(first - 1.0, 0.0) * 0.22);
+    // Alexander's dark band, between the two.
+    let between = smoothstep(0.75, 0.77, angle) * smoothstep(0.875, 0.855, angle);
+    return vec4<f32>(light * u.cloud_lit.rgb * strong * 1.5, between * 0.16 * strong);
+}
+
+// The sun's shafts (`a`: the rift they fan out from and the horizon's
+// height, on the level glass, how strong; `b`: a seed, seconds, its lower edge): bright and
+// dark by their bearing from the rift, and where they come down, the sea
+// shining.
+@fragment
+fn fs_sight_beams(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let f = field_position(in.position.xy, u.frame);
+    let p = level(f);
+    let down = max(s.a.y - p.y, 0.05);
+    // Where the shaft through here is bound.
+    let slope = (p.x - s.a.x) / down;
+    let t = s.b.y;
+    let rift = wave_tile(vec2<f32>(slope * 1.3 + t * 0.002, slope * 0.45 - t * 0.0013) + s.b.x);
+    let shaft = smoothstep(0.26, 0.50, rift.w);
+    // The cloud's shadow between them.
+    let gloom = (1.0 - shaft) * 0.42 * s.a.w;
+    let spread = exp(-slope * slope * 1.3);
+    let gold = vec3<f32>(1.0, 0.83, 0.56) * u.cloud_lit.g;
+    let over = p.y - s.a.z;
+    if (over >= 0.0) {
+        // Brightest up in the rift, dimming down through the air.
+        let ends = smoothstep(0.0, 0.16, f.y - s.b.z);
+    let light = spread * (shaft * (0.50 + 0.85 * over) + 0.25 * over * over);
+        return vec4<f32>(gold * light * s.a.w, gloom);
+    }
+    // The light lying on the sea: a bright line far off, breaking into
+    // sparkle nearer.
+    let sparkle = glimmer(f).z;
+    let ends = smoothstep(0.0, 0.16, f.y - s.b.z);
+    let light = spread * (0.08 + shaft) * (exp(over * 14.0) * 0.9 + sparkle * sparkle * exp(over * 3.2) * 2.0) * ends;
+    return vec4<f32>(gold * light * s.a.w, gloom * ends);
+}
+
+// A volcano in eruption on the horizon (`a`: its bearing, half its width in
+// radians, its height as the sine of an elevation, seconds; `b.x`: a seed),
+// in four shapes, none larger than what it shows: the glow in the air, the
+// ash and the fire thrown up, the mountain, and its light in the sea.
+struct Eruption {
+    // From the crater, radians and the sine of an elevation.
+    vent: vec2<f32>,
+    e: f32,
+    beat: f32,
+};
+
+fn eruption(in: SightVarying, s: Shape) -> Eruption {
+    let d = ray(field_position(in.position.xy, u.frame));
+    let t = s.a.w;
+    let beat = 0.8 + 0.2 * sin(t * 1.9) * sin(t * 0.73 + 1.0);
+    return Eruption(vec2<f32>(bearing(d) - s.a.x, d.y - s.a.z * 0.84), d.y, beat);
+}
+
+@fragment
+fn fs_sight_glow(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let v = eruption(in, s);
+    let off = length(v.vent * vec2<f32>(1.0, 0.8));
+    let glow = exp(-off * 15.0) * 0.45 * v.beat * smoothstep(0.3, 0.17, off) * smoothstep(-0.002, 0.002, v.e);
+    return vec4<f32>(vec3<f32>(1.0, 0.26, 0.06) * glow, 0.0);
+}
+
+// The ash: a column off the crater, spreading and leaning downwind, lit red
+// from below where its billows turn down to the fire; and the fountain.
+@fragment
+fn fs_sight_ash(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let v = eruption(in, s);
+    let vent = v.vent;
+    let t = s.a.w;
+    let up = max(vent.y, 0.0);
+    let lean = vent.x - up * up * 1.1 - up * 0.10;
+    let wide = 0.020 + up * 0.36;
+    let billow = wave_tile(vec2<f32>(lean * 2.6 + 0.3, up * 2.4 - t * 0.012) + s.b.x);
+    let edge = abs(lean) / (wide * (0.55 + 1.0 * billow.w));
+    let ash = smoothstep(1.05, 0.6, edge) * smoothstep(-0.004, 0.012, vent.y) * smoothstep(0.42, 0.2, up) * 0.95;
+    let turned = clamp(0.5 - billow.y * 3.5, 0.0, 1.0);
+    var colour = (u.horizon.rgb * 0.5 + vec3<f32>(0.020, 0.018, 0.019)) * (0.6 + 0.8 * billow.w)
+        + vec3<f32>(1.0, 0.24, 0.05) * (exp(-up * 15.0) * 0.5 + exp(-up * 6.0) * 0.22 * turned) * v.beat;
+    // Lightning in it, now and then (`c`: how bright, how high).
+    let struck = vec2<f32>(lean, up - s.c.y);
+    colour += vec3<f32>(0.6, 0.62, 1.0) * s.c.x * exp(-dot(struck, struck) * 400.0) * (0.3 + billow.w) * 1.5;
+    // The fountain: jets of fire thrown up out of it and falling back.
+    let spray = wave_tile(vec2<f32>(vent.x * 9.0, vent.y * 4.5 - t * 0.30) + s.b.x).w;
+    let jet = vent.x / (0.0055 + up * 0.20);
+    let fire = exp(-jet * jet - up * 24.0 / v.beat) * smoothstep(-0.02, 0.0, vent.y) * (0.45 + 1.6 * smoothstep(0.28, 0.6, spray));
+    let light = colour * ash + vec3<f32>(1.0, 0.36, 0.07) * fire * 3.6 + vec3<f32>(1.0, 0.8, 0.4) * fire * fire * 3.0;
+    return vec4<f32>(light, ash * 0.85);
+}
+
+// The mountain, its flanks steepening to a broken crater, black, its lava
+// running down it in channels that wander and join, brightest from the
+// crater.
+@fragment
+fn fs_sight_volcano(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let v = eruption(in, s);
+    let h = s.a.z;
+    let e = v.e;
+    let x = v.vent.x / s.a.y;
+    let rough = wave_tile(vec2<f32>((v.vent.x + s.a.x) * 5.0, 0.4) + s.b.x).w;
+    let top = min(h * (exp(-abs(x) * 3.4) - 0.034) * 1.1 * (0.93 + 0.14 * rough), h * (0.86 + 0.05 * rough));
+    let pixel = u.frame.w * u.optics.x;
+    let cone = smoothstep(top + pixel, top - pixel, e) * step(0.0, e) * smoothstep(1.0, 0.8, abs(x));
+    let depth = clamp(1.0 - e / (h * 0.86), 0.0, 1.0);
+    let wander = wave_tile(vec2<f32>(x * 0.45, e * 5.0) + s.b.x * 1.9);
+    let channel = x / (0.05 + 0.55 * depth) + (wander.w - 0.4) * 1.5;
+    let a = abs(channel + 0.28) / (0.045 + 0.02 * wander.z);
+    let b = abs(channel - 0.42) / 0.035;
+    let c = abs(channel - 0.02 - 0.5 * depth) / 0.028;
+    let flow = exp(-a * a) + 0.8 * exp(-b * b) * smoothstep(0.95, 0.6, depth) + 0.7 * exp(-c * c) * smoothstep(0.75, 0.45, depth);
+    let lava = flow * (0.65 + 0.5 * wander.z) * (1.0 - 0.5 * depth);
+    let glow = exp(-length(v.vent * vec2<f32>(1.0, 0.8)) * 15.0) * 0.18 * v.beat;
+    let rock = u.horizon.rgb * 0.12 + vec3<f32>(0.5, 0.10, 0.02) * exp(-depth * 3.5) * 0.12 * v.beat;
+    let mountain = rock + vec3<f32>(1.0, 0.27, 0.04) * lava * 2.4 + vec3<f32>(1.0, 0.75, 0.3) * lava * lava * 1.3
+        + vec3<f32>(1.0, 0.26, 0.06) * glow;
+    // Hazed a little, its far foot most.
+    return paint(mountain, cone, 0.22 * exp(-e * 22.0));
+}
+
+// In the sea: the fire's own light, drawn out down it, and the glow over it.
+@fragment
+fn fs_sight_ember(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let f = field_position(in.position.xy, u.frame);
+    let v = eruption(in, s);
+    let w = shine(f);
+    let x = (v.vent.x + w.x * 0.10) / (0.022 - v.e * 0.35);
+    let path = exp(-x * x) * (0.30 + 1.6 * w.z * w.z) * exp(v.e * 7.0);
+    let wide = exp(-abs(v.vent.x) * 7.0) * w.z * exp(v.e * 9.0) * 0.22;
+    let ends = smoothstep(0.26, 0.13, abs(v.vent.x)) * step(v.e, 0.0) * runs_out(f, s);
+    return vec4<f32>(vec3<f32>(1.0, 0.33, 0.07) * ((path * 0.95 + wide) * v.beat * ends), 0.0);
+}
+
+// The Flying Dutchman (`a`: her waterline amidships and field units a metre;
+// `b`: which way she goes, how much of her shows, her length, seconds; `c.x`:
+// a seed): a ship in ragged canvas, all alight with a cold green light,
+// wisps of it streaming aft, and its shine on the water.
+@fragment
+fn fs_sight_ghost(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let f = field_position(in.position.xy, u.frame);
+    var q = (level(f) - s.a.xy) / s.a.z;
+    let w = u.frame.w / s.a.z;
+    let L = s.b.z;
+    let t = s.b.w;
+    if (q.y < 0.0) {
+        // Her light on the water, drawn out down it.
+        let sea_ = shine(f);
+        let x = (q.x + sea_.x * 26.0) / (L * 0.42);
+        let y = -q.y / L;
+        let masts = 0.6 + 0.4 * cos(q.x / (L * 0.29) * TAU);
+        let light = exp(-x * x * x * x) * exp(-y * 2.6) * (0.12 + 1.1 * sea_.z * sea_.z) * masts * smoothstep(0.84, 0.6, y);
+        return vec4<f32>(vec3<f32>(0.10, 0.80, 0.55) * light * 0.75 * s.b.y, 0.0);
+    }
+    q.x *= s.b.x;
+    // Wavering, as if seen through heat.
+    q.x += 0.35 * sin(q.y * 0.35 + t * 1.1);
+    // Her hull: a high poop, a raked bow, a long bowsprit.
+    let along = q.x / (L * 0.5);
+    let deck = L * (0.075 + 0.045 * along * along + 0.045 * smoothstep(-0.62, -0.66, along));
+    let hull = max(q.y - deck, max(-q.x - L * 0.47 - q.y * 0.15, q.x - L * 0.40 - q.y * 0.9));
+    let sprit = max(abs(q.y - deck * 0.93 - (q.x - L * 0.44) * 0.42) - 0.35, max(L * 0.40 - q.x, q.x - L * 0.64));
+    // The nearest of her three masts, and its three yards of canvas, each
+    // bellied by a wind that is not blowing.
+    let m = clamp(round(q.x / (L * 0.29)), -1.0, 1.0);
+    let dx = q.x - m * L * 0.29;
+    let high = L * (0.73 - 0.05 * abs(m));
+    let mast = max(abs(dx) - 0.38, q.y - high);
+    let low = L * 0.135;
+    let tier = (high - low - 1.5) / 3.0;
+    let k = clamp(floor((q.y - low) / tier), 0.0, 2.0);
+    let y = q.y - low - k * tier;
+    let half = L * 0.132 * (1.0 - 0.2 * k) * (1.0 - 0.13 * y / tier);
+    let u_ = dx / half;
+    let belly = tier * 0.17 * (1.0 - u_ * u_);
+    let sail = max(abs(dx) - half, max(belly - y, y - tier * 0.93));
+    let cloth = wave_tile(vec2<f32>(q.x * 0.021, q.y * 0.027) + s.c.x);
+    // Torn, most along its foot.
+    let torn = smoothstep(0.17, 0.27, cloth.w - 0.16 * smoothstep(0.5, 0.0, y / tier) + 0.05);
+    let yard = max(abs(dx) - half * 1.12, abs(y - tier * 0.95) - 0.32);
+    let canvas = cover(sail, w) * torn;
+    let fold = max(0.62 + 0.38 * cos(u_ * 2.2) + cloth.x * 1.6, 0.15);
+    let timber = cover(min(min(sprit, mast), yard), w);
+    let planks = 0.45 + 0.25 * step(0.35, fract(q.y * 0.6)) + 0.4 * cloth.x;
+    // Her gun ports and stern windows, burning.
+    let ports = step(abs(fract(q.x / 4.2) - 0.5), 0.14) * step(abs(q.y - L * 0.042), 0.75) * step(abs(along), 0.8);
+    let body = cover(hull, w);
+    let shown = max(max(canvas * 0.8, timber), body);
+    // The light round her, and wisps carried aft.
+    let wisp = wave_tile(vec2<f32>(q.x * 0.010 + t * 0.022, q.y * 0.030 - t * 0.005) + s.c.x * 1.3).w;
+    let o = vec2<f32>(q.x + 4.0, q.y - L * 0.32) / (L * vec2<f32>(0.44, 0.36));
+    let r2 = dot(o, o);
+    let halo = exp(-r2 * 1.5) * (0.12 + 1.3 * wisp * wisp) * smoothstep(2.6, 1.3, r2);
+    // St Elmo's fire at her mastheads.
+    let tip = vec2<f32>(dx, q.y - high) / (1.1 + 0.4 * sin(t * (2.6 + m) + m * 2.0));
+    let elmo = exp(-dot(tip, tip)) * 2.2 + exp(-length(tip) * 0.55) * 0.35;
+    let green = vec3<f32>(0.13, 0.86, 0.56);
+    var light = green * (canvas * fold * 0.62 * (1.0 - timber) + timber * 0.85);
+    light = mix(light, green * planks * 0.34 + vec3<f32>(0.75, 1.0, 0.65) * ports * 1.2, body);
+    light += vec3<f32>(0.08, 0.60, 0.44) * halo * 0.8 + vec3<f32>(0.6, 1.0, 0.95) * elmo * 0.8;
+    return vec4<f32>(light, shown * 0.72) * s.b.y;
+}
+
+// How high a great iceberg stands at `x`, its middle 0 and its ends +-1, for
+// its height: a leaning peak, a saddle, a spire.
+fn berg_top(x: f32, broad: f32, fine: f32) -> f32 {
+    let peak = 1.0 - pow(abs(x + 0.34) / select(0.50, 0.60, x > -0.34), 1.5);
+    let shoulder = 0.62 - abs(x + 0.02) * 1.3;
+    let spire = 0.74 - pow(abs(x - 0.55) * 2.3, 1.2);
+    let saddle = 0.40 * smoothstep(0.98, 0.72, abs(x));
+    return max(max(peak, shoulder), max(spire, saddle)) * (0.72 + 0.6 * broad) + 0.13 * (fine - 0.4);
+}
+
+// A great iceberg close by (`a`: its waterline amidships, field units a
+// metre, haze; `b`: half its length and its height in metres, a seed): lit
+// faces and blue ones, bluest in its cracks and through the arch worn in it;
+// ice glowing green under the water, and its image in the sea.
+@fragment
+fn fs_sight_berg(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let f = field_position(in.position.xy, u.frame);
+    var q = (level(f) - s.a.xy) / s.a.z;
+    let w = u.frame.w / s.a.z;
+    let below = q.y < 0.0;
+    let deep = max(-q.y, 0.0) / s.b.y;
+    if (below) {
+        let sea_ = shine(f);
+        q = vec2<f32>(q.x + sea_.x * 30.0, -q.y * (1.0 + sea_.y * 1.5));
+    }
+    let seed = s.b.z;
+    let x = q.x / s.b.x;
+    let y = q.y / s.b.y;
+    let ridge = wave_tile(vec2<f32>(x * 0.21, 0.17) + seed);
+    let teeth = wave_tile(vec2<f32>(x * 0.8, 0.61) + seed).w;
+    let top = berg_top(x, ridge.w, teeth);
+    // The arch, worn through its saddle.
+    let hole = (x - 0.215) / 0.105;
+    let arch = 0.27 * (1.0 - hole * hole) - y;
+    let dist = max((y - top) * 0.6, arch * 0.6) * s.b.y;
+    let alpha = cover(dist, w) * step(abs(x), 1.0);
+    let lit = u.cloud_lit.rgb;
+    let green = exp(-deep * 7.0) * smoothstep(1.02, 0.75, abs(x)) * select(0.0, 1.0, below);
+    if (alpha <= 0.0 && green < 0.01) {
+        return vec4<f32>(0.0);
+    }
+    // Its faces: great planes, broken smaller and smaller, turned to the
+    // light or away; each peak's lit side and its other.
+    let side = sign(u.light.x + 1e-4);
+    let plane = wave_tile(vec2<f32>(x * 0.33 + y * 0.12, y * 0.26 - x * 0.05) + seed);
+    let chip = wave_tile(vec2<f32>(x * 1.2 - y * 0.35, y * 0.9 + x * 0.2) + seed * 1.3);
+    let crown = select(-0.34, 0.55, x > 0.24);
+    let turned = clamp((x - crown) * side * 1.6, -0.3, 0.3);
+    let facing = clamp(0.55 + turned + (plane.x * side + plane.y) * 2.2 + (chip.x * side + chip.y) * 1.1 + (chip.z - 0.5) * 0.10, 0.0, 1.0);
+    let shade = vec3<f32>(0.24, 0.45, 0.62) * lit;
+    let half_ = vec3<f32>(0.58, 0.76, 0.86) * lit;
+    let bright = vec3<f32>(1.12, 1.10, 1.05) * lit;
+    var colour = mix(mix(shade, half_, smoothstep(0.0, 0.5, facing)), bright, smoothstep(0.45, 0.95, facing));
+    // Old ice: blue in cracks and in layers tilted through it, and glowing
+    // round the arch.
+    let crack = smoothstep(0.035, 0.0, abs(plane.w - 0.40)) * smoothstep(0.25, 0.5, chip.w);
+    let layer = smoothstep(0.86, 0.95, sin((y + x * 0.22 + plane.w * 0.10) * 24.0)) * 0.45;
+    let inside = exp(-max(-arch, 0.0) * 13.0) * step(abs(hole), 1.6) * step(y, 0.45);
+    colour = mix(colour, vec3<f32>(0.04, 0.42, 0.84) * lit, clamp(crack * 0.6 + layer * 0.6 + inside * 0.8, 0.0, 0.9));
+    // Snow lying on its tops; a notch the waves have cut along its foot.
+    colour = mix(colour, bright * 1.08, smoothstep(-0.06, -0.015, y - top) * 0.75);
+    colour = mix(colour, vec3<f32>(0.05, 0.42, 0.52) * lit, smoothstep(0.040, 0.012, y) * 0.75);
+    if (!below) {
+        return paint(colour, alpha, s.a.w);
+    }
+    // Under the water: its foot shining up green, over its broken image.
+    let image = alpha * 0.40 * exp(-deep * 1.3);
+    let shown = max(image, green * 0.75);
+    let water = mix(mix(colour, u.water.rgb, 0.4), vec3<f32>(0.05, 0.52, 0.55) * lit, green / max(green + image, 1e-3));
+    return paint(water, shown, s.a.w);
+}
+
+// A harbour town at night along the horizon (`a`: its middle there on the
+// level glass, how much of it shows, seconds; `b.x`: a seed): its windows
+// and quays, and their lights drawn out in the water.
+@fragment
+fn fs_sight_town(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let p = level(field_position(in.position.xy, u.frame)) - s.a.xy;
+    let x = p.x / 0.46;
+    let ends = smoothstep(1.0, 0.55, abs(x));
+    // The hill it climbs.
+    let hill = (0.030 + 0.035 * wave_tile(vec2<f32>(p.x * 0.35, 0.2) + s.b.x).w) * ends;
+    let below = p.y < 0.0;
+    var y = p.y;
+    var drawn = 1.0;
+    if (below) {
+        let swell = wave_tile(vec2<f32>(p.x * 2.0, p.y * 9.0) + u.wave_shift.zw);
+        drawn = smoothstep(0.35, 0.7, swell.w) * exp(p.y * 16.0);
+    }
+    let grid = vec2<f32>(p.x * 95.0, select(y * 130.0, 0.5, below));
+    let cell = floor(grid);
+    let h = hash22(cell + floor(s.b.x));
+    let off = (fract(grid) - 0.3 - 0.4 * h) * vec2<f32>(1.0, select(1.0, 0.0, below));
+    let there = step(0.42, h.x) * step((cell.y + 0.8) / 130.0, hill);
+    let blink = 0.8 + 0.2 * sin(s.a.w * (1.0 + 3.0 * h.y) + h.x * 40.0);
+    let light = there * exp(-dot(off, off) * 22.0) * blink * (0.35 + h.y);
+    let tint = mix(vec3<f32>(1.0, 0.62, 0.25), vec3<f32>(1.0, 0.92, 0.78), h.x);
+    let haze = exp(-abs(p.y) / 0.03) * ends * 0.10;
+    let body = cover(p.y - hill, 0.004) * select(1.0, 0.0, below) * 0.7 * s.a.z;
+    let shine = tint * light * drawn * ends * 1.7 + vec3<f32>(1.0, 0.6, 0.3) * haze * drawn;
+    return vec4<f32>(shine * s.a.z + u.zenith.rgb * 0.25 * body, body);
+}
+
+// A burst's light on the sea (`a`: where it is over, the horizon's height
+// there, how far it reaches, seconds since; `b`: its colour). Only light.
+@fragment
+fn fs_sight_shine(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let f = field_position(in.position.xy, u.frame);
+    let p = level(f);
+    let age = s.a.w;
+    let life = exp(-age * 1.15) * smoothstep(3.2, 2.2, age);
+    let near = s.a.y - p.y;
+    let w = glimmer(f);
+    let x = (p.x - s.a.x + w.x * 0.3) / (s.a.z * 0.55);
+    let light = exp(-x * x) * exp(-near * 5.0) * (0.08 + 1.4 * w.z * w.z) * smoothstep(0.0, 0.01, near) * smoothstep(0.46, 0.3, near);
+    return vec4<f32>(s.b.rgb * light * life * 1.2, 0.0);
+}
+
+// A spark of a shell bursting (`a`: its middle on the level glass, how far it
+// reaches, seconds since; `b`: its colour, a seed; `c.x`: 0 a peony, 1 a
+// willow, drooping): flung out in a ball, slowed by the air, falling, a
+// streak from where it was a moment ago; the first is the flash itself.
+@vertex
+fn vs_spark(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> BitVarying {
+    let index = i / MANY;
+    let n = i % MANY;
+    let s = u.shapes[index];
+    let age = s.a.w;
+    let c = corner(v);
+    if (n == 0u) {
+        return BitVarying(on_glass(s.a.xy + c * s.a.z), index, c, vec4<f32>(0.0, 0.0, 0.0, -1.0));
+    }
+    // Evenly over a ball, by the golden angle.
+    let k = f32(n) - 0.5;
+    let h = hash22(vec2<f32>(k, s.b.w));
+    let z = 1.0 - 2.0 * k / 96.0;
+    let around = k * 2.399963 + s.b.w;
+    let way = vec2<f32>(cos(around), sin(around)) * sqrt(max(1.0 - z * z, 0.0));
+    let willow = s.c.x > 0.5;
+    let drag = select(3.0, 2.0, willow);
+    let fall = select(0.035, 0.085, willow);
+    let far = 0.88 + 0.16 * h.y;
+    let before = max(age - select(0.32, 0.95, willow), 0.0);
+    let head = way * far * (1.0 - exp(-age * drag)) - vec2<f32>(0.0, fall * age * age);
+    let tail = way * far * (1.0 - exp(-before * drag)) - vec2<f32>(0.0, fall * before * before);
+    let along = head - tail;
+    let run = normalize(along + vec2<f32>(1e-5, 0.0));
+    let wide = 0.0052 + 0.0018 * h.x;
+    let end = select(tail - run * wide / s.a.z, head + run * wide / s.a.z, c.x > 0.0);
+    let q = s.a.xy + end * s.a.z + vec2<f32>(-run.y, run.x) * c.y * wide;
+    let life = exp(-age * (0.9 + 0.5 * h.x)) * smoothstep(3.2, 2.0 + h.y, age);
+    let twinkle = 0.6 + 0.4 * sin(age * 31.0 + h.x * 60.0);
+    let long = length(along) * s.a.z / wide;
+    return BitVarying(on_glass(q), index, vec2<f32>(c.x, c.y), vec4<f32>(life, twinkle, 2.0 / (long + 2.0), 0.0));
+}
+
+@fragment
+fn fs_sight_burst(in: BitVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let colour = select(s.b.rgb, vec3<f32>(1.0, 0.66, 0.25), s.c.x > 0.5);
+    if (in.look.w < 0.0) {
+        let r2 = dot(in.at, in.at);
+        let flash = exp(-r2 * 26.0) * exp(-s.a.w * 7.0) * 3.0 + exp(-r2 * 3.2) * exp(-s.a.w * 2.0) * 0.30 * smoothstep(1.0, 0.6, r2);
+        return vec4<f32>(mix(colour, vec3<f32>(1.0), 0.4) * flash, 0.0);
+    }
+    let along = in.at.x * 0.5 + 0.5;
+    let line = exp(-in.at.y * in.at.y * 4.0) * along * along * 0.75;
+    // The spark at its head, round.
+    let o = vec2<f32>((1.0 - along) / in.look.z - 0.5, in.at.y * 0.9);
+    let tip = exp(-dot(o, o) * 3.5) * in.look.y;
+    return vec4<f32>((colour * line * 1.5 + mix(colour, vec3<f32>(1.0), 0.55) * tip * 2.6) * in.look.x, 0.0);
+}
+
+// Paper lanterns (`a`: the horizon's height on the level glass, how much of
+// them shows, how long they have been rising, which way the wind takes them;
+// `b`: a seed, seconds): each drawn twice, itself and its light in the sea.
+@vertex
+fn vs_lantern(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> BitVarying {
+    let index = i / MANY;
+    let n = (i % MANY) / 2u;
+    let mirrored = i % 2u == 1u;
+    let s = u.shapes[index];
+    let h = hash22(vec2<f32>(f32(n), s.b.x));
+    let g = hash22(vec2<f32>(s.b.x, f32(n) + 0.5));
+    // Many far off and small, a few close by.
+    let near = g.x * g.x * g.x * g.x;
+    let size = 0.0055 + 0.034 * near;
+    let up = fract(h.y + s.a.z * (0.0035 + 0.012 * near));
+    let far = 1.0 + 2.0 * near;
+    let drift = s.a.w * (s.a.z * 0.0028 * far + up * 0.22) + 0.007 * sin(s.b.y * 0.7 + g.y * 40.0);
+    let x = (fract(h.x + drift / 2.4) - 0.5) * 2.4;
+    let y = up * up * 0.4 + up * 1.15;
+    // Fewer the higher; coming out of the water's edge, not popping.
+    let shown = s.a.y * smoothstep(1.0, 0.75, up) * smoothstep(0.0, 0.03, up) * step(g.y, 1.15 - 0.7 * up);
+    let c = corner(v);
+    if (shown <= 0.0) {
+        return BitVarying(vec4<f32>(2.0, 2.0, 0.0, 1.0), index, c, vec4<f32>(0.0));
+    }
+    let flicker = 0.88 + 0.12 * sin(s.b.y * 7.0 + g.y * 50.0);
+    if (mirrored) {
+        let reach = vec2<f32>(size * 2.6, size * 5.0 + 0.02);
+        // Faded out by its ends.
+        let at = c * vec2<f32>(1.0, 0.92);
+        let q = vec2<f32>(x, s.a.x - y * 0.62 - 0.01) + at * reach;
+        return BitVarying(on_glass(q), index, at, vec4<f32>(shown * flicker * exp(-y * 1.1), size, 1.0, 0.0));
+    }
+    let q = vec2<f32>(x, s.a.x + y) + c * size * 2.9;
+    return BitVarying(on_glass(q), index, c * 2.9, vec4<f32>(shown * flicker, size, 0.0, 0.0));
+}
+
+@fragment
+fn fs_sight_lanterns(in: BitVarying) -> @location(0) vec4<f32> {
+    let o = in.at;
+    if (in.look.z > 0.5) {
+        let f = field_position(in.position.xy, u.frame);
+        let w = glimmer(f);
+        let x = o.x + w.x * 2.0;
+        let light = exp(-x * x * 3.0) * smoothstep(1.0, 0.2, abs(o.y)) * (0.05 + 1.3 * w.z * w.z);
+        return vec4<f32>(vec3<f32>(1.0, 0.45, 0.13) * light * in.look.x * 0.75, 0.0);
+    }
+    // A paper bag, wider at its shoulders and round at its crown, lit from
+    // the flame in its mouth, its ribs showing.
+    let wide = 0.68 + 0.17 * o.y - 0.22 * smoothstep(0.45, 1.05, o.y);
+    let dist = max(abs(o.x) - wide, abs(o.y) - 1.0);
+    let body = clamp(0.5 - dist * in.look.y / u.frame.w, 0.0, 1.0);
+    let flame = 0.42 + 0.85 * exp(-(o.y + 1.0) * 1.2) * (1.0 - 0.45 * abs(o.x));
+    let across = abs(o.x) / wide;
+    let round_ = 1.0 - 0.35 * across * across * across;
+    let warm = mix(vec3<f32>(1.0, 0.33, 0.07), vec3<f32>(1.0, 0.72, 0.32), clamp(flame * 1.2 - 0.45, 0.0, 1.0));
+    let r2 = dot(o, o);
+    let glow = exp(-r2 * 0.42) * 0.22 * smoothstep(8.4, 4.5, r2);
+    let light = warm * body * flame * round_ * 1.55 + vec3<f32>(1.0, 0.42, 0.12) * glow;
+    return vec4<f32>(light, body * 0.85) * in.look.x;
+}
+
+// An airship (`a`: her middle, field units a metre, haze; `b`: which way she
+// goes, how much her lamps show, her length, seconds): silver, her frames
+// showing through her cover, fins at her tail, her cabin and engines under
+// her.
+@fragment
+fn fs_sight_airship(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    var q = local(in, s.a);
+    let w = u.frame.w / s.a.z;
+    q.x *= s.b.x;
+    let length_ = s.b.z;
+    let half = length_ * 0.5;
+    let x = q.x / half;
+    // Blunt at her nose, drawn out to her tail.
+    let shape = select(pow(max(1.0 - pow(abs(x), 2.0), 0.0), 0.72), sqrt(max(1.0 - x * x, 0.0)), x > 0.0);
+    let radius = length_ * 0.092 * shape;
+    var hull = abs(q.y) - radius;
+    hull = max(hull, abs(q.x) - half);
+    let v = clamp(q.y / max(radius, 0.1), -1.0, 1.0);
+    // Round her: which way the light falls on each strake.
+    let up = asin(v);
+    let sun = clamp(0.35 + 0.65 * sin(up + 0.35) , 0.0, 1.0);
+    let frames = smoothstep(0.10, 0.0, abs(fract(q.x / length_ * 22.0) - 0.5) * 2.0 - 0.0) * 0.10;
+    let strakes = smoothstep(0.16, 0.0, abs(fract(up * 3.2) - 0.5) * 2.0) * 0.08;
+    let sheen = exp(-pow((v - 0.55) / 0.16, 2.0)) * 0.35;
+    var colour = mix(u.cloud_shade.rgb * 0.75, u.cloud_lit.rgb * 1.05, sun) * (1.0 - frames - strakes) + u.cloud_lit.rgb * sheen;
+    // Fins: one up, one down, one towards us.
+    let tail = (q.x + half * 0.98) / length_;
+    let fin = max(abs(q.y) - (radius + length_ * 0.062 * smoothstep(0.17, 0.05, tail)), max(-tail, tail - 0.17));
+    let flat = max(abs(q.y) - length_ * 0.007, max(-tail, tail - 0.15));
+    // Her cabin, well forward, and engines slung along her.
+    let cabin = max(abs(q.x - half * 0.52) - length_ * 0.058, abs(q.y + length_ * 0.098) - length_ * 0.014);
+    var pods = 1e3;
+    for (var k = 0; k < 3; k++) {
+        pods = min(pods, length((q - vec2<f32>(half * (0.12 - 0.3 * f32(k)), -length_ * (0.103 - 0.006 * f32(k)))) / vec2<f32>(1.7, 1.0)) - length_ * 0.0085);
+    }
+    let body = cover(hull, w);
+    let extra = max(cover(min(fin, flat), w), cover(min(cabin, pods), w));
+    let dark = u.cloud_shade.rgb * 0.45;
+    let trim = mix(dark, mix(u.cloud_shade.rgb, u.cloud_lit.rgb, 0.45 + 0.3 * sign(q.y)) * 0.8, cover(fin, w));
+    colour = mix(trim, colour, body * (1.0 - cover(flat, w) * 0.7));
+    let alpha = max(body, extra);
+    // Her windows, her running lights, and a glow under her from the cabin.
+    let pane = smoothstep(0.35, 0.2, abs(fract(q.x / length_ * 85.0) - 0.5)) * cover(abs(q.y + length_ * 0.097) - length_ * 0.006, w)
+        * cover(abs(q.x - half * 0.52) - length_ * 0.052, w);
+    let red = lamp(q, vec2<f32>(-half * 0.97, length_ * 0.02), max(w * 1.6, 0.9)) * step(0.5, fract(s.b.w * 0.8));
+    let white = lamp(q, vec2<f32>(half * 0.99, 0.0), max(w * 1.6, 0.9));
+    let spill = exp(-dot((q - vec2<f32>(half * 0.52, -length_ * 0.09)) / length_ * 14.0, (q - vec2<f32>(half * 0.52, -length_ * 0.09)) / length_ * 14.0)) * 0.35;
+    let lit = 0.25 + 0.75 * s.b.y;
+    let light = vec3<f32>(1.0, 0.74, 0.38) * (pane * 1.8 + spill) * lit
+        + (vec3<f32>(1.0, 0.1, 0.05) * red + vec3<f32>(1.0, 0.95, 0.85) * white) * s.b.y * 2.0;
+    return vec4<f32>(mix(colour, u.horizon.rgb, s.a.w) * alpha + light, alpha);
+}
+
+// A rocket going up (`a`: where from on the level glass, how far up it is,
+// how far it leans; `b`: seconds, how much of it is left, a seed): its flame,
+// the trail behind it widening and torn by the winds, and high up its
+// exhaust spreading out round it, blue-white. It lights the sea.
+@fragment
+fn fs_sight_rocket(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let p = level(field_position(in.position.xy, u.frame));
+    var y = p.y - s.a.y;
+    let up = s.a.z;
+    let seed = s.b.z;
+    let head = vec2<f32>(s.a.x + s.a.w * up * up, up);
+    let bright = 1.0 - smoothstep(1.0, 1.35, up) * 0.6;
+    if (y < 0.0) {
+        let near = -y;
+        let w = glimmer(field_position(in.position.xy, u.frame));
+        let x = (p.x - s.a.x - 0.35 * (head.x - s.a.x) + w.x * 0.35) / (0.035 + near * 0.3);
+        let light = exp(-x * x) * exp(-near * 4.2) * (0.08 + 1.4 * w.z * w.z) * smoothstep(0.0, 0.01, near);
+        return vec4<f32>(vec3<f32>(1.0, 0.68, 0.36) * light * 1.3 * bright * s.b.y * runs_out(field_position(in.position.xy, u.frame), s), 0.0);
+    }
+    // The trail: older, and so wider, the further below the rocket.
+    let old = max(up - y, 0.0);
+    let torn = wave_tile(vec2<f32>(p.x * 0.9, y * 1.1) + seed + s.b.x * 0.001);
+    let bent = s.a.x + s.a.w * y * y + (torn.w - 0.5) * 0.11 * old;
+    let wide = 0.0035 + 0.030 * smoothstep(0.0, 0.7, old) + 0.028 * y * old;
+    let off = (p.x - bent) / wide;
+    let puff = wave_tile(vec2<f32>(off * 0.10 + 0.2, y * 3.2) + seed).w;
+    let trail = exp(-off * off) * step(y, up) * (0.45 + 0.8 * puff) * exp(-old * 1.1);
+    let hot = exp(-old * 16.0);
+    let smoke = mix(vec3<f32>(0.55, 0.62, 0.78), vec3<f32>(1.0, 0.70, 0.40), exp(-old * 5.0));
+    var light = smoke * trail * (0.34 + 1.5 * hot);
+    // The flame at its foot.
+    let o = p - vec2<f32>(head.x, s.a.y + up);
+    let r = length(o);
+    light += (vec3<f32>(1.0, 0.86, 0.62) * (exp(-r * r / 0.00006) * 4.0 + exp(-r / 0.02) * 0.9) + vec3<f32>(1.0, 0.6, 0.3) * exp(-r / 0.11) * 0.22 * smoothstep(0.4, 0.15, r)) * bright;
+    // Its exhaust in thin air: a bell opening behind it, bright at its rim,
+    // rings running out through it.
+    let high = smoothstep(0.42, 0.85, up);
+    if (high > 0.0) {
+        let way = normalize(vec2<f32>(2.0 * s.a.w * up, 1.0));
+        let back = -dot(o, way);
+        let side = abs(o.x * way.y - o.y * way.x);
+        let open = 0.55 * high * sqrt(max(back + 0.02 * high, 0.0) * 0.55);
+        let d = side / max(open, 1e-3);
+        let bell = smoothstep(1.0, 0.86, d) * smoothstep(-0.02, 0.0, back) * exp(-back * 4.2);
+        let rim = exp(-pow((d - 0.88) / 0.10, 2.0)) * smoothstep(-0.02, 0.01, back) * exp(-back * 4.8);
+        let rings = 0.75 + 0.25 * sin(back * 90.0 - s.b.x * 5.0);
+        light += (vec3<f32>(0.30, 0.52, 1.0) * bell * 0.34 * rings + vec3<f32>(0.70, 0.86, 1.0) * rim * 0.42) * high;
+    }
+    return vec4<f32>(light * s.b.y, trail * 0.35 * s.b.y * (1.0 - hot));
+}
+
+// Where a lighthouse's lamp is, metres from its rock's middle.
+const LAMP: vec2<f32> = vec2<f32>(-4.0, 46.5);
+
+// A lighthouse's beams going round (`a`: its rock's middle at the waterline,
+// field units a metre; `b`: how far round its lamp has turned, how much
+// shows, seconds; `c`: how much they point across, how much one blinds,
+// how far above and below the lamp they reach, metres):
+// long when they point across, short and wide as one comes
+// round to the eye, when it blinds. Only light.
+@fragment
+fn fs_sight_sweep(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let o = local(in, s.a) - LAMP;
+    let across = s.c.x;
+    let blind = s.c.y;
+    let r = length(o);
+    let run = abs(o.x) / across;
+    // Rain drifting through them.
+    let spread = o.y / (1.1 + run * 0.045);
+    let rain = 0.5 + 1.1 * wave_tile(vec2<f32>(o.x * 0.012 + s.b.z * 0.05, o.y * 0.03 + s.b.z * 0.23)).w;
+    let beam = exp(-spread * spread - run / 230.0) * rain * smoothstep(0.03, 0.3, across);
+    let glow = exp(-r / 3.0) * 1.3 + exp(-r / 13.0) * (0.16 + 1.7 * blind) + exp(-r / 34.0) * 0.55 * blind;
+    // Gone by the edge of its quad.
+    let end = smoothstep(s.c.z - 1.0, s.c.z * 0.55, abs(o.y));
+    return vec4<f32>(vec3<f32>(1.0, 0.93, 0.76) * (beam * 0.72 + glow) * end * s.b.y, 0.0);
+}
+
+// The lighthouse itself (`a`, `b` as its beams', and a seed): a white tower
+// banded red on a ragged rock, lit by its own lamp off the rain; the seas
+// bursting on it.
+@fragment
+fn fs_sight_lighthouse(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let f = field_position(in.position.xy, u.frame);
+    let q = (level(f) - s.a.xy) / s.a.z;
+    let w = u.frame.w / s.a.z;
+    let t = s.b.z;
+    let blind = s.c.y;
+    if (q.y < 0.0) {
+        // The lamp's light on the water.
+        let sea_ = glimmer(f);
+        let x = (q.x - LAMP.x + sea_.x * 30.0) / (4.5 - q.y * 0.22);
+        let light = exp(-x * x) * (0.1 + 1.3 * sea_.z * sea_.z) * exp(q.y * 0.075) * smoothstep(-21.0, -14.0, q.y);
+        return vec4<f32>(vec3<f32>(1.0, 0.85, 0.55) * light * (0.40 + 1.2 * blind) * s.b.y, 0.0);
+    }
+    // By night the storm's own light is little; the lamp's comes back off
+    // the rain onto the tower and the rock.
+    let lamp_light = vec3<f32>(0.105, 0.095, 0.072) * (1.0 + 2.5 * blind);
+    let crag = wave_tile(vec2<f32>(q.x * 0.013, 0.3) + s.b.w).w;
+    let face = wave_tile(q * vec2<f32>(0.022, 0.034) + s.b.w);
+    let top = (16.0 - abs(q.x + 3.0) * 0.40) * (0.72 + 0.75 * crag) + 5.0 * (face.w - 0.4);
+    let rock = cover(q.y - max(top, 0.0), w);
+    var colour = (u.cloud_shade.rgb * 0.5 + lamp_light * 0.55) * clamp(0.40 + 2.6 * (face.y - face.x * 0.6) + 0.5 * face.w, 0.06, 1.0);
+    var alpha = rock;
+    // The tower, tapering, its gallery and lantern.
+    let ty = q.y - 10.0;
+    let tx = q.x - LAMP.x;
+    if (abs(tx) < 5.5) {
+        let half = 4.3 - 0.052 * ty;
+        let tower = cover(max(abs(tx) - half, max(-ty, ty - 33.0)), w);
+        let gallery = max(abs(tx) - 3.9, abs(ty - 33.4) - 0.55);
+        let lantern = max(abs(tx) - 2.1, abs(ty - 36.5) - 2.9);
+        let roof = max(abs(tx) - (41.8 - ty) * 1.05, max(39.2 - ty, ty - 41.8));
+        let curve = sqrt(max(1.0 - tx * tx / (half * half), 0.0));
+        let band = step(0.5, fract(ty / 13.2 + 0.25));
+        let coat = mix(vec3<f32>(0.95, 0.94, 0.9), vec3<f32>(0.80, 0.10, 0.07), band);
+        let around = u.cloud_shade.rgb + lamp_light * (1.5 + 0.03 * ty);
+        colour = mix(colour, coat * around * (0.35 + 0.75 * curve), tower);
+        let iron = cover(min(gallery, roof), w);
+        colour = mix(colour, around * 0.15, iron);
+        let glass = cover(lantern, w) * (1.0 - iron);
+        let bars = 0.75 + 0.25 * step(0.2, abs(fract(tx * 0.7) - 0.5));
+        colour = mix(colour, vec3<f32>(2.4, 2.1, 1.5) * bars, glass);
+        let window = cover(max(abs(tx + 0.4) - 0.5, abs(fract(ty / 9.0) * 9.0 - 4.5) - 0.9), w) * tower;
+        colour = mix(colour, vec3<f32>(1.0, 0.66, 0.26), window);
+        alpha = max(max(alpha, tower), max(iron, glass));
+    }
+    // Seas bursting up the rock, one after another.
+    var spray = 0.0;
+    for (var k = 0; k < 2; k++) {
+        let g = f32(k);
+        let beat = t / (5.3 + 1.9 * g) + 0.5 * g;
+        let since = fract(beat) * (5.3 + 1.9 * g);
+        let h = hash21(vec2<f32>(floor(beat), 3.0 + g));
+        let at = vec2<f32>(mix(-30.0, 24.0, h), 0.0);
+        let rise = (20.0 + 16.0 * h) * (1.0 - exp(-since * 2.4)) - 2.0 * since * since;
+        let c = (q - at) / vec2<f32>(6.0 + since * 5.0, max(rise, 1.0));
+        let drops = wave_tile(q * vec2<f32>(0.035, 0.022) - vec2<f32>(0.0, since * 0.07) + h).w;
+        spray += smoothstep(1.05, 0.15, length(c)) * smoothstep(0.18, 0.5, drops) * exp(-since * 0.6) * 1.6;
+    }
+    let wash = smoothstep(7.0, 0.0, q.y - 4.0 * face.w) * smoothstep(42.0, 26.0, abs(q.x + 3.0));
+    spray = clamp(spray + wash * 0.75, 0.0, 1.0);
+    let foam = mix(u.horizon.rgb, u.cloud_lit.rgb, 0.6) * 1.2 + lamp_light * 1.6;
+    colour = mix(colour, foam, spray);
+    alpha = max(alpha, spray);
+    return paint(colour, alpha, 0.10) * s.b.y;
+}
+
+// An arm of the kraken (`a`: where it comes out of the sea, field units a
+// metre, haze; `b`: how tall it stands in metres, how far it is up, seconds,
+// a seed; `c.x`: which way it curls): a ribbon of quads along a spine that
+// is followed up from below the water, each length of it turned a little
+// more than the last; the first quad is the sea boiling at its foot.
+const LENGTHS: f32 = 26.0;
+
+@vertex
+fn vs_arm(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> BitVarying {
+    let index = i / MANY;
+    let n = i % MANY;
+    let s = u.shapes[index];
+    let tall = s.b.x;
+    let t = s.b.z;
+    let c = corner(v);
+    // The foot last, over the arm: it is the nearer.
+    if (n == u32(LENGTHS)) {
+        let q = s.a.xy + c * tall * vec2<f32>(0.34, 0.13) * s.a.z;
+        return BitVarying(on_glass(q), index, c, vec4<f32>(-1.0, 0.0, 0.0, 0.0));
+    }
+    let curl = s.c.x;
+    let end = n + select(0u, 1u, c.y > 0.0);
+    var at = vec2<f32>(0.0, -tall * 1.15 * (1.0 - s.b.y) - tall * 0.08);
+    var turn = 0.10 * sin(t * 0.7 + s.b.w) - 0.16 * curl;
+    let step_ = tall * 1.55 / LENGTHS;
+    for (var k = 0u; k < end; k++) {
+        let f = f32(k) / LENGTHS;
+        at += vec2<f32>(sin(turn), cos(turn)) * step_;
+        let wave = 0.11 * sin(t * 1.15 - f * 5.5 + s.b.w * 3.0);
+        turn += curl * (0.004 + 0.50 * f * f * f) + wave * (0.25 + f);
+    }
+    let along = f32(end) / LENGTHS;
+    let thick = tall * (0.074 * pow(1.0 - along, 0.75) + 0.004);
+    let q = at + vec2<f32>(cos(turn), -sin(turn)) * c.x * thick;
+    return BitVarying(on_glass(s.a.xy + q * s.a.z), index, vec2<f32>(c.x * curl, along), vec4<f32>(0.0));
+}
+
+// It: slick and mottled, suckers pale along the inside of its curl.
+@fragment
+fn fs_sight_arm(in: BitVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let q = (level(field_position(in.position.xy, u.frame)) - s.a.xy) / s.a.z;
+    let w = u.frame.w / s.a.z;
+    let tall = s.b.x;
+    let foam = mix(u.horizon.rgb, u.cloud_lit.rgb, 0.6) * 1.15;
+    if (in.look.x < 0.0) {
+        // White water round its foot, thrown up as it heaves.
+        let churn = wave_tile(q / tall * vec2<f32>(0.6, 0.9) + vec2<f32>(s.b.w, -s.b.z * 0.05)).w;
+        let o = vec2<f32>(in.at.x, select(in.at.y * 1.0, in.at.y * 2.2, in.at.y < 0.0));
+        let boil = smoothstep(1.0, 0.15, length(o)) * smoothstep(0.16, 0.46, churn) * smoothstep(0.0, 0.25, s.b.y);
+        return paint(foam, boil, s.a.w * 0.6);
+    }
+    let side = in.at.x;
+    let along = in.at.y;
+    let thick = tall * (0.074 * pow(1.0 - along, 0.75) + 0.004);
+    let shown = clamp((1.0 - abs(side)) * thick / w, 0.0, 1.0) * smoothstep(-w, w, q.y);
+    let round_ = sqrt(max(1.0 - side * side, 0.0));
+    let skin_ = wave_tile(vec2<f32>(along * 1.9, side * 0.10) + s.b.w);
+    let mottle = smoothstep(0.2, 0.6, skin_.w);
+    let skin = mix(vec3<f32>(0.10, 0.028, 0.045), vec3<f32>(0.34, 0.085, 0.075), mottle);
+    let day = u.cloud_lit.rgb + vec3<f32>(0.012, 0.014, 0.018);
+    // Dark beneath, against the sky.
+    var colour = skin * day * (0.12 + 0.88 * round_ * clamp(0.62 - side * 0.45, 0.0, 1.0));
+    // Wet: a sheen along its outside, broken by its skin.
+    let sheen = (side + 0.42) / 0.13;
+    colour += day * 0.42 * exp(-sheen * sheen) * (0.25 + 0.9 * skin_.z);
+    // Its suckers, in two rows, smaller towards the tip.
+    let row = select(0.0, 0.5, side > 0.62);
+    let cup = length(vec2<f32>((fract(along * 30.0 + row) - 0.5) * 1.05, (side - select(0.42, 0.80, side > 0.62)) / 0.40));
+    let rim = smoothstep(0.46, 0.36, cup) * step(0.2, side);
+    colour = mix(colour, vec3<f32>(0.78, 0.50, 0.42) * day * (0.35 + 0.65 * smoothstep(0.12, 0.26, cup)), rim * 0.85);
+    return paint(colour, shown, s.a.w * 0.35);
+}
+
+// A fireball (`a`: where it comes in and where it ends on the level glass;
+// `b`: seconds, how long it burns, a seed, the horizon's height there; `c`:
+// where it is now, how far along, how bright it flares): a
+// blue-green head, a trail that lingers and drifts, its
+// flares lighting the sky and laying a path on the sea. Only light.
+@fragment
+fn fs_sight_fireball(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let p = level(field_position(in.position.xy, u.frame));
+    let t = s.b.x;
+    let head = s.c.xy;
+    let g = s.c.z;
+    let flare = s.c.w;
+    let o = p - head;
+    let r = length(o);
+    let sea = p.y < s.b.w;
+    if (sea) {
+        let near = s.b.w - p.y;
+        let w = glimmer(field_position(in.position.xy, u.frame));
+        let x = (p.x - head.x + w.x * 0.35) / (0.05 + near * 0.35);
+        let light = (exp(-x * x) * exp(-near * 2.4) * 1.7 + 0.07) * (0.06 + 1.2 * w.z * w.z);
+        return vec4<f32>(vec3<f32>(0.55, 0.95, 0.9) * light * flare * 0.9, 0.0);
+    }
+    let path = s.a.zw - s.a.xy;
+    let long = length(path);
+    let way = path / long;
+    let across = o.x * way.y - o.y * way.x;
+    var light = vec3<f32>(0.75, 1.0, 0.95) * (exp(-r * r / 0.00022) * 4.5 + exp(-r / 0.03) * 1.2 + exp(-r / 0.22) * 0.32) * flare;
+    // Its trail where it has been: green, then orange, then a dim train the
+    // high winds bend.
+    let been = dot(p - s.a.xy, way) / long;
+    if (been > 0.0 && been < g) {
+        let since = t - been * s.b.y;
+        let drift = (wave_tile(vec2<f32>(been * 0.8, 0.3) + s.b.z).w - 0.5) * 0.035 * max(since - 1.0, 0.0);
+        let wide = 0.0055 + 0.0045 * since;
+        let d = (across + drift) / wide;
+        let knots = 0.45 + 0.9 * wave_tile(vec2<f32>(been * 3.0, 0.8) + s.b.z).w;
+        let cool = exp(-since * 0.85);
+        let ember = mix(vec3<f32>(0.55, 0.35, 0.28), vec3<f32>(0.55, 1.0, 0.75), exp(-since * 2.2));
+        light += ember * exp(-d * d) * knots * (cool * 1.8 + exp(-since * 0.42) * 0.22) * smoothstep(0.0, 0.12, been);
+    }
+    return vec4<f32>(light, 0.0);
 }

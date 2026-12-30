@@ -365,6 +365,157 @@ fn windows(r: &Room, f: &mut Frame, [port, bow, stern]: [f32; 3]) {
     }
 }
 
+/// All of the view, as [`sea_shows`] gives it.
+pub const WHOLE_VIEW: [f32; 4] = [-1.0, -1.0, 1.0, 1.0];
+
+/// The part of the frame anything outside the salon can show in, as [left,
+/// bottom, right, top] of the view's -1 to 1: all of it at the glass; in the
+/// salon, a box round what its windows' openings leave between their
+/// shutters, or nothing. The walls hide the rest of the sea, so none of it
+/// need be drawn.
+pub fn sea_shows(pose: &Pose) -> Option<[f32; 4]> {
+    if !pose.indoors {
+        return Some(WHOLE_VIEW);
+    }
+    let r = &Room::of(pose);
+    let [port, bow, stern] = pose.shutters;
+    let mut shows: Option<[f32; 4]> = None;
+    for (centre, x, normal, radius, inward, shut) in [
+        ([0.0, PORT, 0.0], ALONG, ACROSS, GREAT, -1.0, port),
+        ([FORE, WINDOW_ACROSS, 0.0], ACROSS, ALONG, ROUND, -1.0, bow),
+        ([AFT, WINDOW_ACROSS, 0.0], ACROSS, ALONG, ROUND, 1.0, stern),
+    ] {
+        if shut >= 1.0 {
+            continue;
+        }
+        // How far into the room from the window's wall the eye is: up
+        // against it, or through it, the near plane cuts the wall away.
+        let wall = r.at(centre);
+        let facing = r.dir(normal);
+        let from = (0..3)
+            .map(|i| (pose.pos[i] - wall[i]) * facing[i])
+            .sum::<f32>()
+            * inward;
+        if from < 0.08 {
+            return Some(WHOLE_VIEW);
+        }
+        // Through the carved surround's opening (`porthole`), and between
+        // the leaves outside it (`shutters`).
+        let edge = radius * 1.04;
+        let gap = (radius + 0.03) * (1.0 - shut);
+        let Some(hole) = seen(r, pose, centre, x, [edge, edge]) else {
+            continue;
+        };
+        let beyond = [0, 1, 2].map(|i| centre[i] - normal[i] * 0.009 * inward);
+        let Some(leaves) = seen(r, pose, beyond, x, [gap, radius + 0.03]) else {
+            continue;
+        };
+        let both = [
+            hole[0].max(leaves[0]),
+            hole[1].max(leaves[1]),
+            hole[2].min(leaves[2]),
+            hole[3].min(leaves[3]),
+        ];
+        if both[0] >= both[2] || both[1] >= both[3] {
+            continue;
+        }
+        shows = Some(shows.map_or(both, |s| {
+            [
+                s[0].min(both[0]),
+                s[1].min(both[1]),
+                s[2].max(both[2]),
+                s[3].max(both[3]),
+            ]
+        }));
+    }
+    shows
+}
+
+/// Points of the view that look out of a window, through its opening and
+/// between its shutters, traced one by one: what [`sea_shows`] must hold.
+#[cfg(test)]
+pub fn sights(pose: &Pose) -> Vec<[f32; 2]> {
+    let r = &Room::of(pose);
+    let [port, bow, stern] = pose.shutters;
+    // The eye in the hull's frame.
+    let off = [0, 1, 2].map(|i| pose.pos[i] - r.middle[i]);
+    let along = |v: [f32; 3]| (0..3).map(|i| off[i] * v[i]).sum::<f32>();
+    let eye = [along(r.nose), along(r.port), along(r.up)];
+    let mut points = Vec::new();
+    for (centre, x, normal, radius, inward, shut) in [
+        ([0.0, PORT, 0.0], 0, 1, GREAT, -1.0, port),
+        ([FORE, WINDOW_ACROSS, 0.0], 1, 0, ROUND, -1.0, bow),
+        ([AFT, WINDOW_ACROSS, 0.0], 1, 0, ROUND, 1.0, stern),
+    ] {
+        // The leaves' inner faces are 9 thousandths outside the wall's.
+        let leaves = centre[normal] - 0.009 * inward;
+        for u in -12..=12 {
+            for v in -12..=12 {
+                let (u, v) = (u as f32 / 12.0, v as f32 / 12.0);
+                if u.hypot(v) > 1.0 {
+                    continue;
+                }
+                let mut p = centre;
+                p[x] += u * radius;
+                p[2] += v * radius;
+                // On to the leaves, and between them.
+                let t = (leaves - eye[normal]) / (p[normal] - eye[normal]);
+                let across = eye[x] + (p[x] - eye[x]) * t - centre[x];
+                if across.abs() >= (radius + 0.03) * (1.0 - shut) {
+                    continue;
+                }
+                let p = r.at(p);
+                let [a, b, z] = pose
+                    .basis
+                    .map(|axis| (0..3).map(|i| (p[i] - pose.pos[i]) * axis[i]).sum::<f32>());
+                let at = [a / (z * pose.view), b / (z * pose.view)];
+                if z > 0.0 && at.iter().all(|v| v.abs() < 1.0) {
+                    points.push(at);
+                }
+            }
+        }
+    }
+    points
+}
+
+/// The box on the view round an upright rectangle in the room, `half` wide
+/// along `x` and tall, or none out of view.
+fn seen(r: &Room, pose: &Pose, centre: [f32; 3], x: [f32; 3], half: [f32; 2]) -> Option<[f32; 4]> {
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|[u, v]| {
+        let p = r.at([0, 1, 2].map(|i| centre[i] + x[i] * u * half[0] + UP[i] * v * half[1]));
+        pose.basis
+            .map(|axis| (0..3).map(|i| (p[i] - pose.pos[i]) * axis[i]).sum::<f32>())
+    });
+    // Cut off just ahead of the eye, so what is left can be projected.
+    const AHEAD: f32 = 1e-3;
+    let mut shown: Option<[f32; 4]> = None;
+    let mut take = |[a, b, z]: [f32; 3]| {
+        let p = [a / (z * pose.view), b / (z * pose.view)];
+        let s = shown.get_or_insert([p[0], p[1], p[0], p[1]]);
+        *s = [
+            s[0].min(p[0]),
+            s[1].min(p[1]),
+            s[2].max(p[0]),
+            s[3].max(p[1]),
+        ];
+    };
+    for (k, a) in corners.iter().enumerate() {
+        let b = corners[(k + 1) % 4];
+        if a[2] >= AHEAD {
+            take(*a);
+        }
+        if (a[2] >= AHEAD) != (b[2] >= AHEAD) {
+            let t = (AHEAD - a[2]) / (b[2] - a[2]);
+            let mut cut = [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t);
+            cut[2] = AHEAD;
+            take(cut);
+        }
+    }
+    let s = shown?;
+    let s = [s[0].max(-1.0), s[1].max(-1.0), s[2].min(1.0), s[3].min(1.0)];
+    (s[0] < s[2] && s[1] < s[3]).then_some(s)
+}
+
 /// A window's iron shutters, `shut` of the way closed: two leaves outside
 /// the glass, meeting in its middle, that slide apart behind the wall.
 fn shutters(

@@ -22,7 +22,9 @@
 //   with the next jump's star marked (`fs_space_target`), then the drive
 //   starting up round that star, each drive in its own way, a pipeline a
 //   stage (`fs_spool`, `STAGE`), rising into its light as the jump begins
-//   (`fs_warp`, `RISING`, under it). As the next visit begins, that
+//   (`fs_warp`, `RISING`, under it). The Lumen and the Fold Drive's
+//   streaks, in both, are a wedge each, added over it (`vs_streak`). As the
+//   next visit begins, that
 //   light over everything, torn open from the heading (`fs_drop_ahead`
 //   before the background, `fs_drop_out` after the bodies), so the jump
 //   ends without a cut.
@@ -169,6 +171,8 @@ override STAGE: i32 = 4;
 // far it has risen (`warp.x`), with its start-up added over it after
 // (`fs_spool`), not the calm sky.
 override RISING: bool = false;
+// The streaks of its start-up, not of its light (`vs_streak`).
+override SPOOLED: bool = false;
 // Which of the stacked cloud layers drawn in low orbit (from 1): each a shell
 // a little higher, showing only the clouds dense enough to reach it.
 override LAYER: i32 = 1;
@@ -452,6 +456,114 @@ fn streaks(theta: f32, logr: f32, count: f32, speed: f32, length_: f32, seed: i3
     return line * (0.4 + h * 1.7);
 }
 
+// Stars nearer the edge redder, as the Fold Drive shifts their light.
+fn fold_shift(r: f32) -> vec3<f32> {
+    return mix(vec3<f32>(0.85, 0.92, 1.0), vec3<f32>(1.0, 0.62, 0.42), smoothstep01(0.2, 1.1, r));
+}
+
+// The same streaks of the Lumen and the Fold Drive, a wedge each, added over
+// the drive's light: they cover a few hundredths of the frame, and three
+// layers of them took over half its shader. An instance a cell of
+// `streaks`, `STREAK_ROWS` of them out along each column from where they
+// first show to the rim; those that hold no streak draw nothing.
+struct Wedge {
+    @builtin(position) position: vec4<f32>,
+    // Across it, -1 to 1 where it ends, and along it, 0 to 1.
+    @location(0) at: vec2<f32>,
+    @location(1) colour: vec3<f32>,
+};
+
+struct Streaks {
+    count: f32,
+    speed: f32,
+    length_: f32,
+    seed: f32,
+    // Where it fades in, off the heading, and how bright it is.
+    fade: vec2<f32>,
+    bright: f32,
+};
+
+const STREAK_ROWS: u32 = 19u;
+
+fn streak_layer(k: u32) -> Streaks {
+    if (SPOOLED) {
+        // What streams in as the drive starts up, round the next star.
+        if (WARP == 1) {
+            return Streaks(180.0, -5.0, 0.7, 5.0, vec2<f32>(0.06, 0.5), 1.6);
+        }
+        return Streaks(260.0, -2.5, 0.5, 31.0, vec2<f32>(0.03, 0.3), 0.9);
+    }
+    if (WARP == 1) {
+        if (k == 0u) {
+            return Streaks(260.0, 10.0, 0.85, 3.0, vec2<f32>(0.05, 0.4), 1.0);
+        }
+        return Streaks(120.0, 7.0, 0.9, 7.0, vec2<f32>(0.1, 0.6), 0.6);
+    }
+    if (k == 0u) {
+        return Streaks(300.0, 9.0, 0.6, 31.0, vec2<f32>(0.03, 0.3), 1.0);
+    }
+    if (k == 1u) {
+        return Streaks(140.0, 6.0, 0.75, 37.0, vec2<f32>(0.05, 0.4), 0.8);
+    }
+    return Streaks(90.0, 4.0, 0.85, 41.0, vec2<f32>(0.1, 0.5), 1.1);
+}
+
+@vertex
+fn vs_streak(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> Wedge {
+    var out: Wedge;
+    out.position = vec4<f32>(0.0);
+    // Its layer and column.
+    var column = f32(instance / STREAK_ROWS);
+    var k = 0u;
+    var layer = streak_layer(0u);
+    for (var next = 1u; next < 3u && column >= layer.count; next++) {
+        column -= layer.count;
+        k = next;
+        layer = streak_layer(next);
+    }
+    column -= layer.count * 0.5;
+    // The cell, as `streaks` scrolls it.
+    let shifted = hash_cell(vec3<f32>(column, layer.seed, 5.0)) * 7.0 - params.warp.w * layer.speed;
+    let first = floor(log(0.06) * 6.0 + shifted);
+    let cell = vec3<f32>(column, first + f32(instance % STREAK_ROWS), layer.seed);
+    let h = hash_cell(cell);
+    if (h > 0.35) {
+        return out;
+    }
+    let along = hash_cell(cell + vec3<f32>(0.0, 0.0, 1.0));
+    // Two triangles, (0, 0) to (1, 1).
+    let corner = vec2<f32>(f32(index == 1u || index == 2u || index == 4u), f32(index == 2u || index == 4u || index == 5u));
+    out.at = vec2<f32>(corner.x * 2.0 - 1.0, corner.y);
+    let theta = (column + 0.5 + out.at.x * 0.125) / layer.count * TAU;
+    let r = exp((cell.y + along * (1.0 - layer.length_) + out.at.y * layer.length_ - shifted) / 6.0);
+    // At the far end of the depth mask, as the light it is over.
+    var centre = vec2<f32>(0.0);
+    var amount = params.warp.x;
+    if (SPOOLED) {
+        let c = target_at();
+        let stages = spool_stages(params.spool.x);
+        centre = c.xy;
+        amount = params.spool.y * c.z * select(stages.z, stages.x, WARP == 1) * (1.0 - params.warp.x);
+    }
+    out.position = vec4<f32>(vec2<f32>(cos(theta), sin(theta)) * r + centre, 1.0, 1.0);
+    var tint = vec3<f32>(1.0, 0.95, 0.9);
+    if (SPOOLED && WARP == 1) {
+        tint = vec3<f32>(0.6, 0.85, 1.0);
+    } else if (WARP == 1) {
+        tint = select(vec3<f32>(0.85, 0.95, 1.0), vec3<f32>(0.70, 0.90, 1.0), k == 0u);
+    } else if (k < 2u) {
+        tint = fold_shift(r);
+    }
+    out.colour = tint * ((0.4 + h * 1.7) * layer.bright * smoothstep01(layer.fade.x, layer.fade.y, r) * amount);
+    return out;
+}
+
+@fragment
+fn fs_streak(in: Wedge) -> @location(0) vec4<f32> {
+    let line = (1.0 - smoothstep01(0.0, 1.0, abs(in.at.x))) * smoothstep01(0.0, 0.15, in.at.y) * (1.0 - smoothstep01(0.6, 1.0, in.at.y));
+    return vec4<f32>(in.colour * line, 1.0);
+}
+
 // A hash of a cell's whole-number coordinates (up to some thousands) in
 // float arithmetic: `hash3`'s 32-bit multiplies are many instructions each
 // on the V3D, and every streak takes three.
@@ -473,7 +585,8 @@ fn fs_warp(in: Full) -> @location(0) vec4<f32> {
     // Around the heading by cosine and sine, so noise has no seam where the
     // angle wraps: the pixel's own direction from the heading.
     let warp = params.warp.x;
-    var colour = warp_light(r, atan2(s.y, s.x), log(r), s / r);
+    // Its streaks laid over it as wedges (`fs_streak`), where it has them so.
+    var colour = warp_light(r, atan2(s.y, s.x), log(r), s / r, false);
     if (FLARE) {
         colour += flare(s, r) * params.warp.y;
     }
@@ -593,8 +706,7 @@ fn spool_effect(r: f32, theta: f32, logr: f32, around: vec2<f32>, p: f32) -> vec
         // Lumen Drift: starlight drunk in. Motes of light stream in from
         // every side to the star, a lens ring closes on it, fine rays of
         // light converge, and a blue-white corona swells round it.
-        let inward = streaks(theta, logr, 180.0, -5.0, 0.7, 5) * smoothstep01(0.06, 0.5, r);
-        colour += vec3<f32>(0.6, 0.85, 1.0) * inward * k.x * 1.6;
+        // (The motes are wedges, `vs_streak`.)
         if (STAGE >= 2) {
             let lens = mix(0.62, 0.1, k.y);
             colour += vec3<f32>(0.7, 0.9, 1.0) * bump((r - lens) / 0.008) * k.y * (1.0 - 0.6 * k.w) * 0.8;
@@ -648,8 +760,7 @@ fn spool_effect(r: f32, theta: f32, logr: f32, around: vec2<f32>, p: f32) -> vec
             colour += vec3<f32>(0.45, 0.6, 1.0) * bump(d * 0.25) * 0.25 * k.y;
         }
         if (STAGE >= 3) {
-            let shift = mix(vec3<f32>(0.85, 0.92, 1.0), vec3<f32>(1.0, 0.62, 0.42), smoothstep01(0.2, 1.1, r));
-            colour += shift * streaks(theta, logr, 260.0, -2.5, 0.5, 31) * smoothstep01(0.03, 0.3, r) * k.z * 0.9;
+            // (The stars are wedges, `vs_streak`.)
             colour += vec3<f32>(1.0, 0.97, 0.92) * exp(-r * 12.0) * (0.5 * k.z + 1.2 * k.w);
         }
     } else if (WARP == 4) {
@@ -816,7 +927,7 @@ fn fs_drop_ahead(in: Drop) -> @location(0) vec4<f32> {
     let half = params.frame.x;
     let s = vec2<f32>((in.position.x - half) / half, (half - in.position.y) / half);
     let r = max(length(s), 1e-4);
-    var light = warp_light(r, atan2(s.y, s.x), log(r), s / r);
+    var light = warp_light(r, atan2(s.y, s.x), log(r), s / r, true);
     if (params.warp.y > 0.001) {
         light += flare(s, r) * params.warp.y;
     }
@@ -852,7 +963,7 @@ fn fs_drop_out(in: Drop) -> @location(0) vec4<f32> {
     var light = vec3<f32>(0.0);
     // Behind the band, the new system alone: nothing of the light to work out.
     if (ahead + linger > 0.003) {
-        light = warp_light(r, atan2(s.y, s.x), log(r), s / r) * (ahead + linger);
+        light = warp_light(r, atan2(s.y, s.x), log(r), s / r, true) * (ahead + linger);
     }
     // The front's rim: white-blue, a faint ring per colour a little apart
     // round it, widening and fading as it slows.
@@ -867,8 +978,9 @@ fn fs_drop_out(in: Drop) -> @location(0) vec4<f32> {
 
 // Each drive's light at a distance `r` from the heading (across the half
 // frame), at angle `theta` round it (`atan2`'s), `logr` the log of `r` and
-// `around` the unit way round.
-fn warp_light(r: f32, theta: f32, logr: f32, around: vec2<f32>) -> vec3<f32> {
+// `around` the unit way round; the Lumen and the Fold Drive's streaks only if
+// `streaked`.
+fn warp_light(r: f32, theta: f32, logr: f32, around: vec2<f32>, streaked: bool) -> vec3<f32> {
     let s = around * r;
     let t = params.warp.w;
     var colour = vec3<f32>(0.0);
@@ -885,8 +997,10 @@ fn warp_light(r: f32, theta: f32, logr: f32, around: vec2<f32>) -> vec3<f32> {
         let rays = smoothstep01(0.05, 0.75, fine) * 0.7 + smoothstep01(-0.1, 0.8, broad) * 0.5;
         let falloff = exp(-r * 1.3);
         colour += vec3<f32>(0.10, 0.55, 0.95) * rays * falloff * 1.1;
-        colour += vec3<f32>(0.70, 0.90, 1.0) * streaks(theta, logr, 260.0, 10.0, 0.85, 3) * smoothstep01(0.05, 0.4, r);
-        colour += vec3<f32>(0.85, 0.95, 1.0) * streaks(theta, logr, 120.0, 7.0, 0.9, 7) * 0.6 * smoothstep01(0.1, 0.6, r);
+        if (streaked) {
+            colour += vec3<f32>(0.70, 0.90, 1.0) * streaks(theta, logr, 260.0, 10.0, 0.85, 3) * smoothstep01(0.05, 0.4, r);
+            colour += vec3<f32>(0.85, 0.95, 1.0) * streaks(theta, logr, 120.0, 7.0, 0.9, 7) * 0.6 * smoothstep01(0.1, 0.6, r);
+        }
         let sheet = exp(-abs(s.y) * 5.0 / (0.2 + r)) * (0.6 + 0.4 * broad);
         colour += vec3<f32>(0.40, 0.75, 1.0) * sheet * 0.6;
         // The deep blue the rays shine through, lighter toward the core.
@@ -915,10 +1029,12 @@ fn warp_light(r: f32, theta: f32, logr: f32, around: vec2<f32>) -> vec3<f32> {
         let smear = textureSampleLevel(sky_cube, map_sampler, params.forward.xyz + side * 0.38, 0.0).rgb
             + textureSampleLevel(sky_cube, map_sampler, params.forward.xyz + side * 0.66, 0.0).rgb;
         colour += smear * 1.35;
-        let shift = mix(vec3<f32>(0.85, 0.92, 1.0), vec3<f32>(1.0, 0.62, 0.42), smoothstep01(0.2, 1.1, r));
-        colour += shift * streaks(theta, logr, 300.0, 9.0, 0.6, 31) * smoothstep01(0.03, 0.3, r);
-        colour += shift * streaks(theta, logr, 140.0, 6.0, 0.75, 37) * 0.8 * smoothstep01(0.05, 0.4, r);
-        colour += vec3<f32>(1.0, 0.95, 0.9) * streaks(theta, logr, 90.0, 4.0, 0.85, 41) * 1.1 * smoothstep01(0.1, 0.5, r);
+        if (streaked) {
+            let shift = fold_shift(r);
+            colour += shift * streaks(theta, logr, 300.0, 9.0, 0.6, 31) * smoothstep01(0.03, 0.3, r);
+            colour += shift * streaks(theta, logr, 140.0, 6.0, 0.75, 37) * 0.8 * smoothstep01(0.05, 0.4, r);
+            colour += vec3<f32>(1.0, 0.95, 0.9) * streaks(theta, logr, 90.0, 4.0, 0.85, 41) * 1.1 * smoothstep01(0.1, 0.5, r);
+        }
         colour += vec3<f32>(0.45, 0.6, 1.0) * fold * 1.2;
         colour += vec3<f32>(1.0, 0.97, 0.92) * exp(-r * 14.0);
     } else if (WARP == 4) {

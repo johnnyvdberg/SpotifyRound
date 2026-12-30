@@ -50,6 +50,10 @@ pub(crate) enum Pipe {
         look: u32,
         flare: bool,
     },
+    /// The streaks over the light of look `look`, those with theirs apart.
+    WarpStreaks(u32),
+    /// Those of its start-up.
+    SpoolStreaks(u32),
     /// The drop-out of look `look`: ahead of its front, and behind it.
     DropAhead(u32),
     DropOut(u32),
@@ -144,6 +148,8 @@ impl fmt::Display for Pipe {
             Pipe::Warp { look, flare } => {
                 write!(f, "warp{}{look}", if flare { "flare" } else { "" })
             }
+            Pipe::WarpStreaks(look) => write!(f, "warpstreaks{look}"),
+            Pipe::SpoolStreaks(look) => write!(f, "spoolstreaks{look}"),
             Pipe::DropAhead(look) => write!(f, "dropahead{look}"),
             Pipe::DropOut(look) => write!(f, "dropout{look}"),
             Pipe::Event(id) => write!(f, "event{id}"),

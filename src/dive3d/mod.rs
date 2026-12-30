@@ -149,6 +149,18 @@ const MAX_TUNNEL_VERTICES: usize = 16_384;
 const MAX_TUNNEL_INDICES: usize = 98_304;
 /// The scene's shader, linked from `shaders/scene.wesl` by `build.rs`.
 pub(crate) const SCENE_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/scene.wgsl"));
+
+/// [`SCENE_SHADER`], or in a test the file `DIVE3D_SHADER` names, so a change
+/// to it can be timed on the Pi without a build.
+fn scene_shader() -> std::borrow::Cow<'static, str> {
+    #[cfg(test)]
+    if let Ok(path) = std::env::var("DIVE3D_SHADER") {
+        return std::fs::read_to_string(path)
+            .expect("the shader to try")
+            .into();
+    }
+    SCENE_SHADER.into()
+}
 const COLOUR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -550,6 +562,8 @@ pub(crate) struct Nautilus {
     lods: Vec<Vec<mesh::Lod>>,
     /// Per model, whether its back faces can be culled.
     closed: Vec<bool>,
+    /// How far each model reaches (`mesh::Library::reach`).
+    reach: Vec<f32>,
     /// The seabed's tiles, a slot of [`terrain::VERTICES`] each, and the
     /// triangles every tile shares.
     ground: wgpu::Buffer,
@@ -874,6 +888,62 @@ fn sky_mode(g: &Globals) -> usize {
     usize::from(world::fog(overhead, sight) < 0.995)
 }
 
+/// What of the sea shows (`world::salon::sea_shows`), and whether a thing in
+/// it does.
+struct Through {
+    shows: Option<[f32; 4]>,
+    eye: [f32; 3],
+    /// The view's edges round it, facing in, through the eye.
+    edges: [[f32; 3]; 4],
+}
+
+impl Through {
+    fn new(pose: &Pose, shows: Option<[f32; 4]>) -> Self {
+        let [right, up, out] = pose.basis;
+        let [left, low, far, high] = shows.unwrap_or_default().map(|v| v * pose.view);
+        let edge = |axis: [f32; 3], sign: f32, at: f32| {
+            let long = at.hypot(1.0);
+            [0, 1, 2].map(|i| sign * (axis[i] - at * out[i]) / long)
+        };
+        Self {
+            shows,
+            eye: pose.pos,
+            edges: [
+                edge(right, 1.0, left),
+                edge(right, -1.0, far),
+                edge(up, 1.0, low),
+                edge(up, -1.0, high),
+            ],
+        }
+    }
+
+    /// Whether it all shows, as anywhere but in the salon.
+    fn whole(&self) -> bool {
+        self.shows == Some(world::salon::WHOLE_VIEW)
+    }
+
+    /// Whether any of a ball at `p` may show.
+    fn sees(&self, p: [f32; 3], radius: f32) -> bool {
+        self.shows.is_some()
+            && self
+                .edges
+                .iter()
+                .all(|n| (0..3).map(|i| (p[i] - self.eye[i]) * n[i]).sum::<f32>() >= -radius)
+    }
+
+    /// The box it shows in, x, y, width and height in a frame `side` pixels
+    /// square, with a pixel to spare; empty if nothing does.
+    fn pixels(&self, side: f32) -> [u32; 4] {
+        let Some([left, low, right, high]) = self.shows else {
+            return [0; 4];
+        };
+        let first = |v: f32| ((0.5 + 0.5 * v) * side - 1.0).floor().clamp(0.0, side) as u32;
+        let last = |v: f32| ((0.5 + 0.5 * v) * side + 1.0).ceil().clamp(0.0, side) as u32;
+        let (x, y) = (first(left), first(-high));
+        [x, y, last(right) - x, last(-low) - y]
+    }
+}
+
 /// Which pipeline a run of instances is drawn with, in the order they are drawn.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -912,6 +982,16 @@ struct Draw {
     count: u32,
     /// How far out its nearest instance is.
     nearest: f32,
+}
+
+impl Draw {
+    /// Whether it is of the salon, not of the sea outside.
+    fn indoors(&self) -> bool {
+        match self.kind {
+            Kind::Glass => self.slot == GLASS.len(),
+            _ => self.slot >= SALON_SLOT,
+        }
+    }
 }
 
 /// The parts of the scene a benchmark can leave out, as bits of `skip`
@@ -1013,6 +1093,9 @@ mod part {
     /// The pools of lamplight on the museum's walls and floors
     /// (`world::Frame::pool`).
     pub const POOLS: u64 = 1 << 43;
+    /// Not a part: the whole sea is drawn from the salon, not only what its
+    /// windows show (`world::salon::sea_shows`), and before the salon.
+    pub const WHOLE_SEA: u64 = 1 << 44;
 }
 
 /// The individual effects a benchmark can leave out, as bits of
@@ -2316,7 +2399,11 @@ fn compile(
                     pipeline(
                         &format!("{} salon", model_label(label, material, 0.0, 0)),
                         "vs_model",
-                        "fs_model",
+                        if fading == 0.0 && blend.is_none() {
+                            "fs_salon"
+                        } else {
+                            "fs_model"
+                        },
                         &model_buffers,
                         blend,
                         write_depth,
@@ -2330,6 +2417,8 @@ fn compile(
                                 f64::from(u8::from(blend.is_none() && write_depth)),
                             ),
                             ("MATERIAL", f64::from(material)),
+                            // Nothing in it moves.
+                            ("ANIM", 0.0),
                             ("SALON", 1.0),
                         ],
                         cull,
@@ -2984,7 +3073,7 @@ impl Nautilus {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Dive3d shader"),
-            source: wgpu::ShaderSource::Wgsl(SCENE_SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(scene_shader()),
         });
         let floor_light = FloorLight::new(device, &shader, &layout, &globals);
         let bindings = Bindings {
@@ -3134,6 +3223,7 @@ impl Nautilus {
             indices,
             lods: library.lods.clone(),
             closed: library.sealed.clone(),
+            reach: library.reach.clone(),
             ground,
             ground_indices,
             ground_count: ground_index.len() as u32,
@@ -3206,6 +3296,17 @@ impl Nautilus {
         self.impostors = p.impostors;
         self.probes = p.probes;
         self.switches = switches;
+    }
+
+    /// A dive leaving out what `DIVE3D_SKIP` says, a decimal mask ([`part`]).
+    #[cfg(test)]
+    pub(crate) fn skipping(gpu: &Graphics) -> Result<Self> {
+        let mut scene = Self::new(gpu)?;
+        scene.skip = std::env::var("DIVE3D_SKIP")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
+        Ok(scene)
     }
 
     /// Whether a benchmark asked to leave `part` out. Never, outside the tests.
@@ -3319,7 +3420,14 @@ impl Nautilus {
         self.terrain.set_coarse(self.skips(part::COARSE_SEABED));
         let ground = &self.ground;
         let mut rebuilt = false;
-        let tiles = if outside {
+        // From the salon, only what shows between the shutters.
+        let shows = if self.skips(part::WHOLE_SEA) {
+            Some(world::salon::WHOLE_VIEW)
+        } else {
+            world::salon::sea_shows(&pose)
+        };
+        let through = Through::new(&pose, shows);
+        let around = if outside {
             self.terrain.update(&world, |slot, points| {
                 let at = slot as usize * terrain::VERTICES * std::mem::size_of::<terrain::Point>();
                 gpu.queue
@@ -3329,6 +3437,13 @@ impl Nautilus {
         } else {
             Vec::new()
         };
+        // Those drawn; the light map takes them all, as what stands on a tile
+        // out of view may itself be in it.
+        let mut tiles = around.clone();
+        if !through.whole() {
+            self.terrain.seen(&mut tiles, |p, r| through.sees(p, r));
+        }
+        let tiles = tiles;
         #[cfg(test)]
         let terrain_done = clock.elapsed();
         phase.next(tracing::trace_span!("dive3d order"));
@@ -3346,7 +3461,7 @@ impl Nautilus {
                     (world.pose.pos[1] - c[1]).hypot(world.pose.pos[2] - c[2]) < world::TUNNEL * 0.7
                 });
         // The seabed's light map, drawn only while a light reaches the
-        // seabed drawn: with none, `vs_terrain` reads nothing and the map's
+        // seabed and any of the sea shows: with none, `vs_terrain` reads nothing and the map's
         // passes are left out. Without it the models take every light
         // through their loop (`Frame::model_lights`).
         let middle = FloorLight::middle(world.pose.pos);
@@ -3357,7 +3472,8 @@ impl Nautilus {
                 .upload(&gpu.queue, middle, &self.frame.lights)
         };
         let light_map = floor_lights > 0
-            && !tiles.is_empty()
+            && !around.is_empty()
+            && through.shows.is_some()
             && !self.skips(part::SEA)
             && !self.skips(part::TERRAIN);
         let mut uniforms = globals(&world, &self.frame, light_map);
@@ -3374,7 +3490,7 @@ impl Nautilus {
             self.floor_light.rebuilt();
         }
         let redraw_floor = light_map && {
-            let under = self.terrain.within(&tiles, middle, FLOOR_MAP_HALF);
+            let under = self.terrain.within(&around, middle, FLOOR_MAP_HALF);
             self.floor_light.floor(middle, under)
         };
         if !light_map {
@@ -3495,6 +3611,7 @@ impl Nautilus {
         #[cfg(not(test))]
         let hides = 0u64;
         let depth_first = self.skips(part::DEPTH_FIRST_DRAWS);
+        let salon_first = !self.skips(part::WHOLE_SEA);
         // The scenery elements a benchmark leaves out (`world::element`).
         #[cfg(test)]
         let elements = self.skip_elements
@@ -3506,6 +3623,30 @@ impl Nautilus {
         #[cfg(not(test))]
         let elements = 0u64;
         let shown = |i: &Instance| elements == 0 || elements & (1 << world::element_of(i)) == 0;
+        let reach = &self.reach;
+        // In the salon only what is in view of it, and of the sea what shows
+        // through its windows.
+        let through = &through;
+        let view = Through::new(&pose, Some(world::salon::WHOLE_VIEW));
+        let in_sight = |model: usize, i: &Instance| {
+            if !pose.indoors || through.whole() {
+                return true;
+            }
+            // Room for what a thing does: its stroke or its sway. A medusa
+            // rises on hers, past any reach of its own.
+            let room = match i.anim[0] {
+                0.0 => 1.01,
+                a if a == world::anim::SWAY => 1.5,
+                a if a == world::anim::PULSE || a == world::anim::TRAIL => return true,
+                _ => 2.5,
+            };
+            let axes = (0..3)
+                .map(|c| (0..3).map(|r| i.rows[r][c] * i.rows[r][c]).sum::<f32>())
+                .fold(0.0f32, f32::max)
+                .sqrt();
+            let by = if in_salon(i) { &view } else { through };
+            by.sees(i.rows.map(|r| r[3]), axes * reach[model] * room)
+        };
         let order = &mut self.order;
         order.clear();
         for (model, list) in self.frame.solid.iter().enumerate() {
@@ -3513,7 +3654,7 @@ impl Nautilus {
                 list.iter()
                     .enumerate()
                     .filter(|_| !hides_model(hides, model) && lods[model][0].count > 0)
-                    .filter(|(_, i)| shown(i))
+                    .filter(|(_, i)| shown(i) && in_sight(model, i))
                     // The ice's coverage is per pixel; every other fading
                     // instance at zero coverage would discard every fragment,
                     // so it is not drawn at all.
@@ -3534,7 +3675,7 @@ impl Nautilus {
                 list.iter()
                     .enumerate()
                     .filter(|_| !hides_model(hides, model) && lods[model][0].count > 0)
-                    .filter(|(_, i)| shown(i))
+                    .filter(|(_, i)| shown(i) && in_sight(model, i))
                     .map(|(index, i)| Staged {
                         kind: Kind::Glass,
                         slot: glass_slot(i) as u32,
@@ -3607,7 +3748,9 @@ impl Nautilus {
         }
         // Stable, so the translucent draws stay in the order they came.
         draws.sort_by(|a, b| {
-            let kind = a.kind.cmp(&b.kind);
+            // The salon's before the sea's, which its walls hide.
+            let indoors = |d: &Draw| salon_first && d.indoors();
+            let kind = a.kind.cmp(&b.kind).then(indoors(b).cmp(&indoors(a)));
             if kind != std::cmp::Ordering::Equal {
                 return kind;
             }
@@ -3928,6 +4071,18 @@ impl Nautilus {
                     let half = this.render as f32 / 2.0;
                     pass.set_viewport(0.0, 0.0, half, half, 0.0, 1.0);
                 }
+                // What is outside the salon is drawn only where it shows.
+                let clip = |pass: &mut wgpu::RenderPass, sea: bool| {
+                    if through.whole() {
+                        return;
+                    }
+                    let [x, y, w, h] = if sea {
+                        through.pixels(wide)
+                    } else {
+                        [0, 0, this.render, this.render]
+                    };
+                    pass.set_scissor_rect(x, y, w, h);
+                };
                 let draw_tunnel = |pass: &mut wgpu::RenderPass| {
                     if tunnel_drawn && !this.skips(part::MODELS) && !this.skips(part::TUNNEL) {
                         let pipeline = this.models[pipeline_slot(&all[tunnel_instance as usize])]
@@ -3948,17 +4103,22 @@ impl Nautilus {
                         );
                     }
                 };
+                // In the salon, after its walls.
+                let tunnel_late = tunnel_late || !through.whole();
                 if !tunnel_late {
                     draw_tunnel(&mut pass);
                 }
-                let models = |pass: &mut wgpu::RenderPass, wanted: Kind| {
+                let models = |pass: &mut wgpu::RenderPass, wanted: Kind, indoors: bool| {
                     pass.set_vertex_buffer(0, this.vertices.slice(..));
                     pass.set_index_buffer(this.indices.slice(..), wgpu::IndexFormat::Uint32);
                     let mut bound = None;
                     // Whether the museum's own buffers are bound (`stream`).
                     let mut streamed = false;
-                    let drawn: Vec<&Draw> =
-                        this.draws.iter().filter(|d| d.kind == wanted).collect();
+                    let drawn: Vec<&Draw> = this
+                        .draws
+                        .iter()
+                        .filter(|d| d.kind == wanted && d.indoors() == indoors)
+                        .collect();
                     let mut next = 0;
                     while next < drawn.len() {
                         let d = drawn[next];
@@ -4071,8 +4231,17 @@ impl Nautilus {
                     }
                 };
                 if !this.skips(part::MODELS) {
-                    models(&mut pass, Kind::Sealed);
-                    models(&mut pass, Kind::Solid);
+                    if salon_first {
+                        models(&mut pass, Kind::Sealed, true);
+                        models(&mut pass, Kind::Solid, true);
+                    }
+                    clip(&mut pass, true);
+                    models(&mut pass, Kind::Sealed, false);
+                    models(&mut pass, Kind::Solid, false);
+                    if !salon_first {
+                        models(&mut pass, Kind::Sealed, true);
+                        models(&mut pass, Kind::Solid, true);
+                    }
                 }
                 if this.skips(part::QUARTER_MODELS) {
                     pass.set_viewport(0.0, 0.0, this.render as f32, this.render as f32, 0.0, 1.0);
@@ -4155,10 +4324,13 @@ impl Nautilus {
                     pass.set_viewport(0.0, 0.0, half, half, 0.0, 1.0);
                 }
                 if !this.skips(part::MODELS) && !this.skips(part::FADING) {
-                    models(&mut pass, Kind::Fading);
+                    models(&mut pass, Kind::Fading, false);
                 }
                 if !this.skips(part::GLASS) {
-                    models(&mut pass, Kind::Glass);
+                    models(&mut pass, Kind::Glass, false);
+                    clip(&mut pass, false);
+                    models(&mut pass, Kind::Glass, true);
+                    clip(&mut pass, true);
                 }
                 if this.skips(part::QUARTER_MODELS) {
                     pass.set_viewport(0.0, 0.0, this.render as f32, this.render as f32, 0.0, 1.0);
@@ -4484,7 +4656,9 @@ fn level_of(lods: &[Lod], i: &Instance, pose: &Pose, sea: f32, haze: f32, bias: 
     if near <= NEAR {
         return 0;
     }
-    let unit = (sea * 0.5) / (world::VIEW * near);
+    // The salon's things are close and lit: at the detail of the sea's view.
+    let view = if in_salon(i) { world::VIEW } else { pose.view };
+    let unit = (sea * 0.5) / (view * near);
     let pixels = scale * unit;
     // Each of the instance's own axes, for the levels' strays along them.
     let axes = [0, 1, 2].map(|c| {
@@ -5020,6 +5194,40 @@ mod tests {
             println!("solid (fading?, material slot, grounded, anim slot): {used:?}");
             println!("glass (model, material, anim): {glass:?}");
         }
+    }
+
+    /// Whatever can be seen through a window's opening and between its
+    /// shutters, all the way across the salon, is in the part of the frame
+    /// the sea is drawn in ([`world::salon::sea_shows`]).
+    #[test]
+    fn the_sea_is_drawn_where_it_shows() {
+        let seabed = Seabed::new(0, seed_of(0));
+        let steps = salon_steps(seabed.seed, &seabed.order);
+        let (mut seen, mut clipped) = (0, 0);
+        for (_, clock) in &steps[2..] {
+            for k in -40..=40 {
+                let seconds = clock + f64::from(k) * 0.5;
+                let voyage = Voyage::default().advance(seconds, seabed.seed);
+                let pose = Helm::default().steer(&seabed, voyage, seconds);
+                let shows = world::salon::sea_shows(&pose);
+                let through = Through::new(&pose, shows);
+                if through.whole() {
+                    continue;
+                }
+                clipped += 1;
+                for [x, y] in world::salon::sights(&pose) {
+                    seen += 1;
+                    let shown = shows.is_some_and(|[left, low, right, high]| {
+                        (left..=right).contains(&x) && (low..=high).contains(&y)
+                    });
+                    assert!(shown, "({x}, {y}) at {seconds} shows, outside {shows:?}");
+                }
+            }
+        }
+        assert!(
+            clipped > 100 && seen > 1000,
+            "{clipped} poses, {seen} sights"
+        );
     }
 
     /// Everything the salon places is marked as the salon's and has a

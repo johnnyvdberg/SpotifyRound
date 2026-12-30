@@ -69,7 +69,8 @@ The **Porthole** is the sea and the sky through a ship's porthole over thirty-mi
 dawns, trade winds, the doldrums, squalls, thunderheads, thunderstorms, gales and hurricanes,
 fog, snow, moonlit and starry nights under the Milky Way, the high latitudes and landfall at
 sunset, with rain running down the glass and sights passing now and then, from gulls, puffins
-and flying fish to orcas, a whale breaching, a meteor shower or a bottle drifting by, each entered in the ship's log (see
+and flying fish to orcas, a whale breaching, a meteor shower or, once in a while, an eclipse,
+a volcano, fireworks or the kraken, each entered in the ship's log (see
 [docs/porthole.md](porthole.md)).
 
 Swipe down on the player to summon the visualiser, swipe left or right on the dive to travel on to

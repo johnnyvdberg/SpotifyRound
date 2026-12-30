@@ -50,20 +50,69 @@ fn outside() -> wgpu::Color {
 
 /// What a scene bakes: a texture of `size`, and its parts, each drawn by
 /// its own entry point (named `fs_bake_*`) into its own rectangle (x, y,
-/// width, height in texels), when the scene asks ([`Lens::bake`]).
+/// width, height in texels), when the scene asks ([`Lens::bake`]). `tile`, if
+/// it has one, is a part's number and the rectangle of it that repeats: baked,
+/// it is copied to a texture of its own, read at binding 4 through the
+/// repeating sampler at 6, so no pixel works out where the tile wraps.
 pub struct Baking<'a> {
     pub size: [u32; 2],
     pub parts: &'a [(&'a str, [u32; 4])],
+    pub tile: Option<(usize, [u32; 4])>,
 }
 
 /// A layer a scene draws each frame before the frame itself, which the
-/// frame then reads at binding 3: small shapes (`kinds`, each a fragment
-/// entry point with `vertex` as its vertex shader) drawn as instanced quads
+/// frame then reads at binding 3: small shapes (`kinds`, each a vertex
+/// and a fragment entry point) drawn as instanced quads
 /// over transparent, premultiplied, so each costs pixels only where it is
-/// ([`Lens::render_layered`]).
+/// ([`Lens::render_shot`]).
 pub struct Layering<'a> {
+    pub kinds: &'a [(&'a str, &'a str)],
+}
+
+/// What of a scene moves so slowly that it is drawn ahead, a slice a frame:
+/// `entry`, one pipeline for each of `variants`, into a texture of `size`
+/// that the frame reads at binding 5, `slices` columns of it
+/// one after another ([`Shot::ahead`]).
+pub struct Ahead<'a> {
+    pub entry: &'a str,
+    pub variants: &'a [&'a [(&'a str, f64)]],
+    pub size: [u32; 2],
+    pub slices: u32,
+}
+
+struct Slices {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// A slice is drawn here, then copied to its place: drawn there, the
+    /// GPU would load and store all the rest with it.
+    slice: wgpu::Texture,
+    slice_view: wgpu::TextureView,
+    pipelines: Vec<wgpu::RenderPipeline>,
+    /// Binds a stand-in for the texture itself.
+    group: wgpu::BindGroup,
+}
+
+/// What is drawn over the frame, in its pass: small quads, instanced
+/// (`vertex`), each redoing the frame's pixels where something on the glass
+/// changes them, or laid over them by its alpha (`blend`), so no other pixel
+/// pays for looking. One pipeline.
+pub struct Overlay<'a> {
     pub vertex: &'a str,
-    pub kinds: &'a [&'a str],
+    pub entry: &'a str,
+    pub blend: bool,
+    pub constants: &'a [(&'a str, f64)],
+}
+
+/// What to draw a frame with: the frame's pipeline, the layer's shapes (a
+/// kind and its instances each), the overlays' with how many of their quads,
+/// one over another, and the pipeline to
+/// draw ahead with, with the slice to draw, or none for all of it.
+#[derive(Clone, Copy, Default)]
+pub struct Shot<'a> {
+    pub variant: Option<usize>,
+    pub shapes: &'a [(usize, std::ops::Range<u32>)],
+    pub over: &'a [(usize, u32)],
+    pub ahead: Option<(usize, Option<u32>)>,
 }
 
 struct Layer {
@@ -87,6 +136,8 @@ struct Bake {
     /// Binds a stand-in for the texture, which cannot be read while it is
     /// drawn into.
     group: wgpu::BindGroup,
+    /// The part that repeats, its rectangle and its own texture.
+    tile: Option<(usize, [u32; 4], wgpu::Texture)>,
 }
 
 struct Frame {
@@ -97,8 +148,9 @@ struct Frame {
 /// One full-screen shader and the frames it draws into.
 pub struct Lens {
     label: &'static str,
-    /// The GPU profiler's scopes: the bake, the layer, the frame.
-    scopes: [String; 3],
+    /// The GPU profiler's scopes: the bake, the layer, the frame,
+    /// what is drawn ahead.
+    scopes: [String; 4],
     /// One a variant, as `new` was given them.
     pipelines: Vec<wgpu::RenderPipeline>,
     uniforms: wgpu::Buffer,
@@ -106,6 +158,9 @@ pub struct Lens {
     frames: Vec<Frame>,
     bake: Option<Bake>,
     layer: Option<Layer>,
+    ahead: Option<Slices>,
+    /// The overlay's pipelines.
+    over: Vec<wgpu::RenderPipeline>,
 }
 
 impl Lens {
@@ -115,7 +170,9 @@ impl Lens {
     /// a texture its parts' entry points draw into ([`Lens::bake`]) and
     /// `fs_main` reads at bindings 1 and 2; without,
     /// they are bound to a texel that is never read. With `layer`, the
-    /// layer's texture at binding 3, likewise.
+    /// layer's texture at binding 3, likewise; with `ahead`, its at 5. `overlays`
+    /// are drawn over the frame.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         gpu: &Graphics,
         label: &'static str,
@@ -124,8 +181,17 @@ impl Lens {
         variants: &[&[(&str, f64)]],
         bake: Option<Baking>,
         layer: Option<Layering>,
+        ahead: Option<Ahead>,
+        overlays: &[Overlay],
     ) -> Self {
         let device = &gpu.device;
+        // A test can try a shader without building it in.
+        #[cfg(test)]
+        let tried = std::env::var("LENS_SHADER_DIR").ok().and_then(|dir| {
+            std::fs::read_to_string(Path::new(&dir).join(format!("{label}.wgsl"))).ok()
+        });
+        #[cfg(test)]
+        let shader = tried.as_deref().unwrap_or(shader);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
             source: wgpu::ShaderSource::Wgsl(shader.into()),
@@ -167,6 +233,32 @@ impl Lens {
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -268,7 +360,18 @@ impl Lens {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let group = |view: &wgpu::TextureView, layer: &wgpu::TextureView| {
+        let repeating = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some(label),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let group = |view: &wgpu::TextureView,
+                     layer: &wgpu::TextureView,
+                     tile: &wgpu::TextureView,
+                     ahead: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout: &layout,
@@ -288,6 +391,18 @@ impl Lens {
                     wgpu::BindGroupEntry {
                         binding: 3,
                         resource: wgpu::BindingResource::TextureView(layer),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(tile),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(ahead),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::Sampler(&repeating),
                     },
                 ],
             })
@@ -327,14 +442,83 @@ impl Lens {
                     )
                 })
                 .collect();
+            let tile = baking.tile.map(|(part, rect)| {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: rect[2],
+                        height: rect[3],
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: BAKE_FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                (part, rect, texture)
+            });
             Bake {
                 parts,
-                group: group(&stand_in, &stand_in),
+                tile,
+                group: group(&stand_in, &stand_in, &stand_in, &stand_in),
                 texture,
                 view,
             }
         });
         let baked = bake.as_ref().map_or(&stand_in, |b| &b.view);
+        let tile = bake.as_ref().and_then(|b| b.tile.as_ref()).map_or_else(
+            || stand_in.clone(),
+            |(_, _, t)| t.create_view(&wgpu::TextureViewDescriptor::default()),
+        );
+        let ahead = ahead.map(|ahead| {
+            let make = |width: u32, usage| {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width,
+                        height: ahead.size[1],
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: BAKE_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
+                    view_formats: &[],
+                })
+            };
+            let texture = make(
+                ahead.size[0],
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            );
+            let slice = make(ahead.size[0] / ahead.slices, wgpu::TextureUsages::COPY_SRC);
+            let pipelines = ahead
+                .variants
+                .iter()
+                .enumerate()
+                .map(|(i, constants)| {
+                    pipeline(
+                        &format!("{label} {} #{i}", ahead.entry),
+                        "vs_full",
+                        ahead.entry,
+                        BAKE_FORMAT,
+                        None,
+                        constants,
+                    )
+                })
+                .collect();
+            Slices {
+                view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                slice_view: slice.create_view(&wgpu::TextureViewDescriptor::default()),
+                texture,
+                slice,
+                pipelines,
+                group: group(baked, &stand_in, &tile, &stand_in),
+            }
+        });
+        let drawn_ahead = ahead.as_ref().map_or(&stand_in, |a| &a.view);
         let layer = layer.map(|layering| {
             let view = texture(
                 label,
@@ -345,10 +529,10 @@ impl Lens {
             let pipelines = layering
                 .kinds
                 .iter()
-                .map(|&entry| {
+                .map(|&(vertex, entry)| {
                     pipeline(
                         &format!("{label} {entry}"),
-                        layering.vertex,
+                        vertex,
                         entry,
                         BAKE_FORMAT,
                         Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
@@ -358,12 +542,39 @@ impl Lens {
                 .collect();
             Layer {
                 pipelines,
-                group: group(baked, &stand_in),
+                group: group(baked, &stand_in, &tile, drawn_ahead),
                 view,
                 clear: std::cell::Cell::new(false),
             }
         });
-        let bind_group = group(baked, layer.as_ref().map_or(&stand_in, |l| &l.view));
+        let over = overlays
+            .iter()
+            .enumerate()
+            .map(|(i, overlay)| {
+                pipeline(
+                    &format!("{label} {} #{i}", overlay.entry),
+                    overlay.vertex,
+                    overlay.entry,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    overlay.blend.then_some(wgpu::BlendState {
+                        color: wgpu::BlendState::ALPHA_BLENDING.color,
+                        // The frame stays opaque.
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    overlay.constants,
+                )
+            })
+            .collect();
+        let bind_group = group(
+            baked,
+            layer.as_ref().map_or(&stand_in, |l| &l.view),
+            &tile,
+            drawn_ahead,
+        );
         let frames = (0..SLOTS)
             .map(|_| {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -389,13 +600,15 @@ impl Lens {
             .collect();
         Self {
             label,
-            scopes: ["bake", "layer", "frame"].map(|part| format!("{label} {part}")),
+            scopes: ["bake", "layer", "frame", "ahead"].map(|part| format!("{label} {part}")),
             pipelines,
             uniforms,
             bind_group,
             frames,
             bake,
             layer,
+            ahead,
+            over,
         }
     }
 
@@ -435,6 +648,18 @@ impl Lens {
             pass.set_bind_group(0, &bake.group, &[]);
             pass.draw(0..3, 0..1);
         });
+        if let Some((_, [x, y, width, height], tile)) =
+            bake.tile.as_ref().filter(|(of, ..)| *of == part)
+        {
+            let mut from = bake.texture.as_image_copy();
+            from.origin = wgpu::Origin3d { x: *x, y: *y, z: 0 };
+            let size = wgpu::Extent3d {
+                width: *width,
+                height: *height,
+                depth_or_array_layers: 1,
+            };
+            encoder.copy_texture_to_texture(from, tile.as_image_copy(), size);
+        }
         gpu.submit(encoder.finish());
     }
 
@@ -544,34 +769,60 @@ impl Lens {
         }
     }
 
-    /// Write `uniforms` and draw them into `frame` with the pipeline of
-    /// `variant`, without waiting for the GPU.
-    pub fn render(
+    /// Write `uniforms` and draw `shot` into `frame`, without waiting for the
+    /// GPU: first what is drawn ahead, then the layer, cleared, each of its
+    /// shapes its kind's quads for that range of instances.
+    pub fn render_shot(
         &self,
         gpu: &Graphics,
         uniforms: &[u8],
         frame: usize,
-        variant: usize,
+        shot: Shot,
     ) -> Result<()> {
-        self.render_layered(gpu, uniforms, frame, variant, &[])
-    }
-
-    /// As [`Lens::render`], first clearing the layer and drawing into it,
-    /// for each of `shapes`, its kind's quads for that range of instances.
-    pub fn render_layered(
-        &self,
-        gpu: &Graphics,
-        uniforms: &[u8],
-        frame: usize,
-        variant: usize,
-        shapes: &[(usize, std::ops::Range<u32>)],
-    ) -> Result<()> {
+        let Shot {
+            variant,
+            shapes,
+            over,
+            ahead,
+        } = shot;
         gpu.queue.write_buffer(&self.uniforms, 0, uniforms);
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some(self.label),
             });
+        if let (Some((at, slice)), Some(a)) = (ahead, &self.ahead) {
+            gpu.profiled(&self.scopes[3], &mut encoder, |encoder| {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(self.label),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: if slice.is_some() {
+                            &a.slice_view
+                        } else {
+                            &a.view
+                        },
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&a.pipelines[at]);
+                pass.set_bind_group(0, &a.group, &[]);
+                pass.draw(0..3, 0..1);
+            });
+            if let Some(slice) = slice {
+                let mut to = a.texture.as_image_copy();
+                to.origin.x = slice * a.slice.width();
+                encoder.copy_texture_to_texture(a.slice.as_image_copy(), to, a.slice.size());
+            }
+        }
         if let Some(layer) = self
             .layer
             .as_ref()
@@ -621,9 +872,15 @@ impl Lens {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipelines[variant]);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.draw(0..SIDES * 3, 0..1);
+            if let Some(variant) = variant {
+                pass.set_pipeline(&self.pipelines[variant]);
+                pass.draw(0..SIDES * 3, 0..1);
+            }
+            for (at, quads) in over {
+                pass.set_pipeline(&self.over[*at]);
+                pass.draw(0..6, 0..*quads);
+            }
         });
         gpu.submit(encoder.finish());
         Ok(())
@@ -637,55 +894,61 @@ impl Lens {
     /// One frame read back as RGBA pixels, for the previews and tests.
     #[cfg(test)]
     pub fn read_back(&self, gpu: &Graphics, frame: usize) -> Vec<u8> {
-        let padded_row = (SIZE * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Lens readback"),
-            size: (padded_row as u64) * (SIZE as u64),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Lens readback"),
-            });
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.frames[frame].texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded_row),
-                    rows_per_image: Some(SIZE),
-                },
-            },
-            wgpu::Extent3d {
-                width: SIZE,
-                height: SIZE,
-                depth_or_array_layers: 1,
-            },
-        );
-        gpu.queue.submit(std::iter::once(encoder.finish()));
-        let slice = buffer.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
-        let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-        {
-            let data = slice.get_mapped_range().expect("a mapped frame");
-            for row in 0..SIZE as usize {
-                let start = row * padded_row as usize;
-                pixels.extend_from_slice(&data[start..start + (SIZE * 4) as usize]);
-            }
-        }
-        buffer.unmap();
-        pixels
+        read_texture(gpu, &self.frames[frame].texture)
     }
+}
+
+/// A frame's texture as RGBA pixels.
+#[cfg(test)]
+fn read_texture(gpu: &Graphics, texture: &wgpu::Texture) -> Vec<u8> {
+    let padded_row = (SIZE * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+        * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Lens readback"),
+        size: (padded_row as u64) * (SIZE as u64),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Lens readback"),
+        });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded_row),
+                rows_per_image: Some(SIZE),
+            },
+        },
+        wgpu::Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+    );
+    gpu.queue.submit(std::iter::once(encoder.finish()));
+    let slice = buffer.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+    let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    {
+        let data = slice.get_mapped_range().expect("a mapped frame");
+        for row in 0..SIZE as usize {
+            let start = row * padded_row as usize;
+            pixels.extend_from_slice(&data[start..start + (SIZE * 4) as usize]);
+        }
+    }
+    buffer.unmap();
+    pixels
 }
 
 /// A small deterministic generator for the scenes' layouts, so the same seed
@@ -780,6 +1043,59 @@ mod tests {
         assert!((arrived - 0.5).abs() < 1e-6);
         assert_eq!(tour_at(0.0, -2, 60.0, 5.0).0, -2);
         assert_eq!(wrap(-2, 11), 9);
+    }
+
+    /// Time the diagnostic steps of `LENS_SCENE` whose label holds one of
+    /// `LENS_STEPS` (split at `|`), and draw each to `LENS_PREVIEW_DIR` if
+    /// set. With `LENS_SHADER_DIR`, a folder with the whole shader as
+    /// `Porthole.wgsl`, say, it tries a change without a build.
+    #[test]
+    #[ignore = "a benchmark; needs a working GPU adapter"]
+    fn try_steps() {
+        use crate::visuals::Visual;
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let name = std::env::var("LENS_SCENE").unwrap_or_default();
+        let mut scene: Box<dyn Visual> = match &*name {
+            "observatory" => Box::new(crate::observatory::Observatory::new(&gpu).expect(&name)),
+            "microscope" => Box::new(crate::microscope::Microscope::new(&gpu).expect(&name)),
+            "nautilus" => Box::new(crate::dive3d::Nautilus::skipping(&gpu).expect(&name)),
+            _ => Box::new(crate::porthole::Porthole::new(&gpu).expect(&name)),
+        };
+        let wanted = std::env::var("LENS_STEPS").unwrap_or_default();
+        let wanted: Vec<&str> = wanted.split('|').collect();
+        let dir = std::env::var_os("LENS_PREVIEW_DIR");
+        // The benchmark's seed, so its steps.
+        let seed = crate::diagnostics::SEED;
+        scene.render(&gpu, 0.0, seed, 0).expect("a frame");
+        let mut step = 0;
+        while let Some((what, clock)) = scene.diagnose(step) {
+            step += 1;
+            if !wanted.iter().any(|w| what.contains(w)) {
+                continue;
+            }
+            let clock = clock.unwrap_or(0.0);
+            let mut draw = |i: usize| {
+                let at = clock + i as f64 / 60.0;
+                scene.render(&gpu, at, seed, i % SLOTS).expect("a frame");
+                gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+            };
+            // The first bakes, and brings the GPU's clock up.
+            (0..12).for_each(&mut draw);
+            let begun = Instant::now();
+            (12..36).for_each(&mut draw);
+            let ms = begun.elapsed().as_secs_f64() * 1e3 / 24.0;
+            println!("{ms:6.2} ms  {what}");
+            if let Some(dir) = &dir {
+                let pixels = read_texture(&gpu, &scene.texture(35 % SLOTS));
+                let file: String = what
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect();
+                let path = Path::new(dir).join(format!("{file}.png"));
+                let kind = image::ExtendedColorType::Rgba8;
+                image::save_buffer(&path, &pixels, SIZE, SIZE, kind).expect("a picture");
+            }
+        }
     }
 
     /// Time both eyepiece scenes on whatever adapter is present, over a few

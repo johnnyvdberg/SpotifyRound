@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use rand::RngCore as _;
+use slint::ComponentHandle as _;
 use slint::wgpu_30::wgpu;
 
 use crate::dive3d::Nautilus;
@@ -54,6 +55,11 @@ impl Pacing {
         }
     }
 }
+
+/// One refresh in how many gets a new frame of a scene that is covered
+/// (`WindowExt::scene_covered`): enough for what little shows of it to move, and
+/// the GPU left to what covers it.
+const COVERED: u32 = 6;
 
 /// How the UI thread takes the visualizer's frames: a count the render thread
 /// can wait on, and the gaps between takes, which show a frame shown twice
@@ -468,6 +474,10 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
             let mut gpu_load = crate::gpu::GpuLoad::new();
             let mut reported = Instant::now();
             let mut in_flight = std::collections::VecDeque::new();
+            // Whether the UI covers the scene, as of the frame it last took,
+            // and whether it has since the last report.
+            let covered = Arc::new(AtomicBool::new(false));
+            let mut was_covered = false;
             // Adaptive resolution, off unless SPOTIFY_ROUND_ADAPTIVE is set:
             // the one-second report already has the GPU time, so step the
             // sea's render scale between 0.6 and 1.0 from it.
@@ -690,9 +700,11 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
                 // in order. Only the sea image swaps.
                 let slot = active * SLOTS + current;
                 let counted = Arc::clone(&takes);
+                let hidden = Arc::clone(&covered);
                 if ui
                     .upgrade_in_event_loop(move |ui| {
                         ui.show_idle_frame(slot);
+                        hidden.store(ui.scene_covered(), Ordering::Relaxed);
                         counted.record();
                     })
                     .is_err()
@@ -715,6 +727,18 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
                 }
                 sequences[active] = (current + 1) % SLOTS;
                 drawn += 1;
+                let hidden = covered.load(Ordering::Relaxed);
+                was_covered |= hidden;
+                if was_covered && reported.elapsed() >= Duration::from_secs(1) {
+                    // A second with the scene held back says nothing of what
+                    // it costs: neither shown nor adapted to.
+                    let _ = gpu_load.per_frame(drawn);
+                    let _ = takes.drain();
+                    was_covered = hidden;
+                    drawn = 0;
+                    busy = Duration::ZERO;
+                    reported = Instant::now();
+                }
                 if reported.elapsed() >= Duration::from_secs(1) {
                     let ms = busy.as_secs_f32() * 1e3 / drawn as f32;
                     // `-1` means this adapter exposes neither the V3D counters
@@ -788,6 +812,11 @@ pub fn spawn(ui: slint::Weak<AppWindow>, gpu: Graphics, controls: Controls) {
                     reported = Instant::now();
                 }
 
+                if hidden {
+                    pace(begun + budget * COVERED);
+                    deadline = Instant::now();
+                    continue;
+                }
                 if pacing == Pacing::Display {
                     // The next frame starts once the UI has taken this one,
                     // so one is always waiting for the next refresh and
@@ -1054,7 +1083,16 @@ fn run_diagnosis(
                         counted = (Instant::now(), crate::gpu::engine_busy());
                     }
                     stop_if_left!();
-                    if draw(renderer, clock, true).is_none() {
+                    if panel && !(frame as u32).is_multiple_of(COVERED) {
+                        // The scene waits, as it does under the panel in the
+                        // app; the panel is drawn, as when the dial turns.
+                        if ui
+                            .upgrade_in_event_loop(|ui| ui.window().request_redraw())
+                            .is_err()
+                        {
+                            return false;
+                        }
+                    } else if draw(renderer, clock, true).is_none() {
                         return false;
                     }
                     in_flight.push_back(gpu.mark());

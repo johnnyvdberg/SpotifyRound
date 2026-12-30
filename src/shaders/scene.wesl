@@ -1328,6 +1328,13 @@ fn vs_model(v: Model, i: Instance) -> Lit {
         if (SALON) {
             light = salon_light(world, light_n);
             out.fog = vec4<f32>(out.fog.rgb, 0.0);
+            // For `fs_salon`: the tile's address, the glow, the way to the
+            // eye, and how far the relief's tilts turn it to the light (see
+            // `fs_model`).
+            out.vault = vec4<f32>(out.local.xz * i.surface.y, 0.0, out.glow);
+            out.halfway = g.camera.xyz - world;
+            let key = normalize(vec3<f32>(0.0, 1.6, 0.0) - g.out.xyz);
+            out.local_normal = vec3<f32>(key.x, -key.z, 0.0) * RELIEF_GAIN;
         } else if (switched(4u)) {
             let sun = g.sun.w * exp(-max(g.levels.x - world.y, 0.0) * 0.22);
             light = g.tint.rgb * (
@@ -1764,7 +1771,8 @@ const VAULT_RELIEF: f32 = 2.0 * 10.0 * 0.22;
 fn fs_model(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let p = in.world;
     let n = normalize(in.normal);
-    let carried = in.surface.z > 0.5;
+    // Everything in the salon rides with the hull (`world::salon::Skin`).
+    let carried = SALON || in.surface.z > 0.5;
     var uv = select(p, in.local, carried) * in.surface.y;
     if (MATERIAL == VAULT) {
         // The tunnel is a tube, not a floor: projecting straight down its y
@@ -1893,7 +1901,7 @@ fn fs_model(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     // is thin: a soft glow round each branch's silhouette, in its own
     // colour, so the reef reads as flesh over stone rather than painted
     // plaster. It costs a dot product, and only the reef's surfaces pay it.
-    if (layer == CORAL_LAYER || layer == BRAIN_LAYER) {
+    if (!SALON && (layer == CORAL_LAYER || layer == BRAIN_LAYER)) {
         let rim = 1.0 - abs(dot(n, normalize(g.camera.xyz - p)));
         colour += in.albedo * (rim * rim * 0.5);
     }
@@ -1911,7 +1919,8 @@ fn fs_model(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     var coverage = in.fade;
     // Per-vertex fog would be the far corners' fog on these four-vertex
     // planes; the ice overrides this with its own pixel distance.
-    var haze = in.fog.a;
+    // No water lies between the eye and the salon.
+    var haze = select(in.fog.a, 0.0, SALON);
     switch (select(in.material, u32(MATERIAL), MATERIAL >= 0)) {
         // Pillow lava, molten through its cracks.
         case 1u: {
@@ -1987,6 +1996,46 @@ fn fs_model(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     // The sea texture is opaquely composited by Slint; the fade lives in the
     // colour, never in the alpha.
     return vec4<f32>(shaded, select(coverage, 1.0, FADE_OPAQUE));
+}
+
+// The floor is seen aslant, where the GPU's level is a little soft.
+const SALON_SHARPER: f32 = -0.7;
+
+// The salon's solid things: `fs_model` with all that is the same across a
+// face, or runs evenly over it, worked out at the vertices. The room fills
+// the window as the eye crosses it, with the sea still to draw beyond.
+//
+// The texture's level is the GPU's own. Its tiles run in each model's own
+// space, whatever its size, so a level worked out from the distance (as
+// `fs_model` does) came out far too fine: the carpet and the wallpaper
+// shimmered, and the room waited on memory for nine tenths of its frame.
+@fragment
+fn fs_salon(
+    @location(1) normal: vec3<f32>,
+    @location(2) lit: vec3<f32>,
+    @location(6) tilt: vec3<f32>,
+    @location(7) @interpolate(flat) surface: vec4<f32>,
+    @location(13) tile: vec4<f32>,
+    @location(14) eye: vec3<f32>,
+) -> @location(0) vec4<f32> {
+    let layer = i32(surface.x + 0.5);
+    var tone = vec3<f32>(0.6);
+    if (!PLAIN_TEXTURES) {
+        if (MATERIAL == RELIEF) {
+            let bent = textureSampleBias(fine_normals, surface_sampler, tile.xy, layer, SALON_SHARPER).xy * 2.0 - 1.0;
+            tone = textureSampleBias(fine_surfaces, surface_sampler, tile.xy, layer, SALON_SHARPER).rgb
+                * (TEXTURE_RANGE * clamp(1.0 + dot(bent, tilt.xy), 0.6, 1.4));
+        } else {
+            tone = textureSampleBias(surfaces, surface_sampler, tile.xy, layer, SALON_SHARPER).rgb
+                * TEXTURE_RANGE;
+        }
+    }
+    var colour = lit * (tone + tile.w);
+    if (MATERIAL == 2) {
+        let h = normalize(normalize(eye) - g.lamp.xyz);
+        colour += vec3<f32>(1.0, 0.75, 0.45) * pow(max(dot(normalize(normal), h), 0.0), 24.0) * (0.3 + g.lamp.w);
+    }
+    return vec4<f32>(colour, 1.0);
 }
 
 // A painting's canvas (`world::material::CANVAS`): layer `surface.x` of the

@@ -4,6 +4,21 @@
 use super::*;
 
 impl Solar {
+    /// The streaks `which` ([`Pipe::WarpStreaks`] or [`Pipe::SpoolStreaks`])
+    /// over what is drawn, if that look's are drawn apart.
+    fn draw_streaks(&self, pass: &mut wgpu::RenderPass<'_>, which: Pipe) {
+        let cells = match which {
+            Pipe::WarpStreaks(look) => warp_streaks(look),
+            Pipe::SpoolStreaks(look) => spool_streaks(look, usize::MAX),
+            _ => None,
+        };
+        if let Some(cells) = cells {
+            let (label, pipeline) = self.pipe(which);
+            pass.set_pipeline(pipeline);
+            crate::gpu::counted_draw(pass, label, 0, 0..6, 0..cells);
+        }
+    }
+
     /// The shader's parameters at `t` into the visit, and the draws: which
     /// pipeline over which body, in order.
     pub(super) fn params(&self, t: f64) -> (Params, Vec<(u32, Pipe)>) {
@@ -708,11 +723,21 @@ impl Solar {
                 let (label, pipeline) = self.pipe(Pipe::SpoolLight(self.drive().0));
                 pass.set_pipeline(pipeline);
                 crate::gpu::counted_draw(&mut pass, label, full, 0..3, 0..1);
+                self.draw_streaks(&mut pass, Pipe::WarpStreaks(self.drive().0));
             }
             if let Some(background) = background {
                 let (label, pipeline) = self.pipe(background);
                 pass.set_pipeline(pipeline);
                 crate::gpu::counted_draw(&mut pass, label, full, 0..3, 0..1);
+                match background {
+                    Pipe::Warp { look, .. } => {
+                        self.draw_streaks(&mut pass, Pipe::WarpStreaks(look));
+                    }
+                    Pipe::Spool { drive, stage } if spool_streaks(drive, stage).is_some() => {
+                        self.draw_streaks(&mut pass, Pipe::SpoolStreaks(drive));
+                    }
+                    _ => {}
+                }
             }
             // A stopover: its own draw over the sky (or in place of it), and
             // the rocks round the ship, in front of everything.

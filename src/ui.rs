@@ -246,6 +246,9 @@ pub trait WindowExt: Sized {
     fn set_barometer(&self, barometer: Option<&crate::visuals::Barometer>);
     /// Open or close what a long press on the scene opens (the benchmark).
     fn set_charting(&self, open: bool);
+    /// Whether the porthole's barometer is open, its dimness hiding all but a
+    /// twentieth of the scene.
+    fn scene_covered(&self) -> bool;
     /// The labels a scene lays on the worlds in its frame; none hides them.
     fn set_idle_labels(&self, labels: &[crate::solar::labels::BodyLabel]);
     fn tick(&self, frame: &Frame);
@@ -459,6 +462,11 @@ impl WindowExt for AppWindow {
 
     fn set_charting(&self, open: bool) {
         self.global::<Idle>().set_charting(open);
+    }
+
+    fn scene_covered(&self) -> bool {
+        let idle = self.global::<Idle>();
+        idle.get_charting() && idle.get_scene() == crate::visuals::Scene::Porthole.index() as i32
     }
 
     fn set_console(&self, console: Option<&crate::solar::console::Console>) {

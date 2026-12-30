@@ -223,15 +223,15 @@ Dive3d models material12 free any-anim #0 vs_model       VS-bin   362   2     0 
 Dive3d models material13 free still #0 fs_canvas      FS        33   4     0    4    12        0:0    0    1
 Dive3d models material13 free still #0 vs_model       VS       433   2     1  194    46        0:0    1   31
 Dive3d models material13 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
-Dive3d models plain free still salon #0 fs_model       FS        79   4     0    7    27        0:0    0    2
-Dive3d models plain free still salon #0 vs_model       VS       608   2     0  256    58        0:0    0   28
-Dive3d models plain free still salon #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
-Dive3d models material14 free still salon #0 fs_model       FS       128   4     0   23    28        0:0    0    3
-Dive3d models material14 free still salon #0 vs_model       VS       608   2     0  256    58        0:0    0   28
-Dive3d models material14 free still salon #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
-Dive3d models material2 free still salon #0 fs_model       FS       110   4     0   19    29        0:0    0    5
-Dive3d models material2 free still salon #0 vs_model       VS       608   2     0  256    58        0:0    0   28
-Dive3d models material2 free still salon #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
+Dive3d models plain free still salon #0 fs_salon       FS        26   4     0    6     8        0:0    0    2
+Dive3d models plain free still salon #0 vs_model       VS       209   2     0   93    42        0:0    0    1
+Dive3d models plain free still salon #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
+Dive3d models material14 free still salon #0 fs_salon       FS        37   4     0   11    10        0:0    0    2
+Dive3d models material14 free still salon #0 vs_model       VS       213   2     0   99    42        0:0    0    1
+Dive3d models material14 free still salon #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
+Dive3d models material2 free still salon #0 fs_salon       FS        74   4     0   18    18        0:0    0    3
+Dive3d models material2 free still salon #0 vs_model       VS       215   2     0   99    42        0:0    0    1
+Dive3d models material2 free still salon #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d sealed models plain free still #0 fs_model       FS        87   4     0    7    28        0:0    0    2
 Dive3d sealed models plain free still #0 vs_model       VS       457   2     1  206    48        0:0    2   36
 Dive3d sealed models plain free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -403,15 +403,15 @@ Dive3d sealed models material12 free any-anim #0 vs_model       VS-bin   362   2
 Dive3d sealed models material13 free still #0 fs_canvas      FS        33   4     0    4    12        0:0    0    1
 Dive3d sealed models material13 free still #0 vs_model       VS       433   2     1  194    46        0:0    1   31
 Dive3d sealed models material13 free still #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
-Dive3d sealed models plain free still salon #0 fs_model       FS        79   4     0    7    27        0:0    0    2
-Dive3d sealed models plain free still salon #0 vs_model       VS       608   2     0  256    58        0:0    0   28
-Dive3d sealed models plain free still salon #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
-Dive3d sealed models material14 free still salon #0 fs_model       FS       128   4     0   23    28        0:0    0    3
-Dive3d sealed models material14 free still salon #0 vs_model       VS       608   2     0  256    58        0:0    0   28
-Dive3d sealed models material14 free still salon #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
-Dive3d sealed models material2 free still salon #0 fs_model       FS       110   4     0   19    29        0:0    0    5
-Dive3d sealed models material2 free still salon #0 vs_model       VS       608   2     0  256    58        0:0    0   28
-Dive3d sealed models material2 free still salon #0 vs_model       VS-bin   362   2     0  155    42        0:0    1   23
+Dive3d sealed models plain free still salon #0 fs_salon       FS        26   4     0    6     8        0:0    0    2
+Dive3d sealed models plain free still salon #0 vs_model       VS       209   2     0   93    42        0:0    0    1
+Dive3d sealed models plain free still salon #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
+Dive3d sealed models material14 free still salon #0 fs_salon       FS        37   4     0   11    10        0:0    0    2
+Dive3d sealed models material14 free still salon #0 vs_model       VS       213   2     0   99    42        0:0    0    1
+Dive3d sealed models material14 free still salon #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
+Dive3d sealed models material2 free still salon #0 fs_salon       FS        74   4     0   18    18        0:0    0    3
+Dive3d sealed models material2 free still salon #0 vs_model       VS       215   2     0   99    42        0:0    0    1
+Dive3d sealed models material2 free still salon #0 vs_model       VS-bin    66   4     0   37    16        0:0    1    1
 Dive3d models city part0 #0      fs_model       FS       183   4     0   36    31        0:0    0   14
 Dive3d models city part0 #0      vs_model       VS       477   2     1  214    53        0:0    1   35
 Dive3d models city part0 #0      vs_model       VS-bin    66   4     0   37    16        0:0    1    1
@@ -730,27 +730,33 @@ Solar burn rim #0                vs_rim         VS-bin    64   4     0   39    1
 Solar space target #0            fs_space_target FS       158   4     0   50    19        0:0    3   14
 Solar space target #0            vs_background  VS        63   4     0   36    10        0:0    0    3
 Solar space target #0            vs_background  VS-bin    32   4     0   23     6        0:0    0    0
-Solar spool Lumen Drift stage 1 #0 fs_spool       FS       300   4     0  104    23        0:0    1   22
+Solar spool Lumen Drift stage 1 #0 fs_spool       FS       158   4     0   50    19        0:0    3   17
 Solar spool Lumen Drift stage 1 #0 vs_background  VS        63   4     0   36    10        0:0    0    3
 Solar spool Lumen Drift stage 1 #0 vs_background  VS-bin    32   4     0   23     6        0:0    0    0
-Solar spool Lumen Drift stage 2 #0 fs_spool       FS       315   4     0  115    25        0:0    0   23
+Solar spool Lumen Drift stage 2 #0 fs_spool       FS       187   4     0   72    20        0:0    1   13
 Solar spool Lumen Drift stage 2 #0 vs_background  VS        63   4     0   36    10        0:0    0    3
 Solar spool Lumen Drift stage 2 #0 vs_background  VS-bin    32   4     0   23     6        0:0    0    0
-Solar spool Lumen Drift stage 3 #0 fs_spool       FS       379   4     0  130    30        0:0    2   29
+Solar spool Lumen Drift stage 3 #0 fs_spool       FS       229   4     0   92    23        0:0    1   14
 Solar spool Lumen Drift stage 3 #0 vs_background  VS        63   4     0   36    10        0:0    0    3
 Solar spool Lumen Drift stage 3 #0 vs_background  VS-bin    32   4     0   23     6        0:0    0    0
-Solar spool Lumen Drift stage 4 #0 fs_spool       FS       390   4     0  135    30        0:0    2   28
+Solar spool Lumen Drift stage 4 #0 fs_spool       FS       258   4     0   98    22        0:0    1   23
 Solar spool Lumen Drift stage 4 #0 vs_background  VS        63   4     0   36    10        0:0    0    3
 Solar spool Lumen Drift stage 4 #0 vs_background  VS-bin    32   4     0   23     6        0:0    0    0
-Solar spool Lumen Drift light #0 fs_warp        FS       305   2     0  112    40        0:0    0    5
+Solar spool Lumen Drift light #0 fs_warp        FS       132   4     0   54    28        0:0    3    3
 Solar spool Lumen Drift light #0 vs_background  VS        33   4     0   23     6        0:0    0    1
 Solar spool Lumen Drift light #0 vs_background  VS-bin    32   4     0   23     6        0:0    0    0
-Solar warp Lumen Drift #0        fs_warp        FS       333   2     0  119    43        0:0    0    4
+Solar warp Lumen Drift #0        fs_warp        FS       160   4     0   60    31        0:0    3    2
 Solar warp Lumen Drift #0        vs_background  VS        63   4     0   36    10        0:0    0    3
 Solar warp Lumen Drift #0        vs_background  VS-bin    32   4     0   23     6        0:0    0    0
-Solar warp flare Lumen Drift #0  fs_warp        FS       344   2     0  130    45        0:0    0    4
+Solar warp flare Lumen Drift #0  fs_warp        FS       177   4     0   73    29        0:0    3    5
 Solar warp flare Lumen Drift #0  vs_background  VS        63   4     0   36    10        0:0    0    3
 Solar warp flare Lumen Drift #0  vs_background  VS-bin    32   4     0   23     6        0:0    0    0
+Solar warp Lumen Drift streaks #0 fs_streak      FS        28   4     0    4     7        0:0    0    2
+Solar warp Lumen Drift streaks #0 vs_streak      VS       262   4     1  122    32        0:0    0   16
+Solar warp Lumen Drift streaks #0 vs_streak      VS-bin   202   4     1   78    32        0:0    0   15
+Solar spool Lumen Drift streaks #0 fs_streak      FS        28   4     0    4     7        0:0    0    2
+Solar spool Lumen Drift streaks #0 vs_streak      VS       243   4     1  114    21        0:0    0   21
+Solar spool Lumen Drift streaks #0 vs_streak      VS-bin   212   4     1   95    21        0:0    0   19
 Solar drop ahead Lumen Drift #0  fs_drop_ahead  FS       317   2     0  123    42        0:0    0    5
 Solar drop ahead Lumen Drift #0  vs_drop_ahead  VS        78   4     0   44    11        0:0    0    1
 Solar drop ahead Lumen Drift #0  vs_drop_ahead  VS-bin    79   4     0   45    11        0:0    0    0
@@ -790,21 +796,27 @@ Solar spool Fold Drive stage 1 #0 vs_background  VS-bin    32   4     0   23    
 Solar spool Fold Drive stage 2 #0 fs_spool       FS       256   4     0   80    28        0:0    0   24
 Solar spool Fold Drive stage 2 #0 vs_background  VS        63   4     0   36    10        0:0    0    3
 Solar spool Fold Drive stage 2 #0 vs_background  VS-bin    32   4     0   23     6        0:0    0    0
-Solar spool Fold Drive stage 3 #0 fs_spool       FS       381   4     0  119    30        0:0    1   23
+Solar spool Fold Drive stage 3 #0 fs_spool       FS       229   4     0   74    28        0:0    1   14
 Solar spool Fold Drive stage 3 #0 vs_background  VS        63   4     0   36    10        0:0    0    3
 Solar spool Fold Drive stage 3 #0 vs_background  VS-bin    32   4     0   23     6        0:0    0    0
-Solar spool Fold Drive stage 4 #0 fs_spool       FS       394   4     0  126    29        0:0    1   30
+Solar spool Fold Drive stage 4 #0 fs_spool       FS       241   4     0   76    28        0:0    3   19
 Solar spool Fold Drive stage 4 #0 vs_background  VS        63   4     0   36    10        0:0    0    3
 Solar spool Fold Drive stage 4 #0 vs_background  VS-bin    32   4     0   23     6        0:0    0    0
-Solar spool Fold Drive light #0  fs_warp        FS       426   4     0  132    32        0:0    0   27
+Solar spool Fold Drive light #0  fs_warp        FS       120   4     0   43    14        0:0    2   12
 Solar spool Fold Drive light #0  vs_background  VS        33   4     0   23     6        0:0    0    1
 Solar spool Fold Drive light #0  vs_background  VS-bin    32   4     0   23     6        0:0    0    0
-Solar warp Fold Drive #0         fs_warp        FS       451   4     0  144    32        0:0    0   28
+Solar warp Fold Drive #0         fs_warp        FS       142   4     0   49    17        0:0    2   12
 Solar warp Fold Drive #0         vs_background  VS        63   4     0   36    10        0:0    0    3
 Solar warp Fold Drive #0         vs_background  VS-bin    32   4     0   23     6        0:0    0    0
-Solar warp flare Fold Drive #0   fs_warp        FS       483   4     0  164    32        0:0    0   31
+Solar warp flare Fold Drive #0   fs_warp        FS       160   4     0   61    19        0:0    2    9
 Solar warp flare Fold Drive #0   vs_background  VS        63   4     0   36    10        0:0    0    3
 Solar warp flare Fold Drive #0   vs_background  VS-bin    32   4     0   23     6        0:0    0    0
+Solar warp Fold Drive streaks #0 fs_streak      FS        28   4     0    4     7        0:0    0    2
+Solar warp Fold Drive streaks #0 vs_streak      VS       265   2     1  115    60        0:0    0   17
+Solar warp Fold Drive streaks #0 vs_streak      VS-bin   211   4     1   86    32        0:0    0   15
+Solar spool Fold Drive streaks #0 fs_streak      FS        28   4     0    4     7        0:0    0    2
+Solar spool Fold Drive streaks #0 vs_streak      VS       264   4     1  123    24        0:0    0   21
+Solar spool Fold Drive streaks #0 vs_streak      VS-bin   210   4     1   95    21        0:0    0   16
 Solar drop ahead Fold Drive #0   fs_drop_ahead  FS       447   4     0  148    32        0:0    0   29
 Solar drop ahead Fold Drive #0   vs_drop_ahead  VS        78   4     0   44    11        0:0    0    1
 Solar drop ahead Fold Drive #0   vs_drop_ahead  VS-bin    79   4     0   45    11        0:0    0    0
@@ -1267,285 +1279,93 @@ Solar cloud layer 1 1 #0         vs_body        VS-bin   264   4     0  114    2
 (mesa internal)                  reset occlusion query cs CS        39   4     0    9     4        0:0    0    9
 (wgpu internal) Indirect dispatch validation pipeline #3 main           CS       151   4     0   38     8        0:0    0   54
 (wgpu internal) Indirect draw validation pipeline #3 main           CS       274   4     0   59    19        0:0    0   45
-Observatory #0 #0                fs_main        FS       994   2     1  241    55        0:0    0   72
+Observatory #0 #0                fs_main        FS       464   4     0  140    31        0:0    1   50
 Observatory #0 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
 Observatory #0 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Observatory #1 #0                fs_main        FS      1233   2     1  325    56        0:0    3   78
+Observatory #1 #0                fs_main        FS       747   4     0  226    31        0:0    2   73
 Observatory #1 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
 Observatory #1 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Observatory #2 #0                fs_main        FS      1225   2     1  314    56        0:0    3   80
+Observatory #2 #0                fs_main        FS       737   4     0  216    31        0:0    1   73
 Observatory #2 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
 Observatory #2 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Observatory #3 #0                fs_main        FS      1217   2     1  306    56        0:0    3   84
+Observatory #3 #0                fs_main        FS       719   4     0  209    31        0:0    1   70
 Observatory #3 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
 Observatory #3 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Observatory #4 #0                fs_main        FS      1217   2     1  306    56        0:0    3   84
+Observatory #4 #0                fs_main        FS       719   4     0  209    31        0:0    1   70
 Observatory #4 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
 Observatory #4 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Observatory #5 #0                fs_main        FS      1086   2     1  252    60        0:0    0   68
+Observatory #5 #0                fs_main        FS       591   4     0  166    32        0:0    3   57
 Observatory #5 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
 Observatory #5 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Observatory #6 #0                fs_main        FS      1138   2     1  266    57        0:0    0   82
+Observatory #6 #0                fs_main        FS       612   4     0  177    30        0:0    2   61
 Observatory #6 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
 Observatory #6 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Observatory #7 #0                fs_main        FS       978   2     1  235    56        0:0    0   71
+Observatory #7 #0                fs_main        FS       409   4     0  118    29        0:0    1   56
 Observatory #7 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
 Observatory #7 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Observatory #8 #0                fs_main        FS      1130   2     1  258    57        0:0    0   74
+Observatory #8 #0                fs_main        FS       607   4     0  169    31        0:0    2   60
 Observatory #8 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
 Observatory #8 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Observatory bake #0              fs_bake_target FS      3946   2     1  870    64        3:6   31  215
-Observatory bake #0              vs_full        VS        34   4     0   22     6        0:0    0    1
-Observatory bake #0              vs_full        VS-bin    33   4     0   23     7        0:0    0    0
-Microscope #0 #0                 fs_main        FS      1250   2     1  317    54        0:0   15   78
+Observatory bake fs_bake_target #0 fs_bake_target FS      3946   2     1  870    64        3:6   31  215
+Observatory bake fs_bake_target #0 vs_full        VS        34   4     0   22     6        0:0    0    1
+Observatory bake fs_bake_target #0 vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Observatory bake fs_bake_cloud #0 fs_bake_cloud  FS       170   4     0   18    31        0:0    0    2
+Observatory bake fs_bake_cloud #0 vs_full        VS        34   4     0   22     6        0:0    0    1
+Observatory bake fs_bake_cloud #0 vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Observatory fs_bright_star #0    fs_bright_star FS       108   4     0   35    21        0:0    0    2
+Observatory fs_bright_star #0    vs_star        VS       343   4     0  158    30        0:0    0   16
+Observatory fs_bright_star #0    vs_star        VS-bin   246   4     0   97    28        0:0    0   14
+Observatory fs_field_star #0     fs_field_star  FS        97   4     0   27    21        0:0    0    2
+Observatory fs_field_star #0     vs_star        VS       343   4     0  158    30        0:0    0   16
+Observatory fs_field_star #0     vs_star        VS-bin   246   4     0   97    28        0:0    0   14
+Microscope #0 #0                 fs_main        FS      1096   2     1  294    47        0:0   12   75
 Microscope #0 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
 Microscope #0 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Microscope #1 #0                 fs_main        FS       856   2     1  220    64        0:0    1   61
+Microscope #1 #0                 fs_main        FS       609   4     1  187    32        0:0    6   52
 Microscope #1 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
 Microscope #1 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Microscope #2 #0                 fs_main        FS       856   2     1  220    64        0:0    1   61
+Microscope #2 #0                 fs_main        FS       609   4     1  187    32        0:0    6   52
 Microscope #2 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
 Microscope #2 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Microscope #3 #0                 fs_main        FS       798   2     1  187    64        0:0    1   53
+Microscope #3 #0                 fs_main        FS       608   2     1  150    64        0:0    3   44
 Microscope #3 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
 Microscope #3 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Microscope #4 #0                 fs_main        FS       867   2     1  218    64        0:0    4   49
+Microscope #4 #0                 fs_main        FS       690   2     1  178    63        0:0    4   45
 Microscope #4 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
 Microscope #4 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Microscope #5 #0                 fs_main        FS       915   2     1  213    64        0:0    3   49
+Microscope #5 #0                 fs_main        FS       801   2     1  185    64        0:0    6   53
 Microscope #5 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
 Microscope #5 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Microscope #6 #0                 fs_main        FS      1075   2     1  258    53        0:0   12   72
+Microscope #6 #0                 fs_main        FS       897   2     1  219    64        0:0    5   57
 Microscope #6 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
 Microscope #6 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Microscope #7 #0                 fs_main        FS       782   2     1  193    59        0:0    1   48
+Microscope #7 #0                 fs_main        FS       601   2     1  159    64        0:0    3   43
 Microscope #7 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
 Microscope #7 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Microscope #8 #0                 fs_main        FS      1079   2     1  259    54        0:0    8   72
+Microscope #8 #0                 fs_main        FS       843   2     1  232    49        0:0    4   63
 Microscope #8 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
 Microscope #8 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Microscope #9 #0                 fs_main        FS       830   2     1  213    64        0:0    1   53
+Microscope #9 #0                 fs_main        FS       633   2     1  175    64        0:0    3   42
 Microscope #9 #0                 vs_main        VS        65   4     0   29    11        0:0    0    5
 Microscope #9 #0                 vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Microscope #10 #0                fs_main        FS      1180   2     2  274    60        0:0   16  105
+Microscope #10 #0                fs_main        FS       886   2     2  224    54        0:0   13   69
 Microscope #10 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
 Microscope #10 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Microscope #11 #0                fs_main        FS      1022   2     1  248    63        0:0    2   68
+Microscope #11 #0                fs_main        FS       765   2     1  189    62        0:0    6   49
 Microscope #11 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
 Microscope #11 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Microscope #12 #0                fs_main        FS       779   4     1  241    32        0:0    5   32
+Microscope #12 #0                fs_main        FS       530   4     1  128    30        0:0    1   28
 Microscope #12 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
 Microscope #12 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Microscope #13 #0                fs_main        FS       845   4     1  263    32        0:0    6   51
+Microscope #13 #0                fs_main        FS       584   4     1  158    30        0:0    7   46
 Microscope #13 #0                vs_main        VS        65   4     0   29    11        0:0    0    5
 Microscope #13 #0                vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #0 #0                   fs_main        FS       866   2     0  253    47        0:0    4   74
-Porthole #0 #0                   vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #0 #0                   vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #1 #0                   fs_main        FS       850   2     0  251    45        0:0    3   76
-Porthole #1 #0                   vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #1 #0                   vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #2 #0                   fs_main        FS       802   2     0  237    44        0:0    5   71
-Porthole #2 #0                   vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #2 #0                   vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #3 #0                   fs_main        FS       825   2     0  243    44        0:0    5   68
-Porthole #3 #0                   vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #3 #0                   vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #4 #0                   fs_main        FS       885   2     0  258    49        0:0    3   85
-Porthole #4 #0                   vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #4 #0                   vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #5 #0                   fs_main        FS       825   2     0  243    44        0:0    5   68
-Porthole #5 #0                   vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #5 #0                   vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #6 #0                   fs_main        FS       885   2     0  258    49        0:0    3   85
-Porthole #6 #0                   vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #6 #0                   vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #7 #0                   fs_main        FS       729   2     0  213    44        0:0    5   62
-Porthole #7 #0                   vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #7 #0                   vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #8 #0                   fs_main        FS       769   2     0  227    47        0:0    3   60
-Porthole #8 #0                   vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #8 #0                   vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #9 #0                   fs_main        FS       673   2     0  205    45        0:0    4   50
-Porthole #9 #0                   vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #9 #0                   vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #10 #0                  fs_main        FS       711   2     0  219    45        0:0    3   44
-Porthole #10 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #10 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #11 #0                  fs_main        FS       740   2     0  232    45        0:0    4   50
-Porthole #11 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #11 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #12 #0                  fs_main        FS       964   2     2  272    52        0:0    5   77
-Porthole #12 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #12 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #13 #0                  fs_main        FS       801   2     0  245    49        0:0    4   62
-Porthole #13 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #13 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #14 #0                  fs_main        FS       990   2     2  285    61        0:0    5   80
-Porthole #14 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #14 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #15 #0                  fs_main        FS       989   2     2  279    53        0:0    6   83
-Porthole #15 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #15 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #16 #0                  fs_main        FS      1162   2     3  327    55        0:0    7   99
-Porthole #16 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #16 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #17 #0                  fs_main        FS      1149   2     2  328    54        0:0    5   84
-Porthole #17 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #17 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #18 #0                  fs_main        FS       823   2     0  251    53        0:0    4   57
-Porthole #18 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #18 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #19 #0                  fs_main        FS      1030   2     2  291    62        0:0    6   88
-Porthole #19 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #19 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #20 #0                  fs_main        FS      1206   2     3  340    61        0:0    7  106
-Porthole #20 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #20 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #21 #0                  fs_main        FS      1224   2     2  341    62        0:0    6  110
-Porthole #21 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #21 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #22 #0                  fs_main        FS       763   2     0  237    45        0:0    3   50
-Porthole #22 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #22 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #23 #0                  fs_main        FS       827   2     0  250    47        0:0    2   56
-Porthole #23 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #23 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #24 #0                  fs_main        FS       885   2     0  260    44        0:0    4   73
-Porthole #24 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #24 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #25 #0                  fs_main        FS       870   2     0  256    49        0:0    3   73
-Porthole #25 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #25 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #26 #0                  fs_main        FS       825   2     0  243    44        0:0    5   68
-Porthole #26 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #26 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #27 #0                  fs_main        FS       885   2     0  258    49        0:0    3   85
-Porthole #27 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #27 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #28 #0                  fs_main        FS       729   2     0  213    44        0:0    5   62
-Porthole #28 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #28 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #29 #0                  fs_main        FS       769   2     0  227    47        0:0    3   60
-Porthole #29 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #29 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #30 #0                  fs_main        FS       673   2     0  205    45        0:0    4   50
-Porthole #30 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #30 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #31 #0                  fs_main        FS       711   2     0  219    45        0:0    3   44
-Porthole #31 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #31 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #32 #0                  fs_main        FS       802   2     0  237    44        0:0    5   71
-Porthole #32 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #32 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #33 #0                  fs_main        FS       992   2     0  291    47        0:0    5   86
-Porthole #33 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #33 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #34 #0                  fs_main        FS       994   2     0  288    47        0:0    4   94
-Porthole #34 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #34 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #35 #0                  fs_main        FS       825   2     0  243    44        0:0    5   68
-Porthole #35 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #35 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #36 #0                  fs_main        FS       885   2     0  258    49        0:0    3   85
-Porthole #36 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #36 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #37 #0                  fs_main        FS       802   2     0  237    44        0:0    5   71
-Porthole #37 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #37 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #38 #0                  fs_main        FS       866   2     0  253    47        0:0    4   74
-Porthole #38 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #38 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #39 #0                  fs_main        FS       850   2     0  251    45        0:0    3   76
-Porthole #39 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #39 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #40 #0                  fs_main        FS       673   2     0  205    45        0:0    4   50
-Porthole #40 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #40 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #41 #0                  fs_main        FS       711   2     0  219    45        0:0    3   44
-Porthole #41 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #41 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #42 #0                  fs_main        FS       729   2     0  213    44        0:0    5   62
-Porthole #42 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #42 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #43 #0                  fs_main        FS       769   2     0  227    47        0:0    3   60
-Porthole #43 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #43 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #44 #0                  fs_main        FS       825   2     0  243    44        0:0    5   68
-Porthole #44 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #44 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #45 #0                  fs_main        FS       885   2     0  258    49        0:0    3   85
-Porthole #45 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #45 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #46 #0                  fs_main        FS       780   2     0  245    44        0:0    4   54
-Porthole #46 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #46 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #47 #0                  fs_main        FS       711   2     0  219    45        0:0    3   44
-Porthole #47 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #47 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #48 #0                  fs_main        FS       924   2     0  247    49        0:0    4   56
-Porthole #48 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #48 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #49 #0                  fs_main        FS       974   2     0  262    53        0:0    3   59
-Porthole #49 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #49 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #50 #0                  fs_main        FS       729   2     0  213    44        0:0    5   62
-Porthole #50 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #50 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #51 #0                  fs_main        FS       769   2     0  227    47        0:0    3   60
-Porthole #51 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #51 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #52 #0                  fs_main        FS       825   2     0  243    44        0:0    5   68
-Porthole #52 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #52 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #53 #0                  fs_main        FS       885   2     0  258    49        0:0    3   85
-Porthole #53 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #53 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #54 #0                  fs_main        FS       802   2     0  237    44        0:0    5   71
-Porthole #54 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #54 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #55 #0                  fs_main        FS       866   2     0  253    47        0:0    4   74
-Porthole #55 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #55 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #56 #0                  fs_main        FS       850   2     0  251    45        0:0    3   76
-Porthole #56 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #56 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #57 #0                  fs_main        FS       964   2     2  272    52        0:0    5   77
-Porthole #57 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #57 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #58 #0                  fs_main        FS      1142   2     3  320    53        0:0    7  101
-Porthole #58 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #58 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #59 #0                  fs_main        FS       801   2     0  245    49        0:0    4   62
-Porthole #59 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #59 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #60 #0                  fs_main        FS       990   2     2  285    61        0:0    5   80
-Porthole #60 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #60 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #61 #0                  fs_main        FS      1178   2     3  334    60        0:0    5  107
-Porthole #61 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #61 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #62 #0                  fs_main        FS       989   2     2  279    53        0:0    6   83
-Porthole #62 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #62 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #63 #0                  fs_main        FS      1162   2     3  327    55        0:0    7   99
-Porthole #63 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #63 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #64 #0                  fs_main        FS      1149   2     2  328    54        0:0    5   84
-Porthole #64 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #64 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #65 #0                  fs_main        FS       823   2     0  251    53        0:0    4   57
-Porthole #65 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #65 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #66 #0                  fs_main        FS      1030   2     2  291    62        0:0    6   88
-Porthole #66 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #66 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #67 #0                  fs_main        FS      1206   2     3  340    61        0:0    7  106
-Porthole #67 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #67 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
-Porthole #68 #0                  fs_main        FS      1224   2     2  341    62        0:0    6  110
-Porthole #68 #0                  vs_main        VS        65   4     0   29    11        0:0    0    5
-Porthole #68 #0                  vs_main        VS-bin    67   4     0   30    11        0:0    0    4
+Microscope fs_swarm #0 #0        fs_swarm       FS       293   4     0   62    19        0:0    0   26
+Microscope fs_swarm #0 #0        vs_full        VS        34   4     0   22     6        0:0    0    1
+Microscope fs_swarm #0 #0        vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Microscope fs_swarm #1 #0        fs_swarm       FS       292   4     0   63    19        0:0    0   26
+Microscope fs_swarm #1 #0        vs_full        VS        34   4     0   22     6        0:0    0    1
+Microscope fs_swarm #1 #0        vs_full        VS-bin    33   4     0   23     7        0:0    0    0
 Porthole bake fs_bake_clouds #0  fs_bake_clouds FS      2769   2    18  406    64        0:0    1  163
 Porthole bake fs_bake_clouds #0  vs_full        VS        34   4     0   22     6        0:0    0    1
 Porthole bake fs_bake_clouds #0  vs_full        VS-bin    33   4     0   23     7        0:0    0    0
@@ -1558,31 +1378,139 @@ Porthole bake fs_bake_moon #0    vs_full        VS-bin    33   4     0   23     
 Porthole bake fs_bake_galaxy #0  fs_bake_galaxy FS       930   2    10  101    44        0:0    0   14
 Porthole bake fs_bake_galaxy #0  vs_full        VS        34   4     0   22     6        0:0    0    1
 Porthole bake fs_bake_galaxy #0  vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Porthole bake fs_bake_mist #0    fs_bake_mist   FS       415   2     0   31    50        0:0    0    2
+Porthole bake fs_bake_mist #0    vs_full        VS        34   4     0   22     6        0:0    0    1
+Porthole bake fs_bake_mist #0    vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Porthole fs_heavens #0 #0        fs_heavens     FS       234   4     0   76    21        0:0    1   17
+Porthole fs_heavens #0 #0        vs_full        VS        34   4     0   22     6        0:0    0    1
+Porthole fs_heavens #0 #0        vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Porthole fs_heavens #1 #0        fs_heavens     FS       234   4     0   76    21        0:0    1   17
+Porthole fs_heavens #1 #0        vs_full        VS        34   4     0   22     6        0:0    0    1
+Porthole fs_heavens #1 #0        vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Porthole fs_heavens #2 #0        fs_heavens     FS       218   4     0   75    20        0:0    0   15
+Porthole fs_heavens #2 #0        vs_full        VS        34   4     0   22     6        0:0    0    1
+Porthole fs_heavens #2 #0        vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Porthole fs_heavens #3 #0        fs_heavens     FS       152   4     0   54    14        0:0    0   10
+Porthole fs_heavens #3 #0        vs_full        VS        34   4     0   22     6        0:0    0    1
+Porthole fs_heavens #3 #0        vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Porthole fs_heavens #4 #0        fs_heavens     FS       295   4     0   87    22        0:0    0   17
+Porthole fs_heavens #4 #0        vs_full        VS        34   4     0   22     6        0:0    0    1
+Porthole fs_heavens #4 #0        vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Porthole fs_heavens #5 #0        fs_heavens     FS       234   4     0   76    21        0:0    1   17
+Porthole fs_heavens #5 #0        vs_full        VS        34   4     0   22     6        0:0    0    1
+Porthole fs_heavens #5 #0        vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Porthole fs_heavens #6 #0        fs_heavens     FS       339   4     0  112    22        0:0    1   29
+Porthole fs_heavens #6 #0        vs_full        VS        34   4     0   22     6        0:0    0    1
+Porthole fs_heavens #6 #0        vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Porthole fs_heavens #7 #0        fs_heavens     FS       234   4     0   76    21        0:0    1   17
+Porthole fs_heavens #7 #0        vs_full        VS        34   4     0   22     6        0:0    0    1
+Porthole fs_heavens #7 #0        vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Porthole fs_heavens #8 #0        fs_heavens     FS       234   4     0   76    21        0:0    1   17
+Porthole fs_heavens #8 #0        vs_full        VS        34   4     0   22     6        0:0    0    1
+Porthole fs_heavens #8 #0        vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Porthole fs_heavens #9 #0        fs_heavens     FS       234   4     0   76    21        0:0    1   17
+Porthole fs_heavens #9 #0        vs_full        VS        34   4     0   22     6        0:0    0    1
+Porthole fs_heavens #9 #0        vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Porthole fs_heavens #10 #0       fs_heavens     FS       218   4     0   75    20        0:0    0   15
+Porthole fs_heavens #10 #0       vs_full        VS        34   4     0   22     6        0:0    0    1
+Porthole fs_heavens #10 #0       vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Porthole fs_heavens #11 #0       fs_heavens     FS       234   4     0   76    21        0:0    1   17
+Porthole fs_heavens #11 #0       vs_full        VS        34   4     0   22     6        0:0    0    1
+Porthole fs_heavens #11 #0       vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Porthole fs_heavens #12 #0       fs_heavens     FS       152   4     0   54    14        0:0    0   10
+Porthole fs_heavens #12 #0       vs_full        VS        34   4     0   22     6        0:0    0    1
+Porthole fs_heavens #12 #0       vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Porthole fs_heavens #13 #0       fs_heavens     FS       152   4     0   54    14        0:0    0   10
+Porthole fs_heavens #13 #0       vs_full        VS        34   4     0   22     6        0:0    0    1
+Porthole fs_heavens #13 #0       vs_full        VS-bin    33   4     0   23     7        0:0    0    0
+Porthole fs_sight_star #0        fs_sight_star  FS        23   4     0    4     8        0:0    1    3
+Porthole fs_sight_star #0        vs_star        VS       200   4     0  103    30        0:0    0   11
+Porthole fs_sight_star #0        vs_star        VS-bin   153   4     0   79    25        0:0    0    6
+Porthole fs_sight_comet #0       fs_sight_comet FS       142   4     0   65    21        0:0    0    7
+Porthole fs_sight_comet #0       vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_comet #0       vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_eclipse #0     fs_sight_eclipse FS       191   4     0   75    19        0:0    0   10
+Porthole fs_sight_eclipse #0     vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_eclipse #0     vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_fireball #0    fs_sight_fireball FS       251   4     0  107    25        0:0    1   23
+Porthole fs_sight_fireball #0    vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_fireball #0    vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_rocket #0      fs_sight_rocket FS       335   4     0  131    32        0:0    5   21
+Porthole fs_sight_rocket #0      vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_rocket #0      vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
 Porthole fs_sight_halo #0        fs_sight_halo  FS       127   4     0   53    13        0:0    1    2
 Porthole fs_sight_halo #0        vs_sight       VS        49   4     0   32    11        0:0    0    1
 Porthole fs_sight_halo #0        vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_bow #0         fs_sight_bow   FS       168   4     0   76    19        0:0    1    3
+Porthole fs_sight_bow #0         vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_bow #0         vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
 Porthole fs_sight_flash #0       fs_sight_flash FS       116   4     0   43    13        0:0    0   12
 Porthole fs_sight_flash #0       vs_sight       VS        49   4     0   32    11        0:0    0    1
 Porthole fs_sight_flash #0       vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
-Porthole fs_sight_scenery #0     fs_sight_scenery FS       857   4     0  261    30        0:0    1  127
+Porthole fs_sight_glow #0        fs_sight_glow  FS       113   4     0   42    13        0:0    4    7
+Porthole fs_sight_glow #0        vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_glow #0        vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_ash #0         fs_sight_ash   FS       214   4     0   95    18        0:0    1   11
+Porthole fs_sight_ash #0         vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_ash #0         vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_volcano #0     fs_sight_volcano FS       202   4     0   97    21        0:0    1    8
+Porthole fs_sight_volcano #0     vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_volcano #0     vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_ember #0       fs_sight_ember FS       190   4     0   85    20        0:0    1   14
+Porthole fs_sight_ember #0       vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_ember #0       vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_scenery #0     fs_sight_scenery FS       824   4     0  254    29        0:0    0  128
 Porthole fs_sight_scenery #0     vs_sight       VS        49   4     0   32    11        0:0    0    1
 Porthole fs_sight_scenery #0     vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
-Porthole fs_sight_spout #0       fs_sight_spout FS       175   4     0   57    23        0:0    0    7
+Porthole fs_sight_town #0        fs_sight_town  FS       181   4     0   67    24        0:0    0    6
+Porthole fs_sight_town #0        vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_town #0        vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_shine #0       fs_sight_shine FS       146   4     0   63    16        0:0    0   15
+Porthole fs_sight_shine #0       vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_shine #0       vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_burst #0       fs_sight_burst FS       106   4     0   36    17        0:0    0    9
+Porthole fs_sight_burst #0       vs_spark       VS       240   4     0  106    30        0:0    1    9
+Porthole fs_sight_burst #0       vs_spark       VS-bin   178   4     0   76    28        0:0    1    6
+Porthole fs_sight_beams #0       fs_sight_beams FS       195   4     0   71    23        0:0    0   26
+Porthole fs_sight_beams #0       vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_beams #0       vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_lanterns #0    fs_sight_lanterns FS       194   4     0   75    21        0:0    0   22
+Porthole fs_sight_lanterns #0    vs_lantern     VS       231   4     0  106    25        0:0    0   14
+Porthole fs_sight_lanterns #0    vs_lantern     VS-bin   203   4     0   92    23        0:0    0   11
+Porthole fs_sight_airship #0     fs_sight_airship FS       266   2     0  104    37        0:0    3    4
+Porthole fs_sight_airship #0     vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_airship #0     vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_spout #0       fs_sight_spout FS       158   4     0   53    19        0:0    0    5
 Porthole fs_sight_spout #0       vs_sight       VS        49   4     0   32    11        0:0    0    1
 Porthole fs_sight_spout #0       vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
-Porthole fs_sight_ship #0        fs_sight_ship  FS       489   2     0  128    56        0:0    0   42
+Porthole fs_sight_sweep #0       fs_sight_sweep FS        94   4     0   47    12        0:0    1    2
+Porthole fs_sight_sweep #0       vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_sweep #0       vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_lighthouse #0  fs_sight_lighthouse FS       516   4     0  233    32        0:0    0   32
+Porthole fs_sight_lighthouse #0  vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_lighthouse #0  vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_ghost #0       fs_sight_ghost FS       405   4     0  179    28        0:0    1   21
+Porthole fs_sight_ghost #0       vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_ghost #0       vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_ship #0        fs_sight_ship  FS       472   2     0  128    53        0:0    0   36
 Porthole fs_sight_ship #0        vs_sight       VS        49   4     0   32    11        0:0    0    1
 Porthole fs_sight_ship #0        vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_berg #0        fs_sight_berg  FS       444   4     0  167    30        0:0    1   38
+Porthole fs_sight_berg #0        vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_berg #0        vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_arm #0         fs_sight_arm   FS       209   2     0   79    33        0:0    0    6
+Porthole fs_sight_arm #0         vs_arm         VS       258   4     1  118    32        0:0    2   24
+Porthole fs_sight_arm #0         vs_arm         VS-bin   239   4     1  111    31        0:0    1   15
 Porthole fs_sight_floe #0        fs_sight_floe  FS       272   2     1   73    61        0:0    0   14
 Porthole fs_sight_floe #0        vs_sight       VS        49   4     0   32    11        0:0    0    1
 Porthole fs_sight_floe #0        vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
-Porthole fs_sight_bolt #0        fs_sight_bolt  FS       136   4     1   43    19        0:0    3    3
+Porthole fs_sight_bolt #0        fs_sight_bolt  FS       129   4     1   39    22        0:0    3    3
 Porthole fs_sight_bolt #0        vs_sight       VS        49   4     0   32    11        0:0    0    1
 Porthole fs_sight_bolt #0        vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
 Porthole fs_sight_back #0        fs_sight_back  FS       387   2     0  138    40        0:0    0    8
 Porthole fs_sight_back #0        vs_sight       VS        49   4     0   32    11        0:0    0    1
 Porthole fs_sight_back #0        vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
-Porthole fs_sight_splash #0      fs_sight_splash FS       324   2     1   82    39        0:0    2   23
+Porthole fs_sight_splash #0      fs_sight_splash FS       310   2     1   79    35        0:0    2   23
 Porthole fs_sight_splash #0      vs_sight       VS        49   4     0   32    11        0:0    0    1
 Porthole fs_sight_splash #0      vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
 Porthole fs_sight_fish #0        fs_sight_fish  FS       122   4     0   40    15        0:0    0    7
@@ -1597,6 +1525,225 @@ Porthole fs_sight_bottle #0      vs_sight       VS-bin    46   4     0   32    1
 Porthole fs_sight_streak #0      fs_sight_streak FS        77   4     0   23    14        0:0    0    4
 Porthole fs_sight_streak #0      vs_sight       VS        49   4     0   32    11        0:0    0    1
 Porthole fs_sight_streak #0      vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sea #0 #0            fs_sea         FS       426   4     0  127    31        0:0    4   51
+Porthole fs_sea #0 #0            vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #0 #0            vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #1 #0            fs_sky         FS       271   4     0   76    21        0:0    5   28
+Porthole fs_sky #1 #0            vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #1 #0            vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_rim #2 #0            fs_rim         FS        64   4     0   24    10        0:0    3    3
+Porthole fs_rim #2 #0            vs_rim         VS        44   4     0   25     8        0:0    0    1
+Porthole fs_rim #2 #0            vs_rim         VS-bin    43   4     0   26     8        0:0    0    0
+Porthole fs_sky #3 #0            fs_sky         FS       271   4     0   76    21        0:0    5   28
+Porthole fs_sky #3 #0            vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #3 #0            vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_mist #4 #0           fs_mist        FS       111   4     0   48    19        0:0    1    6
+Porthole fs_mist #4 #0           vs_mist        VS        82   4     0   50    14        0:0    0    1
+Porthole fs_mist #4 #0           vs_mist        VS-bin    53   4     0   30    10        0:0    0    1
+Porthole fs_sky #5 #0            fs_sky         FS       331   4     0   88    24        0:0    4   47
+Porthole fs_sky #5 #0            vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #5 #0            vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sea #6 #0            fs_sea         FS       439   4     0  143    32        0:0    5   51
+Porthole fs_sea #6 #0            vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #6 #0            vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #7 #0            fs_sky         FS       331   4     0   88    24        0:0    4   47
+Porthole fs_sky #7 #0            vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #7 #0            vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sky #8 #0            fs_sky         FS       206   4     0   58    19        0:0    5   22
+Porthole fs_sky #8 #0            vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #8 #0            vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sky #9 #0            fs_sky         FS       178   4     0   47    14        0:0    5   20
+Porthole fs_sky #9 #0            vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #9 #0            vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sea #10 #0           fs_sea         FS       448   4     0  147    32        0:0    5   50
+Porthole fs_sea #10 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #10 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #11 #0           fs_sky         FS       210   4     0   55    14        0:0    5   26
+Porthole fs_sky #11 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #11 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_rain #12 #0          fs_rain        FS        56   4     0   12     9        0:0    0    7
+Porthole fs_rain #12 #0          vs_rain        VS       116   4     0   60    16        0:0    0   12
+Porthole fs_rain #12 #0          vs_rain        VS-bin   114   4     0   58    16        0:0    0   11
+Porthole fs_drop #13 #0          fs_drop        FS       570   2     0  164    52        0:0    3   57
+Porthole fs_drop #13 #0          vs_drop        VS        52   4     0   30    17        0:0    0    1
+Porthole fs_drop #13 #0          vs_drop        VS-bin    47   4     0   27    14        0:0    0    0
+Porthole fs_sea #14 #0           fs_sea         FS       448   2     0  150    41        0:0    4   38
+Porthole fs_sea #14 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #14 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #15 #0           fs_sky         FS       210   4     0   55    14        0:0    5   26
+Porthole fs_sky #15 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #15 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_drop #16 #0          fs_drop        FS       626   2     0  181    55        0:0    3   63
+Porthole fs_drop #16 #0          vs_drop        VS        52   4     0   30    17        0:0    0    1
+Porthole fs_drop #16 #0          vs_drop        VS-bin    47   4     0   27    14        0:0    0    0
+Porthole fs_sea #17 #0           fs_sea         FS       522   2     0  177    41        0:0    5   45
+Porthole fs_sea #17 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #17 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #18 #0           fs_sky         FS       371   4     1   99    32        0:0    7   40
+Porthole fs_sky #18 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #18 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_drop #19 #0          fs_drop        FS       879   2     1  246    63        0:0    7  100
+Porthole fs_drop #19 #0          vs_drop        VS        52   4     0   30    17        0:0    0    1
+Porthole fs_drop #19 #0          vs_drop        VS-bin    47   4     0   27    14        0:0    0    0
+Porthole fs_sea #20 #0           fs_sea         FS       634   2     0  207    53        0:0    2   43
+Porthole fs_sea #20 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #20 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #21 #0           fs_sky         FS       428   4     0  122    28        0:0    3   39
+Porthole fs_sky #21 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #21 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_drop #22 #0          fs_drop        FS       850   2     0  245    62        0:0    4   76
+Porthole fs_drop #22 #0          vs_drop        VS        52   4     0   30    17        0:0    0    1
+Porthole fs_drop #22 #0          vs_drop        VS-bin    47   4     0   27    14        0:0    0    0
+Porthole fs_sea #23 #0           fs_sea         FS       490   4     0  147    31        0:0    5   57
+Porthole fs_sea #23 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #23 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #24 #0           fs_sky         FS       204   4     0   68    21        0:0    5   12
+Porthole fs_sky #24 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #24 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sea #25 #0           fs_sea         FS       400   2     0  138    41        0:0    4   26
+Porthole fs_sea #25 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #25 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #26 #0           fs_sky         FS       271   4     0   76    21        0:0    5   28
+Porthole fs_sky #26 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #26 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sky #27 #0           fs_sky         FS       271   4     0   76    21        0:0    5   28
+Porthole fs_sky #27 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #27 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sea #28 #0           fs_sea         FS       439   4     0  143    32        0:0    5   51
+Porthole fs_sea #28 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #28 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #29 #0           fs_sky         FS       331   4     0   88    24        0:0    4   47
+Porthole fs_sky #29 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #29 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sky #30 #0           fs_sky         FS       206   4     0   58    19        0:0    5   22
+Porthole fs_sky #30 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #30 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sky #31 #0           fs_sky         FS       178   4     0   47    14        0:0    5   20
+Porthole fs_sky #31 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #31 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sky #32 #0           fs_sky         FS       271   4     0   76    21        0:0    5   28
+Porthole fs_sky #32 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #32 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sky #33 #0           fs_sky         FS       271   4     0   76    21        0:0    5   28
+Porthole fs_sky #33 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #33 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sea #34 #0           fs_sea         FS       439   4     0  143    32        0:0    5   51
+Porthole fs_sea #34 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #34 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #35 #0           fs_sky         FS       331   4     0   88    24        0:0    4   47
+Porthole fs_sky #35 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #35 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sky #36 #0           fs_sky         FS       271   4     0   76    21        0:0    5   28
+Porthole fs_sky #36 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #36 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sky #37 #0           fs_sky         FS       271   4     0   76    21        0:0    5   28
+Porthole fs_sky #37 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #37 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sea #38 #0           fs_sea         FS       426   4     0  127    31        0:0    4   51
+Porthole fs_sea #38 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #38 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #39 #0           fs_sky         FS       178   4     0   47    14        0:0    5   20
+Porthole fs_sky #39 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #39 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sky #40 #0           fs_sky         FS       206   4     0   58    19        0:0    5   22
+Porthole fs_sky #40 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #40 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sky #41 #0           fs_sky         FS       331   4     0   88    24        0:0    4   47
+Porthole fs_sky #41 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #41 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sea #42 #0           fs_sea         FS       400   2     0  138    41        0:0    4   26
+Porthole fs_sea #42 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #42 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #43 #0           fs_sky         FS       195   4     0   74    17        0:0    4   10
+Porthole fs_sky #43 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #43 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sky #44 #0           fs_sky         FS       178   4     0   47    14        0:0    5   20
+Porthole fs_sky #44 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #44 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sea #45 #0           fs_sea         FS       439   4     0  143    32        0:0    5   51
+Porthole fs_sea #45 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #45 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #46 #0           fs_sky         FS       178   4     0   47    14        0:0    5   20
+Porthole fs_sky #46 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #46 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_flake #47 #0         fs_flake       FS        66   4     0   15    10        0:0    0    7
+Porthole fs_flake #47 #0         vs_flake       VS       182   4     0   83    22        0:0    1    1
+Porthole fs_flake #47 #0         vs_flake       VS-bin   175   4     0   77    21        0:0    1    0
+Porthole fs_sea #48 #0           fs_sea         FS       439   4     0  143    32        0:0    5   51
+Porthole fs_sea #48 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #48 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #49 #0           fs_sky         FS       206   4     0   58    19        0:0    5   22
+Porthole fs_sky #49 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #49 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sky #50 #0           fs_sky         FS       331   4     0   88    24        0:0    4   47
+Porthole fs_sky #50 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #50 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sky #51 #0           fs_sky         FS       271   4     0   76    21        0:0    5   28
+Porthole fs_sky #51 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #51 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sky #52 #0           fs_sky         FS       271   4     0   76    21        0:0    5   28
+Porthole fs_sky #52 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #52 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_sea #53 #0           fs_sea         FS       384   4     0  121    32        0:0    4   43
+Porthole fs_sea #53 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #53 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #54 #0           fs_sky         FS       210   4     0   55    14        0:0    5   26
+Porthole fs_sky #54 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #54 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_drop #55 #0          fs_drop        FS       520   2     0  150    48        0:0    3   51
+Porthole fs_drop #55 #0          vs_drop        VS        52   4     0   30    17        0:0    0    1
+Porthole fs_drop #55 #0          vs_drop        VS-bin    47   4     0   27    14        0:0    0    0
+Porthole fs_sea #56 #0           fs_sea         FS       477   4     0  150    32        0:0    4   59
+Porthole fs_sea #56 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #56 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #57 #0           fs_sky         FS       371   4     1   99    32        0:0    7   40
+Porthole fs_sky #57 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #57 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_drop #58 #0          fs_drop        FS       766   2     1  214    59        0:0    6   82
+Porthole fs_drop #58 #0          vs_drop        VS        52   4     0   30    17        0:0    0    1
+Porthole fs_drop #58 #0          vs_drop        VS-bin    47   4     0   27    14        0:0    0    0
+Porthole fs_sea #59 #0           fs_sea         FS       446   4     0  157    32        0:0    4   50
+Porthole fs_sea #59 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #59 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #60 #0           fs_sky         FS       210   4     0   55    14        0:0    5   26
+Porthole fs_sky #60 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #60 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_drop #61 #0          fs_drop        FS       577   2     0  169    52        0:0    4   60
+Porthole fs_drop #61 #0          vs_drop        VS        52   4     0   30    17        0:0    0    1
+Porthole fs_drop #61 #0          vs_drop        VS-bin    47   4     0   27    14        0:0    0    0
+Porthole fs_sea #62 #0           fs_sea         FS       540   4     0  186    32        0:0    4   71
+Porthole fs_sea #62 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #62 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #63 #0           fs_sky         FS       371   4     1   99    32        0:0    7   40
+Porthole fs_sky #63 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #63 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_drop #64 #0          fs_drop        FS       824   2     1  234    60        0:0    6   94
+Porthole fs_drop #64 #0          vs_drop        VS        52   4     0   30    17        0:0    0    1
+Porthole fs_drop #64 #0          vs_drop        VS-bin    47   4     0   27    14        0:0    0    0
+Porthole fs_sea #65 #0           fs_sea         FS       591   2     0  195    49        0:0    3   41
+Porthole fs_sea #65 #0           vs_sea         VS        74   4     0   36    12        0:0    2    1
+Porthole fs_sea #65 #0           vs_sea         VS-bin    74   4     0   37    12        0:0    1    0
+Porthole fs_sky #66 #0           fs_sky         FS       428   4     0  122    28        0:0    3   39
+Porthole fs_sky #66 #0           vs_sky         VS        75   4     0   35    12        0:0    1    1
+Porthole fs_sky #66 #0           vs_sky         VS-bin    73   4     0   36    12        0:0    2    0
+Porthole fs_drop #67 #0          fs_drop        FS       792   2     0  233    59        0:0    3   68
+Porthole fs_drop #67 #0          vs_drop        VS        52   4     0   30    17        0:0    0    1
+Porthole fs_drop #67 #0          vs_drop        VS-bin    47   4     0   27    14        0:0    0    0
+(mesa internal)                  meta blit fs   FS        11   4     0    2     3        0:0    0    0
+(mesa internal)                  meta blit vs   VS        22   4     0   18    10        0:0    0    1
+(mesa internal)                  meta blit vs   VS-bin    16   4     0   11     6        0:0    0    0
 (mesa internal)                  meta blit fs   FS        11   4     0    3     3        0:0    0    0
+(mesa internal)                  meta blit vs   VS        22   4     0   18    10        0:0    0    1
+(mesa internal)                  meta blit vs   VS-bin    16   4     0   11     6        0:0    0    0
+(mesa internal)                  meta blit fs   FS        11   4     0    2     3        0:0    0    0
+(mesa internal)                  meta blit vs   VS        22   4     0   18    10        0:0    0    1
+(mesa internal)                  meta blit vs   VS-bin    16   4     0   11     6        0:0    0    0
+(mesa internal)                  meta blit fs   FS        11   4     0    2     3        0:0    0    0
+(mesa internal)                  meta blit vs   VS        22   4     0   18    10        0:0    0    1
+(mesa internal)                  meta blit vs   VS-bin    16   4     0   11     6        0:0    0    0
+(mesa internal)                  meta blit fs   FS        11   4     0    2     3        0:0    0    0
+(mesa internal)                  meta blit vs   VS        22   4     0   18    10        0:0    0    1
+(mesa internal)                  meta blit vs   VS-bin    16   4     0   11     6        0:0    0    0
+(mesa internal)                  meta blit fs   FS        11   4     0    2     3        0:0    0    0
 (mesa internal)                  meta blit vs   VS        22   4     0   18    10        0:0    0    1
 (mesa internal)                  meta blit vs   VS-bin    16   4     0   11     6        0:0    0    0
