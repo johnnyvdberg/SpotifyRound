@@ -35,7 +35,7 @@ fn runs_out(p: vec2<f32>, shape: Shape) -> f32 {
 
 // A shape of many quads (`Kind::quads`) numbers them from `MANY` times its
 // own number.
-const MANY: u32 = 1024u;
+const MANY: u32 = 2048u;
 
 struct BitVarying {
     @builtin(position) position: vec4<f32>,
@@ -81,7 +81,7 @@ fn vs_star(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> St
     let q = vec2<f32>(d.x, d.y * u.view.z - d.z * u.view.w) / (ahead * u.optics.x);
     let m = (unlevel(q) - u.moon.xy) * u.moon.z;
     // From faint to a rare brilliant one, blue-white to amber.
-    let bright = mix(0.05, 1.0, g.x);
+    let bright = g.x;
     let much = g.y * g.y * g.y;
     let amount = bright * bright * (0.25 * g.y + 1.6 * much * g.y) * smoothstep(0.0, 0.1, d.y) * u.zenith.w;
     var out: StarVarying;

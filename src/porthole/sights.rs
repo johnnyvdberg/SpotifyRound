@@ -111,7 +111,7 @@ impl Kind {
     /// those made of many small ones, placed by their own vertex shaders.
     const fn quads(self) -> u32 {
         match self {
-            Kind::Stars => 1000,
+            Kind::Stars => 1750,
             Kind::Lanterns => 2 * 230,
             Kind::Burst => 1 + 96,
             Kind::Arm => 26 + 1,
@@ -122,7 +122,7 @@ impl Kind {
 
 /// What an instance of a kind of many quads is numbered from, a shape
 /// (`MANY` in the shader).
-const MANY: u32 = 1024;
+const MANY: u32 = 2048;
 
 /// How the frame looks out: the view's roll and pitch (`view` in the
 /// shader), how thick the haze over the sea is, a pixel in field units.
@@ -1379,10 +1379,13 @@ fn lighthouse(
     if let Some(shape) = eye.shape([0.0, lamp], [1.12, tall * k], a, b, c) {
         out.push((Kind::Sweep, shape));
     }
-    // The tower on its rock, and a little of the sea.
-    let middle = [level[0] - 3.0 * k, level[1] + 16.0 * k];
-    if let Some(shape) = eye.shape(middle, [44.0 * k, 38.0 * k], a, b, c) {
-        out.push((Kind::Lighthouse, shape));
+    // Its rock, a little of the sea and what bursts over it; and above that
+    // only the tower: metres from the rock, and half the size.
+    for ([x, y], half) in [([-3.0, 5.0], [44.0, 27.0]), ([-4.0, 43.0], [6.0, 11.0])] {
+        let middle = [level[0] + x * k, level[1] + y * k];
+        if let Some(shape) = eye.shape(middle, [half[0] * k, half[1] * k], a, b, c) {
+            out.push((Kind::Lighthouse, shape));
+        }
     }
 }
 
