@@ -72,7 +72,7 @@ const HEAVENS: [u32; 2] = [BAKE[0], 512];
 const SLICES: u32 = 8;
 /// How many frames the cloud strip is baked over behind the mist, some
 /// columns each: fewer than the mist hides them for.
-const CLOUD_SLICES: u32 = 24;
+const CLOUD_SLICES: u32 = 32;
 /// How far the clouds may drift from the strip's middle before it is.
 const DRIFT: f32 = 0.38;
 /// The sine of the highest elevation the strip holds.
@@ -81,9 +81,11 @@ const STRIP_TOP: f32 = 0.72;
 /// is baked behind it, and it clears from the rim inward in its first.
 const MIST_IN: f32 = 4.0;
 const MIST_OUT: f32 = 5.0;
+/// How long it waits before it starts to, for the bake.
+const MIST_STAYS: f32 = 0.15;
 /// How far out its edge is, at least, while it hides the whole glass: there
 /// it is closed over even where its billows are thinnest (`fs_mist`), for the
-/// first 0.4 s of a stop.
+/// first 0.58 s of a stop.
 const MIST_HIDES: f32 = 1.7;
 
 /// The uniform block (`Params` in the shader).
@@ -1813,7 +1815,7 @@ impl Porthole {
                 smooth(0.0, 0.6 * MIST_OUT, into),
             );
             // The edge, billowing, from past the rim to nothing.
-            let edge = 1.75 - 2.15 * smooth(0.0, MIST_OUT, into);
+            let edge = 1.75 - 2.15 * smooth(MIST_STAYS, MIST_OUT, into);
             (1.0, edge, colour)
         } else {
             (0.0, 0.0, [0.0; 3])

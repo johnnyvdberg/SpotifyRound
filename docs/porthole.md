@@ -25,7 +25,7 @@ twice running:
 | Fog | dawn, morning, night | white-grey | fading out within metres; a lighthouse's beam turning |
 | Moonlit night | night | stars, the moon | the moon's glitter |
 | High latitude | morning to dusk, night | pale, a low sun; the aurora at night | steel-blue; icebergs on the horizon |
-| Sunset landfall | dusk | orange | gold; an island, a ship hull down off it |
+| Sunset landfall | dusk | orange | gold; an island or a coast, a ship hull down off it |
 | Doldrums | midday, afternoon | hazy, fair cumulus | glassy, mirroring the clouds |
 | Starry night | night | no moon; the Milky Way overhead | black |
 | Snow showers | morning to afternoon | grey, low | snow driving past the glass; icebergs |
@@ -77,8 +77,12 @@ stop's weather and position, and each sight as it was first seen. A tap outside 
 - **The heavens.** The gradient, the sun's glow, the clouds and the aurora change too slowly to
   show from one frame to the next, so they are drawn ahead into a wide strip by bearing and
   elevation, a slice of it a frame. The clouds' shapes come from another strip, baked again each
-  stop, some columns a frame, in the 0.4 s that the mist hides all of the glass; the thunderhead is part of it, a column heaped with rounded billows (a
-  cellular pattern, so the light catches each heap) flaring into an anvil.
+  stop, some columns a frame, in the 0.6 s that the mist hides all of the glass
+  (`porthole_clouds.wgsl`). The clouds are volumes: a ray is followed through the layer, and from
+  points in it towards the light, through a small repeating cube of billows and wisps that is baked
+  once. A stop has one of fourteen kinds, its weather's: fair cumulus, towers, streets, bands,
+  lenses, cirrus, a mackerel sky, a few, none, and for thick weather rolls, storm, mammatus and
+  scud; the thunderhead is a volume of its own, domes heaped into a tower under a fibrous anvil.
 - **The sky.** The frame reads the heavens once, and adds the sun's disc, the moon (its face
   baked once, lit for its phase), lightning and the Milky Way. That is baked once, in detail (many
   octaves of noise for its star clouds and dust, and its own faint stars at about a pixel of the
@@ -89,8 +93,9 @@ stop's weather and position, and each sight as it was first seen. A tap outside 
   sights' layer: under every sight, dimmed by the clouds before them, hidden by the moon.
 - **The sea.** Each pixel's view ray meets the sea plane; two layers of a small repeating tile of
   waves, the swell and the chop across it, give its slope, which reflects the heavens, the sun's
-  or moon's glitter and, where it is steep enough for the weather, foam; haze thickens towards
-  the horizon.
+  or moon's glitter and, where it is steep enough for the weather, foam. It ends
+  7 km off, where it curves away, short of where the haze would hide it on a clear day; the waves
+  too small to draw there still tilt it, so it reflects the sky higher up and ends in a line.
 - **The glass.** The sea and the sky are drawn apart, each up to the horizon, and the window's
   rim over them as a thin ring. Raindrops, simulated on the CPU, are a quad each, the scene drawn
   again in it, bent and upside down. The rain's streaks and the snow's flakes are small quads too.
@@ -106,7 +111,9 @@ stop's weather and position, and each sight as it was first seen. A tap outside 
   and its light in the sea. What shines over the sea lies on the same waves the view draws.
   The view reads the layer once, only in the band of the glass the shapes are in, at the point the
   glass bends its pixel to, so drops refract the sights and the mist hides them. The landmarks on
-  the horizon and their reflections are drawn this way too.
+  the horizon and their reflections are drawn this way too, and the coasts: white cliffs, a port
+  city, mountains, islands or a low shore with windmills, at about one stop in three in clear
+  weather (`sights::coast_of`), and at most landfalls.
 
 ## Cost
 
