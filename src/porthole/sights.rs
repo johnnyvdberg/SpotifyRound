@@ -1539,9 +1539,9 @@ fn gulls(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind,
     let n = 3 + (dice.next() * 4.0) as usize;
     for _ in 0..n {
         let centre = [
-            dice.range(-16.0, 16.0),
-            dice.range(2.0, 13.0),
-            dice.range(20.0, 52.0),
+            dice.range(-9.0, 9.0),
+            dice.range(0.5, 7.0),
+            dice.range(14.0, 32.0),
         ];
         let pace = dice.range(0.24, 0.42);
         let [p, q, r] = [(); 3].map(|()| dice.range(0.0, std::f32::consts::TAU));
@@ -1553,10 +1553,10 @@ fn gulls(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind,
             // Dropping towards the water now and then.
             let drop = (age * 0.11 + q).sin().max(0.0).powi(10) * (centre[1] + EYE - 0.6);
             [
-                centre[0] + 8.0 * (a + p).sin() + 3.5 * (a * 2.3 + q).sin()
+                centre[0] + 5.5 * (a + p).sin() + 2.5 * (a * 2.3 + q).sin()
                     - astern * (reach(centre[2]) + 32.0),
-                centre[1] + 1.9 * (a * 1.6 + r).sin() + 0.7 * (a * 3.7 + p).sin() - drop,
-                centre[2] + 7.0 * (a * 0.8 + r).sin() + 2.5 * (a * 1.9 + p).sin(),
+                centre[1] + 1.6 * (a * 1.6 + r).sin() + 0.7 * (a * 3.7 + p).sin() - drop,
+                centre[2] + 4.5 * (a * 0.8 + r).sin() + 2.0 * (a * 1.9 + p).sin(),
             ]
         };
         let climb = (path(age + 0.4)[1] - path(age - 0.2)[1]) / 0.6;
@@ -2326,7 +2326,7 @@ fn albatross(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(K
 /// plunging, spray thrown up where each goes in.
 fn gannets(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let n = 3 + (dice.next() * 4.0) as usize;
-    let centre = [dice.range(-0.4, 0.4), dice.range(30.0, 55.0)];
+    let centre = [dice.range(-0.4, 0.4), dice.range(26.0, 42.0)];
     let centre = [centre[0] * reach(centre[1]), centre[1]];
     for _ in 0..n {
         let radius = dice.range(7.0, 14.0);
@@ -2773,7 +2773,7 @@ pub fn band(shapes: &[Shape; SHAPES], drawn: &[(usize, std::ops::Range<u32>)]) -
     for (kind, range) in drawn {
         // The stars, the farthest, are the first shape, and keep to it.
         let stars = *kind == Kind::Stars as usize;
-        if !stars && (range.start >= MANY || KINDS[*kind].0 != "vs_sight") {
+        if !stars && (range.start >= MANY || !matches!(KINDS[*kind].0, "vs_sight" | "vs_bird")) {
             return [0.0, 2.0];
         }
         let range = if stars { 0..1 } else { range.clone() };

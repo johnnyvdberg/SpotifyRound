@@ -79,16 +79,55 @@ const CLOUD_SLICES: u32 = 32;
 const DRIFT: f32 = 0.38;
 /// The sine of the highest elevation the strip holds.
 const STRIP_TOP: f32 = 0.72;
-/// The glass mists over in the last seconds of a stop, the next stop's sky
-/// is baked behind it, and it clears from the rim inward in its first.
+/// In the last seconds of a stop something comes between the glass and the
+/// view ([`Cover`]), the next stop's sky is baked behind it, and it goes in
+/// its first.
 const MIST_IN: f32 = 4.0;
 const MIST_OUT: f32 = 5.0;
-/// How long it waits before it starts to, for the bake.
-const MIST_STAYS: f32 = 0.15;
-/// How far out its edge is, at least, while it hides the whole glass: there
-/// it is closed over even where its billows are thinnest (`fs_mist`), for the
-/// first 0.58 s of a stop.
-const MIST_HIDES: f32 = 1.7;
+/// How long before the change, and after it, it hides the whole glass: long
+/// enough for the bake.
+const HIDDEN: [f32; 2] = [0.5, 0.62];
+/// Where a wave's line lies clear under the glass and clear over it, field
+/// units, however it laps (`fs_wave`).
+const UNDER: f32 = -1.5;
+const OVER: f32 = 1.5;
+
+/// What hides a change of stop: the weather closing in from the horizon, or
+/// a wave over the glass, how rough (0 a slow swell, 1 a sea slamming on it).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cover {
+    Weather,
+    Wave(f32),
+}
+
+impl Cover {
+    /// As suits the weather going and the one coming.
+    fn between(going: Condition, coming: Condition) -> Self {
+        let any = |of: fn(Condition) -> bool| of(going) || of(coming);
+        if any(Condition::gale) {
+            Cover::Wave(1.0)
+        } else if any(|c| matches!(c, Condition::Fog | Condition::Snow) || c.weather().rain > 0.0) {
+            Cover::Weather
+        } else {
+            Cover::Wave(0.15)
+        }
+    }
+
+    /// How far it is over the view, 0 to 1, `left` seconds before the change
+    /// or `into` after it, whichever is nearer.
+    fn over(self, left: f32, into: f32) -> f32 {
+        // A sea slams on in a second and is off the glass before a swell is.
+        let (comes, goes) = match self {
+            Cover::Wave(rough) if rough > 0.5 => (1.7, 3.8),
+            _ => (MIST_IN - 0.2, MIST_OUT - 0.1),
+        };
+        if left < into {
+            smooth(comes, HIDDEN[0], left)
+        } else {
+            1.0 - smooth(HIDDEN[1], goes, into)
+        }
+    }
+}
 
 /// The uniform block (`Params` in the shader).
 #[repr(C)]
@@ -126,6 +165,7 @@ pub(crate) struct Params {
     scene_look: [f32; 4],
     mist: [f32; 4],
     mist_edge: [f32; 4],
+    wave: [f32; 4],
     shapes: [Shape; sights::SHAPES],
 }
 
@@ -163,9 +203,9 @@ impl Gale {
         while t < HOLD as f32 {
             let peak = waves.range(-0.2, 1.4);
             let age = into - t;
-            if (0.0..3.2).contains(&age) {
-                let level = -1.3 + (peak + 1.3) * smooth(0.0, 0.7, age);
-                green = (level - (level + 1.3) * smooth(1.2, 3.2, age), age);
+            if (0.0..3.8).contains(&age) {
+                let level = UNDER + (peak - UNDER) * smooth(0.0, 0.7, age);
+                green = (level - (level - UNDER) * smooth(1.2, 3.8, age), age);
             }
             t += waves.range(22.0, 42.0);
         }
@@ -899,8 +939,8 @@ struct Pipeline {
 }
 
 /// What a frame is made of, one over another in this order: the sea and the
-/// sky, the rain or the snow, the drops on the glass, the mist over it all,
-/// and the window's rim.
+/// sky, the rain or the snow, the drops on the glass, the mist or a wave
+/// over it all, and the window's rim.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Over {
     Sea,
@@ -909,11 +949,12 @@ enum Over {
     Flakes,
     Drops,
     Mist,
+    Wave,
     Rim,
 }
 
 /// How many flakes of snow are in the air (`vs_flake`).
-const FLAKES: u32 = 9000;
+const FLAKES: u32 = 4200;
 /// The cells `vs_rain` looks for a streak in, and the quads of a ring round
 /// the glass (`ring` in the shader).
 const STREAKS: u32 = 338 * 12;
@@ -1092,6 +1133,7 @@ impl Pipeline {
             (self.condition == Condition::Snow, Over::Flakes, any),
             (self.drops, Over::Drops, wet),
             (self.mist, Over::Mist, any),
+            (self.mist || self.events == 2, Over::Wave, any),
             (true, Over::Rim, any),
         ]
         .into_iter()
@@ -1395,6 +1437,7 @@ impl Porthole {
                     Over::Rain => ("vs_rain", "fs_rain"),
                     Over::Drops => ("vs_drop", "fs_drop"),
                     Over::Mist => ("vs_mist", "fs_mist"),
+                    Over::Wave => ("vs_wave", "fs_wave"),
                     Over::Flakes => ("vs_flake", "fs_flake"),
                 };
                 crate::lens::Overlay {
@@ -1542,7 +1585,7 @@ impl Porthole {
         let seed = self.seed.unwrap_or(0);
         // How far the clouds have drifted (`params` holds it in `strip.x`).
         let drift = params.strip[0];
-        let hidden = params.mist[3] >= 1.0 && params.mist_edge[0] >= MIST_HIDES;
+        let hidden = params.mist[3] >= 1.0;
         let first = self.sky.is_none();
         let mut sky = self
             .sky
@@ -1627,12 +1670,17 @@ impl Porthole {
         let drops = self.glass.drops.len().min(params.drops.len()) as u32;
         let over: Vec<(usize, u32)> = with
             .iter()
-            .filter(|(what, _)| *what != Over::Rain || params.rain[0] > 0.0)
+            .filter(|(what, _)| match what {
+                Over::Rain => params.rain[0] > 0.0,
+                Over::Mist => params.wave[1] == 0.0,
+                Over::Wave => params.green[0] > UNDER,
+                _ => true,
+            })
             .map(|(what, at)| match what {
                 Over::Rain => (*at, STREAKS),
                 Over::Flakes => (*at, FLAKES),
                 Over::Drops => (*at, drops),
-                Over::Sea | Over::Sky | Over::Mist | Over::Rim => (*at, RING),
+                Over::Sea | Over::Sky | Over::Mist | Over::Wave | Over::Rim => (*at, RING),
             })
             .collect();
         let shot = crate::lens::Shot {
@@ -1805,35 +1853,60 @@ impl Porthole {
         } else {
             Gale::none()
         };
-        // Green water washes the drops off the glass under it.
-        let level = gale.green.0;
-        if level > -1.2 {
+        // What hides the change of stop: before it as of the light going,
+        // after it turning to the light come.
+        let left = HOLD as f32 - into;
+        let near = left < MIST_IN || into < MIST_OUT;
+        let (going, coming) = if left < into {
+            (condition, Self::condition_of(seed, stop + 1))
+        } else {
+            (Self::condition_of(seed, stop - 1), condition)
+        };
+        let cover = Cover::between(going, coming);
+        let covered = if near { cover.over(left, into) } else { 0.0 };
+        let mist_colour = if near && into < left {
+            let before = going.weather();
+            let was = Light::new(sun_elevation, moon_elevation, before, before.overcast);
+            mix3(
+                Self::mist_colour(&was),
+                Self::mist_colour(&light),
+                smooth(0.0, 0.6 * MIST_OUT, into),
+            )
+        } else {
+            Self::mist_colour(&light)
+        };
+        // The wave over the glass, that one or the gale's: its line, how
+        // long since it came, how rough it is, and whether it runs off.
+        let mut wave = (gale.green.0, gale.green.1, 1.0);
+        let mut drains = smooth(1.2, 1.9, gale.green.1);
+        if let (Cover::Wave(rough), true) = (cover, covered > 0.0) {
+            let line = UNDER + (OVER - UNDER) * covered;
+            if line > wave.0 {
+                let since = if left < into {
+                    MIST_IN - left
+                } else {
+                    MIST_IN + into
+                };
+                wave = (line, (since - 2.3).max(0.0), rough);
+                drains = if left < into {
+                    0.0
+                } else {
+                    smooth(HIDDEN[1], HIDDEN[1] + 0.8, into)
+                };
+            }
+        }
+        // It washes the drops off the glass under it.
+        let level = wave.0;
+        if level > UNDER {
             self.glass.drops.retain(|d| d.at[1] > level + 0.04);
         }
         let drops = self.glass.uniforms();
-        // The mist over the glass at the change of stop: coming over it
-        // evenly before, its colour the light's of the condition going;
-        // clearing from the rim inward after, its colour turning to the
-        // light's of the condition come.
-        let left = HOLD as f32 - into;
-        let (mist_level, mist_edge, mist_colour) = if left < MIST_IN {
-            (smooth(MIST_IN, 0.5, left), 9.0, Self::mist_colour(&light))
-        } else if into < MIST_OUT {
-            let before = Self::condition_of(seed, stop - 1).weather();
-            let going = Light::new(sun_elevation, moon_elevation, before, before.overcast);
-            let colour = mix3(
-                Self::mist_colour(&going),
-                Self::mist_colour(&light),
-                smooth(0.0, 0.6 * MIST_OUT, into),
-            );
-            // The edge, billowing, from past the rim to nothing.
-            let edge = 1.75 - 2.15 * smooth(MIST_STAYS, MIST_OUT, into);
-            (1.0, edge, colour)
+        let misted = covered > 0.0;
+        let weathered = if cover == Cover::Weather {
+            covered
         } else {
-            (0.0, 0.0, [0.0; 3])
+            0.0
         };
-        let misted = mist_level > 0.0 && mist_edge > -0.4;
-        let veiled = if mist_edge > 2.0 { mist_level } else { 0.0 };
         // The stars fade out before the mist comes and in after it has gone.
         let stars_through_mist =
             smooth(MIST_IN, MIST_IN + 3.0, left).min(smooth(MIST_OUT, MIST_OUT + 3.0, into));
@@ -1846,7 +1919,7 @@ impl Porthole {
             moon: moon_shown,
             stars: stars_shown && !misted,
             drops: weather.rain > 0.0 && !self.glass.drops.is_empty(),
-            events: if level > -1.2 {
+            events: if gale.green.0 > UNDER {
                 2
             } else {
                 u32::from(gale.bolt + gale.flash > 0.0)
@@ -2012,8 +2085,8 @@ impl Porthole {
             // half as steep again.
             waves: [
                 // Smoothed over as the mist comes, which hides what is small.
-                4.0 * swell / long * (1.0 - 0.75 * veiled),
-                4.0 * chop / short * (1.0 - 0.9 * veiled),
+                4.0 * swell / long * (1.0 - 0.75 * weathered),
+                4.0 * chop / short * (1.0 - 0.9 * weathered),
                 1.0 / (long * 3.0),
                 1.0 / (short * 3.0),
             ],
@@ -2028,8 +2101,8 @@ impl Porthole {
             ],
             drops,
             green: [
-                gale.green.0,
-                gale.green.1,
+                wave.0,
+                wave.1,
                 (sea % 1000.0) as f32,
                 (gale.points.len() - 1) as f32,
             ],
@@ -2044,17 +2117,28 @@ impl Porthole {
                 look.lamps,
                 (sea % 9000.0) as f32,
             ],
-            mist: [mist_colour[0], mist_colour[1], mist_colour[2], mist_level],
+            mist: [
+                mist_colour[0],
+                mist_colour[1],
+                mist_colour[2],
+                if covered >= 1.0 { 1.0 } else { weathered },
+            ],
             mist_edge: [
-                mist_edge,
+                0.0,
                 band[0],
                 band[1],
-                // Within this it is solid, its ragged edge too.
-                if mist_level > 0.998 {
-                    mist_edge - 0.72
+                // Nothing is drawn behind it while it hides it all.
+                if covered >= 1.0 { 1.03 } else { 0.0 },
+            ],
+            wave: [
+                wave.2,
+                if matches!(cover, Cover::Wave(_)) {
+                    1.0
                 } else {
                     0.0
                 },
+                drains,
+                0.0,
             ],
         }
     }
@@ -2370,11 +2454,10 @@ impl Porthole {
                 let (before, after) = (conditions[k].weather(), conditions[k + 1].weather());
                 let label = format!("{} · changing to {}, {clouds:?}", before.name, after.name);
                 let change = (k + 1) as f64 * HOLD;
-                // The mist half come over the glass, and half gone from it:
-                // the view still drawn, through the beads.
-                out.push(moment(format!("{label} · misting"), change - 2.25));
+                // What hides it half come over the glass, and half gone.
+                out.push(moment(format!("{label} · misting"), change - 1.1));
                 out.push(moment(label.clone(), change - 0.5));
-                out.push(moment(format!("{label} · clearing"), change + 2.5));
+                out.push(moment(format!("{label} · clearing"), change + 2.2));
             }
         }
         if let Some(at) = aurora {

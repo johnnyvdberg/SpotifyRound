@@ -67,8 +67,8 @@ struct Params {
     // Drops on the glass: middle, radius and the trail it has left above
     // it, field units.
     drops: array<vec4<f32>, 64>,
-    // Green water over the glass: its line's height (field units), how
-    // long it has been over (seconds), seconds (wrapping), and the bolt's
+    // A wave over the glass: its line's height (field units), how
+    // long since it came (seconds), seconds (wrapping), and the bolt's
     // segments; the lightning:
     // the bolt's brightness, the flash's, and the bolt's bearing span.
     green: vec4<f32>,
@@ -81,12 +81,17 @@ struct Params {
     beacon: vec4<f32>,
     // The first column of the heavens drawn this frame; the aurora's strength, how much ships' lamps show, seconds.
     scene_look: vec4<f32>,
-    // The mist over the glass at a change of stop: its colour and how
-    // thick; the radius it has cleared back to from the rim, then the band
+    // At a change of stop, and in a wave: the light there is; how far the
+    // weather has closed in, 1 when nothing of the view shows; the band
     // of the glass the sight layer's shapes are in: its middle and half its
-    // height (less than nothing when there are none).
+    // height (less than nothing when there are none), from y; and the radius
+    // within which nothing is drawn of the sea and the sky.
     mist: vec4<f32>,
     mist_edge: vec4<f32>,
+    // The wave over the glass (`green` has its line): how rough it is;
+    // whether a wave hides the change of stop, not the weather; how far it
+    // is running off.
+    wave: vec4<f32>,
     // The shapes drawn into the sight layer (`porthole_sights.wgsl`).
     shapes: array<Shape, SHAPES>,
 };
@@ -321,7 +326,7 @@ fn vs_flake(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) 
     let h = hash22(vec2<f32>(f32(i), 3.7));
     let g = hash22(vec2<f32>(11.3, f32(i)));
     // How far off: more of them the further, as more of the air is seen.
-    let z = 1.8 + 48.0 * pow(h.x, 1.45);
+    let z = 1.8 + 34.0 * pow(h.x, 1.3);
     // What of the air is in view there, half its width and half its height,
     // which it crosses over and over; metres a second along and down, no two
     // alike, and swirling.
@@ -342,11 +347,11 @@ fn vs_flake(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) 
     let ahead = at.z * c + at.y * s;
     let q = vec2<f32>(at.x, at.y * c - at.z * s) / (ahead * u.optics.x);
     // Its radius there. None is drawn under a pixel wide, but fainter.
-    let real = (0.009 + 0.011 * fract(g.y * 7.3)) / (ahead * u.optics.x);
-    let least = 1.1 * u.frame.w;
+    let real = (0.012 + 0.013 * fract(g.y * 7.3)) / (ahead * u.optics.x);
+    let least = 1.4 * u.frame.w;
     let size = max(real, least);
     let faint = min(real / least, 1.0);
-    let far = smoothstep(4.0, 55.0, z);
+    let far = smoothstep(4.0, 45.0, z);
     // Out of what is sharp close by the glass.
     let near = smoothstep(5.0, 1.8, z);
     let corner = (quad_corner(index) * 2.0 - 1.0) * 1.35;
@@ -626,7 +631,7 @@ fn sea(d: vec3<f32>) -> Sea {
     if (gale()) {
         // Foam blown into long streaks down the wind, over the backs of
         // the waves; lost in the mist as it comes over them.
-        let clear = 1.0 - smoothstep(0.2, 0.5, u.mist.w) * step(2.0, u.mist_edge.x);
+        let clear = 1.0 - smoothstep(0.2, 0.5, u.mist.w);
         // Nor any so far off that the foam fades out.
         if (clear * far_big > 0.06) {
             let streak = wave_tile(at * vec2<f32>(0.08, 0.6) * u.waves.w + u.wave_shift.zw * 0.3);
@@ -719,6 +724,8 @@ fn round_glass(p: vec2<f32>) -> vec4<f32> {
 // the line, and the sky over it, so no pixel is missed between them.
 fn part(index: u32, i: u32, sea: bool) -> vec4<f32> {
     var q = level(ring(index, i, max(u.mist_edge.w - 0.02, 0.0), 1.003));
+    // Nor any under a wave, where its water lets nothing through.
+    q.y = max(q.y, u.green.x - 0.75);
     let horizon = -u.view.w / (u.view.z * u.optics.x);
     let line = horizon + select(0.0, 2.0 * u.frame.w, sea);
     if ((q.y > line) == sea) {
@@ -940,40 +947,6 @@ fn drop_at(p: vec2<f32>, drop: vec4<f32>) -> Drop {
     );
 }
 
-// Green water's line over the glass at `x`, field units.
-fn green_line(x: f32) -> f32 {
-    let t = u.green.z;
-    return u.green.x + 0.04 * sin(x * 7.0 + t * 5.0) + 0.02 * sin(x * 19.0 - t * 8.0);
-}
-
-// Green water over the glass: below its frothing line the view is under
-// the sea, dim and green, lighter towards the surface with the light
-// rippling through it, bubbles rising. `depth` is how far under the line.
-fn green_water(col: vec3<f32>, p: vec2<f32>, depth: f32) -> vec3<f32> {
-    if (depth < -0.06) {
-        return col;
-    }
-    let t = u.green.z;
-    let light = u.foam.rgb;
-    // Lighter just under the surface, falling off into the deep.
-    let shallow = exp(-max(depth, 0.0) * 2.2);
-    let ripple = 0.5 + 0.25 * sin(p.x * 9.0 + depth * 5.0 + t * 1.3) + 0.25 * sin(p.x * 4.0 - depth * 7.0 - t * 0.9);
-    let sea = vec3<f32>(0.06, 0.2, 0.15) * light.g * 1.6 * (0.25 + 0.75 * shallow) * (0.8 + 0.4 * ripple);
-    var below = mix(col * 0.3, sea, 0.8);
-    // Bubbles: a few cells of a coarse grid hold one, rising and swaying.
-    let rise = p + vec2<f32>(0.02 * sin(p.y * 13.0 + t * 3.0), -u.green.y * 0.35);
-    let grid = rise * 11.0;
-    let h = hash22(floor(grid));
-    let q = fract(grid) - 0.2 - 0.6 * h;
-    let size = 0.05 + 0.12 * h.y;
-    let ring = smoothstep(size, size * 0.6, length(q)) - 0.6 * smoothstep(size * 0.7, size * 0.3, length(q));
-    below += light * 0.35 * step(0.55, h.x) * ring * shallow;
-    // The froth along the line.
-    let froth = exp(-depth * depth / 0.0009) * (0.7 + 0.15 * sin(p.x * 23.0 + t * 4.0) + 0.15 * sin(p.x * 41.0 - t * 3.0));
-    below = mix(below, light, clamp(froth, 0.0, 1.0));
-    return mix(col, below, smoothstep(-0.06, -0.01, depth));
-}
-
 // Rain falling outside: thin slanted streaks, fast, one here and there in a
 // grid that falls with them; each a quad laid over the frame
 // (`porthole::STREAKS` cells of the grid).
@@ -995,7 +968,7 @@ fn vs_rain(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
     let q = (cell + side - vec2<f32>(0.0, fallen)) / RAIN_GRID;
     let p = vec2<f32>(u.rain.z * q.x - u.rain.w * q.y, u.rain.w * q.x + u.rain.z * q.y);
     // Nor any past the rim, or behind green water.
-    let shown = h >= 1.0 - 0.06 * u.rain.x && dot(p, p) < 1.5 && p.y > u.green.x - 0.1;
+    let shown = h >= 1.0 - 0.06 * u.rain.x && dot(p, p) < 1.5 && p.y > u.green.x - 0.5;
     var out: Streak;
     out.across = side.x * 2.0 - 1.0;
     out.position = select(vec4<f32>(0.0), vec4<f32>(p * u.frame.z / u.frame.xy, 0.0, 1.0), shown);
@@ -1070,13 +1043,13 @@ struct MistVarying {
     @location(1) @interpolate(linear) out_: vec3<f32>,
 };
 
-// The mist over the glass: a milky veil in soft billows that drift, thick
-// here and thin there, lit through by the sun or the moon behind it; laid
-// over the frame and all that is drawn on it. A fan of quads
-// (`porthole::RING`) no wider than the mist is.
+// The weather closing in at a change of stop, and drawing off again: a bank
+// of it standing on the horizon, growing up the sky and coming in over the
+// sea till it is all there is; in soft billows blown along, lit through by
+// the sun or the moon behind it. A fan of quads (`porthole::RING`).
 @vertex
 fn vs_mist(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> MistVarying {
-    let p = ring(index, i, 0.0, min(u.mist_edge.x + 0.25, 1.0));
+    let p = ring(index, i, 0.0, 1.0);
     return MistVarying(round_glass(p), encode(u.mist.rgb).rgb, way(p));
 }
 
@@ -1084,24 +1057,96 @@ fn vs_mist(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -
 fn fs_mist(in: MistVarying) -> @location(0) vec4<f32> {
     let p = field_position(in.position.xy, u.frame);
     let t = u.scene_look.w;
-    // Two depths of it, drifting apart.
-    let far = billows(p * 0.31 + vec2<f32>(t * 0.006, t * 0.002));
-    let near = billows(p * 0.62 + vec2<f32>(-t * 0.009, t * 0.005) + far.x * 0.12);
+    // Two depths of it, the nearer blown by faster.
+    let far = billows(p * 0.31 + vec2<f32>(t * 0.014, t * 0.002));
+    let near = billows(p * 0.62 + vec2<f32>(t * 0.036, t * 0.005) + far.x * 0.12);
     let body = far.x * 0.6 + near.x * 0.4;
-    // How much of it there is here, evenly before a stop; after it, drawn
-    // back to its middle, its edge as wide as half the glass.
-    let r = length(p) + 0.5 * (body - 0.5);
-    let much = u.mist.w * (1.0 - smoothstep(u.mist_edge.x - 0.45, u.mist_edge.x + 0.1, r));
-    // The deeper it lies the less comes through; closed over at its height,
-    // for the weather to change behind it.
-    let cover = 1.0 - exp(-2.3 * much * (0.3 + 1.4 * body)) * (1.0 - smoothstep(0.3, 1.0, much));
+    let much = u.mist.w;
+    let away = 1.0 / dot(in.out_, in.out_);
+    let up = in.out_.y * sqrt(away);
+    // How far off the horizon it has come here, ragged; and how thick.
+    let off = select(-1.9 * up, 1.7 * up, up > 0.0);
+    let edge = much * 2.0 - 0.35 + (body - 0.5) * 0.6;
+    let bank = smoothstep(edge + 0.24, edge - 0.24, off) * smoothstep(0.0, 0.15, much);
+    let thick = 1.0 - exp(-(1.2 + 5.0 * much) * (0.35 + body));
+    let cover = mix(bank * thick, 1.0, smoothstep(0.90, 0.99, much));
     let towards = max(dot(in.out_, u.light.xyz), 0.0);
-    let two = towards * towards / dot(in.out_, in.out_);
+    let two = towards * towards * away;
     let through = two * two;
     let glow = u.light.w * (0.18 * through + 0.4 * through * through * through * through);
-    let lit = 0.92 + 0.42 * (body - 0.5) + glow;
+    let lit = 0.92 + 0.55 * (body - 0.5) + glow;
     // Near enough the encoding of it.
     return vec4<f32>(in.colour * sqrt(lit), cover);
+}
+
+// The sea over the glass: a storm's now and then, and at a change of stop
+// the one that hides it (`porthole::Wave`). Under its line, which laps along
+// the glass as the horizon lies, the light comes down from the surface in
+// shafts and loses its red first, then its green; foam breaks up under the
+// line, and where it struck the water is white and clears; bubbles rise.
+// Over the line it leaves a film, running down in streaks, and beads.
+@vertex
+fn vs_wave(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
+    return Varying(round_glass(ring(index, i, 0.0, 1.0)));
+}
+
+@fragment
+fn fs_wave(in: Varying) -> @location(0) vec4<f32> {
+    let q = level(field_position(in.position.xy, u.frame));
+    let t = u.green.z;
+    let since = u.green.y;
+    let rough = u.wave.x;
+    let drains = u.wave.z;
+    // By night there is a little left of it.
+    let light = u.mist.rgb + vec3<f32>(0.006, 0.012, 0.014);
+    let swell = wave_tile(vec2<f32>(q.x * 0.13 + t * 0.045, 0.37 + t * 0.017)).w;
+    let chop = wave_tile(vec2<f32>(q.x * 0.41 - t * 0.08, 0.71 + t * 0.03)).w;
+    let depth = u.green.x + (swell - 0.45) * mix(0.30, 0.55, rough) + (chop - 0.45) * mix(0.07, 0.22, rough) - q.y;
+    // Its foam and its murk: heaps of it, turning over as they rise.
+    let heaps = billows(q * 0.42 + vec2<f32>(t * 0.031, -since * 0.10)).x;
+    let lace = wave_tile(q * vec2<f32>(0.62, 0.80) + vec2<f32>(-t * 0.040, -since * 0.13) + heaps * 0.10);
+    if (depth < 0.0) {
+        // Above it: spray thrown up ahead of it as it comes; and as it goes
+        // the glass still running.
+        let over = -depth;
+        let spray = smoothstep(0.50, 0.72, lace.z * 0.30 + lace.w * 0.75) * exp(-over * 7.0) * rough * (1.0 - drains);
+        let run = wave_tile(vec2<f32>(q.x * 0.95 + 0.03 * sin(q.y * 9.0), 0.21 + q.y * 0.07 + t * 0.016)).w;
+        let film = smoothstep(0.42, 0.74, run) * exp(-over * 1.5) * drains;
+        let lip = exp(-over * over * 9000.0);
+        let cover_ = clamp(spray * 0.8 + film * 0.45 + lip * 0.5, 0.0, 1.0);
+        return vec4<f32>(encode(light * vec3<f32>(0.86, 0.95, 0.96)).rgb, cover_);
+    }
+    // What light is left of it, by colour.
+    let left = exp(-depth * vec3<f32>(3.4, 1.35, 1.05));
+    let shaft = wave_tile(vec2<f32>(q.x * 0.30 + q.y * 0.13 + t * 0.011, t * 0.019)).w;
+    let shine = smoothstep(0.38, 0.80, shaft) * exp(-depth * 1.0);
+    var water = vec3<f32>(0.006, 0.050, 0.068) + vec3<f32>(0.13, 0.30, 0.29) * left + vec3<f32>(0.05, 0.17, 0.16) * shine;
+    water *= 0.72 + 0.56 * heaps;
+    // White where it is full of air: under the line, and all of it where it
+    // has just struck.
+    let struck = rough * exp(-since * 0.85) * exp(-depth * 0.25);
+    let airy = clamp(0.95 * struck + 0.72 * exp(-depth * 7.5) + 0.10, 0.0, 1.0);
+    let foam = smoothstep(0.98 - airy, 1.32 - airy, heaps * 0.50 + lace.w * 0.55);
+    let white = mix(vec3<f32>(0.34, 0.62, 0.62), vec3<f32>(0.86, 0.96, 0.96), exp(-depth * 5.0) * 0.8 + 0.2 * struck);
+    water = mix(water, white * (0.78 + 0.35 * lace.z), foam * 0.92);
+    // Bubbles, large and few, small and many, swaying up.
+    for (var k = 0; k < 2; k++) {
+        let scale = select(17.0, 8.0, k == 0);
+        let sway = 0.018 * sin(q.y * 11.0 + t * 2.3 + f32(k) * 2.0);
+        let at = vec2<f32>(q.x + sway, q.y - t * select(0.16, 0.27, k == 0)) * scale;
+        let h = hash22(floor(at) + f32(k) * 31.0);
+        let size = 0.05 + 0.16 * h.y * h.y;
+        let o = (fract(at) - 0.25 - 0.5 * h.yx) / size;
+        let r = length(o);
+        let edge = smoothstep(0.62, 0.92, r) * smoothstep(1.06, 0.94, r);
+        let glint = exp(-dot(o - vec2<f32>(-0.32, 0.42), o - vec2<f32>(-0.32, 0.42)) * 14.0);
+        let there = step(0.80 - 0.25 * struck - 0.12 * rough, h.x) * (0.35 + 0.65 * exp(-depth * 0.9));
+        water += vec3<f32>(0.42, 0.62, 0.60) * (edge * (0.30 + 0.35 * o.y) + glint * 0.9) * there;
+    }
+    // The line itself, where the water climbs the glass a little.
+    water += vec3<f32>(0.55, 0.62, 0.60) * exp(-depth * depth * 9000.0) * 0.6;
+    let thick = min(0.62 + depth * 1.7, 1.0);
+    return vec4<f32>(encode(light * water).rgb, max(thick, foam * 0.95));
 }
 
 // The billows at `at` (tile units), baked (`fs_bake_mist`).
@@ -1123,24 +1168,10 @@ fn glass(p: vec2<f32>, drop: Drop, which: i32) -> vec4<f32> {
         bent += drop.bend;
     }
     var col: vec3<f32>;
-    let green = gale() && (EVENTS & 2u) != 0u;
-    var depth = -1.0;
-    if (green) {
-        depth = green_line(p.x) - p.y;
-    }
-    if (depth > 0.0) {
-        // Under green water only a sixteenth of the view comes through: its
-        // light, without what is in it.
-        col = u.horizon.rgb;
-    } else {
-        col = sighted(view_at(bent, which), bent);
-    }
+    col = sighted(view_at(bent, which), bent);
     if (rain_shown()) {
         // The wet glass dulls what is behind it.
         col = mix(col, u.horizon.rgb, 0.12 * u.rain.x);
-    }
-    if (green) {
-        col = green_water(col, p, depth);
     }
     if (DROPS) {
         col = col * drop.shade + u.cloud_lit.rgb * 0.6 * drop.shine;
