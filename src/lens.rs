@@ -616,10 +616,25 @@ impl Lens {
     /// rectangle of the bake texture, keeping the rest, without waiting for
     /// the GPU. Frames drawn after it read it.
     pub fn bake(&self, gpu: &Graphics, uniforms: &[u8], part: usize) {
+        self.bake_slices(gpu, uniforms, part, 0..1, 1);
+    }
+
+    /// As [`Lens::bake`], but only the columns `slices` of the part's
+    /// rectangle cut in `of`: for a part too dear to draw in one frame.
+    pub fn bake_slices(
+        &self,
+        gpu: &Graphics,
+        uniforms: &[u8],
+        part: usize,
+        slices: std::ops::Range<u32>,
+        of: u32,
+    ) {
         let Some(bake) = &self.bake else {
             return;
         };
         let (pipeline, [x, y, width, height]) = &bake.parts[part];
+        let from = width * slices.start / of;
+        let to = width * slices.end / of;
         gpu.queue.write_buffer(&self.uniforms, 0, uniforms);
         let mut encoder = gpu
             .device
@@ -643,7 +658,7 @@ impl Lens {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_scissor_rect(*x, *y, *width, *height);
+            pass.set_scissor_rect(x + from, *y, to - from, *height);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bake.group, &[]);
             pass.draw(0..3, 0..1);

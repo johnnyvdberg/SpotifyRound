@@ -71,7 +71,7 @@ stop's weather and position, and each sight as it was first seen. A tap outside 
 - **The heavens.** The gradient, the sun's glow, the clouds and the aurora change too slowly to
   show from one frame to the next, so they are drawn ahead into a wide strip by bearing and
   elevation, a slice of it a frame. The clouds' shapes come from another strip, baked again each
-  stop and as they drift; the thunderhead is part of it, a column heaped with rounded billows (a
+  stop, some columns a frame, in the 0.4 s that the mist hides all of the glass; the thunderhead is part of it, a column heaped with rounded billows (a
   cellular pattern, so the light catches each heap) flaring into an anvil.
 - **The sky.** The frame reads the heavens once, and adds the sun's disc, the moon (its face
   baked once, lit for its phase), lightning and the Milky Way. That is baked once, in detail (many
