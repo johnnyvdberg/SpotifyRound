@@ -250,18 +250,18 @@ fn fs_sight_scenery(in: SightVarying) -> @location(0) vec4<f32> {
 
 // A coast far off along the horizon, at `o` radians along it from its middle
 // and elevation `e` (its sine): its colour and how much of the pixel it
-// covers. `a`: the bearing of its middle, half its width, its height as the
-// sine of elevation, which kind (`sights::Coast`); `b`: a seed, the haze
+// covers; `kind`: `sights::Coast`; `image`: whether it is for the sea, which
+// breaks up what is fine. `a`: the bearing of its middle, half its
+// width, its height as the sine of elevation; `b`: a seed, the haze
 // between, seconds, whether snow lies on it; `c`: how much of it shows, how
 // far down its image reaches, in its heights.
-fn coast(s: Shape, o: f32, e: f32) -> vec4<f32> {
+fn coast(s: Shape, kind: i32, o: f32, e: f32, image: bool) -> vec4<f32> {
     let x = o / s.a.y;
     if (abs(x) >= 1.0) {
         return vec4<f32>(0.0);
     }
     let pixel = u.frame.w * u.optics.x;
     let n = s.b.x;
-    let kind = i32(s.a.w + 0.5);
     let tall = s.a.z;
     let night = u.scene_look.z;
     let side = sign(u.light.x - s.a.x);
@@ -384,6 +384,11 @@ fn coast(s: Shape, o: f32, e: f32) -> vec4<f32> {
             return vec4<f32>(0.0);
         }
         let near = e < fore;
+        if (image) {
+            let ground = select(vec3<f32>(0.34, 0.35, 0.33) + 0.3 * s.b.w * e / tall, vec3<f32>(0.17, 0.22, 0.14), near);
+            let seen_ = mix(ground * (shade * 0.6 + lit * 0.35), u.horizon.rgb, select(mix(between, 1.0, 0.3), between, near));
+            return vec4<f32>(seen_, 1.0);
+        }
         // Their faces, spurs and gullies running down off the crest.
         let down = (top - e) * 9.0;
         let face = wave_tile(vec2<f32>(o * 5.5 + down * 0.35, down * 0.5 + n));
@@ -476,21 +481,51 @@ fn coast(s: Shape, o: f32, e: f32) -> vec4<f32> {
     return vec4<f32>(mix(colour, u.horizon.rgb, haze) * shown + lamps * (1.0 - 0.5 * haze), shown);
 }
 
-@fragment
-fn fs_sight_coast(in: SightVarying) -> @location(0) vec4<f32> {
+// It at a pixel, or its image in the sea: broken into bands and drawn out by
+// the swell; the rougher the sea, the less of it. Each kind has a pipeline of
+// its own, with nothing of the others in it.
+fn coast_seen(in: SightVarying, kind: i32) -> vec4<f32> {
     let s = u.shapes[in.index];
     let d = ray(field_position(in.position.xy, u.frame));
-    let o = atan2(d.x, d.z) - s.a.x;
-    if (d.y >= 0.0) {
-        return coast(s, o, d.y) * s.c.x;
+    var o = bearing(d) - s.a.x;
+    var e = d.y;
+    var much = s.c.x;
+    var water = 0.0;
+    if (d.y < 0.0) {
+        let t = wave_tile(vec2<f32>(o * 6.0, d.y * 120.0) + u.wave_shift.zw);
+        let tilt = t.xy * (0.02 + u.waves.y) * vec2<f32>(0.3, 0.6);
+        o += tilt.x;
+        e = max(-d.y * 0.75 + tilt.y, 0.0);
+        much *= mix(0.6, 0.12, smoothstep(0.02, 0.25, u.waves.y)) * (0.5 + 0.8 * t.w) * smoothstep(s.c.y, 0.4 * s.c.y, -d.y / s.a.z);
+        water = 0.25;
     }
-    // Its image, broken into bands and drawn out by the swell; the rougher
-    // the sea, the less of it.
-    let t = wave_tile(vec2<f32>(o * 6.0, d.y * 120.0) + u.wave_shift.zw);
-    let tilt = t.xy * (0.02 + u.waves.y) * vec2<f32>(0.3, 0.6);
-    let shape = coast(s, o + tilt.x, max(-d.y * 0.75 + tilt.y, 0.0));
-    let much = mix(0.6, 0.12, smoothstep(0.02, 0.25, u.waves.y)) * (0.5 + 0.8 * t.w) * smoothstep(s.c.y, 0.4 * s.c.y, -d.y / s.a.z);
-    return vec4<f32>(mix(shape.rgb, u.water.rgb * shape.a, 0.25), shape.a) * much * s.c.x;
+    let shape = coast(s, kind, o, e, d.y < 0.0);
+    return vec4<f32>(mix(shape.rgb, u.water.rgb * shape.a, water), shape.a) * much;
+}
+
+@fragment
+fn fs_sight_cliffs(in: SightVarying) -> @location(0) vec4<f32> {
+    return coast_seen(in, 0);
+}
+
+@fragment
+fn fs_sight_port(in: SightVarying) -> @location(0) vec4<f32> {
+    return coast_seen(in, 1);
+}
+
+@fragment
+fn fs_sight_mountains(in: SightVarying) -> @location(0) vec4<f32> {
+    return coast_seen(in, 2);
+}
+
+@fragment
+fn fs_sight_islands(in: SightVarying) -> @location(0) vec4<f32> {
+    return coast_seen(in, 3);
+}
+
+@fragment
+fn fs_sight_lowland(in: SightVarying) -> @location(0) vec4<f32> {
+    return coast_seen(in, 4);
 }
 
 // A bird (`b`: the flap, -1 down to 1 up; the cosine and sine of its bank;

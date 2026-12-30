@@ -44,7 +44,11 @@ pub enum Kind {
     Ash,
     Volcano,
     Ember,
-    Coast,
+    Cliffs,
+    Port,
+    Mountains,
+    Islands,
+    Lowland,
     Scenery,
     Town,
     Shine,
@@ -70,7 +74,7 @@ pub enum Kind {
 }
 
 /// Each kind's vertex and fragment entry points, in [`Kind`]'s order.
-pub const KINDS: [(&str, &str); 35] = [
+pub const KINDS: [(&str, &str); 39] = [
     ("vs_star", "fs_sight_star"),
     ("vs_sight", "fs_sight_comet"),
     ("vs_sight", "fs_sight_eclipse"),
@@ -83,7 +87,11 @@ pub const KINDS: [(&str, &str); 35] = [
     ("vs_sight", "fs_sight_ash"),
     ("vs_sight", "fs_sight_volcano"),
     ("vs_sight", "fs_sight_ember"),
-    ("vs_sight", "fs_sight_coast"),
+    ("vs_sight", "fs_sight_cliffs"),
+    ("vs_sight", "fs_sight_port"),
+    ("vs_sight", "fs_sight_mountains"),
+    ("vs_sight", "fs_sight_islands"),
+    ("vs_sight", "fs_sight_lowland"),
     ("vs_sight", "fs_sight_scenery"),
     ("vs_sight", "fs_sight_town"),
     ("vs_sight", "fs_sight_shine"),
@@ -2569,8 +2577,7 @@ fn bottle(age: f32, length: f32, t: f32, dice: &mut Dice, eye: &Eye, out: &mut V
     }
 }
 
-/// The coasts that may lie along the horizon (`coast` in the shader, in this
-/// order).
+/// The coasts that may lie along the horizon (`coast` in the shader).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Coast {
     Cliffs,
@@ -2588,6 +2595,17 @@ impl Coast {
         Self::Islands,
         Self::Lowland,
     ];
+
+    /// The shape it is.
+    pub fn kind(self) -> Kind {
+        match self {
+            Self::Cliffs => Kind::Cliffs,
+            Self::Port => Kind::Port,
+            Self::Mountains => Kind::Mountains,
+            Self::Islands => Kind::Islands,
+            Self::Lowland => Kind::Lowland,
+        }
+    }
 
     /// What the logbook calls it.
     pub fn words(self) -> &'static str {
@@ -2676,7 +2694,7 @@ pub fn coast(
             0.5 * (right - left).abs() + spare,
             0.5 * (top[1] - foot[1]).abs() + spare,
         ],
-        [bearing, half, height, coast as u32 as f32],
+        [bearing, half, height, 0.0],
         [
             dice.next(),
             // Never quite lost in it.
@@ -2911,7 +2929,8 @@ mod tests {
         for (kind, entry) in [
             (Kind::Comet, "fs_sight_comet"),
             (Kind::Burst, "fs_sight_burst"),
-            (Kind::Coast, "fs_sight_coast"),
+            (Kind::Cliffs, "fs_sight_cliffs"),
+            (Kind::Lowland, "fs_sight_lowland"),
             (Kind::Lighthouse, "fs_sight_lighthouse"),
             (Kind::Arm, "fs_sight_arm"),
             (Kind::Streak, "fs_sight_streak"),

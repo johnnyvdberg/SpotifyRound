@@ -2068,13 +2068,10 @@ impl Porthole {
         let coast = self.coast.and_then(|coast| {
             let seed = self.seed.unwrap_or(0);
             let snow = self.condition == Condition::HighLatitude;
-            sights::coast(coast, seed, stop, into, look.clock, snow, eye)
+            sights::coast(coast, seed, stop, into, look.clock, snow, eye).map(|s| (coast.kind(), s))
         });
-        let mut shapes: Vec<(Kind, Shape)> = stars
-            .into_iter()
-            .chain(coast.map(|c| (Kind::Coast, c)))
-            .chain(scenery)
-            .collect();
+        let mut shapes: Vec<(Kind, Shape)> =
+            stars.into_iter().chain(coast).chain(scenery).collect();
         let mut surge = 0.0;
         for (i, planned) in self.planned.iter().enumerate() {
             let age = into - planned.start;
