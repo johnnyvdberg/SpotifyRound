@@ -113,6 +113,14 @@ fn fs_sight_star(in: StarVarying) -> @location(0) vec4<f32> {
     return vec4<f32>(in.light.rgb * (exp(-dot(in.at, in.at) * in.light.w) * clear), 0.0);
 }
 
+// How much of what is beyond the clouds comes through them towards `d`, as of
+// the stars; all of it below the horizon, where a light is on the sea.
+fn beyond(d: vec3<f32>) -> f32 {
+    let row = min(1.0 - d.y * u.strip.z, 1.0 - 0.5 / STRIP_ROWS);
+    let at = vec2<f32>((bearing(d) - u.strip.x) * u.strip.y + 0.5, row);
+    return select(textureSampleLevel(heavens, baked_sampler, at, 0.0).a, 1.0, d.y < 0.0);
+}
+
 // How the sea at field point `p` catches a light over it: where from the
 // waves send it (their slope), and how much of the pixel shines, from the
 // same waves as `sea`, evening out as they grow too fine to see.
@@ -697,14 +705,15 @@ fn fs_sight_ship(in: SightVarying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sight_streak(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let p = level(field_position(in.position.xy, u.frame));
+    let f = field_position(in.position.xy, u.frame);
+    let p = level(f);
     let head = s.a.xy;
     let tail = s.a.zw;
     let near = segment(p, tail, head);
     let off = near.x / s.b.x;
     let light = exp(-off * off) * near.y * near.y * s.b.y * (1.0 - s.b.z);
     let r = length(p - head) / (s.b.x * 1.3);
-    return vec4<f32>(s.c.rgb * (light + exp(-r * r) * s.b.y * (1.0 - s.b.z)), 0.0);
+    return vec4<f32>(s.c.rgb * (light + exp(-r * r) * s.b.y * (1.0 - s.b.z)) * beyond(ray(f)), 0.0);
 }
 
 // How far `p` is from the segment from `a` to `b`, and how far along it
@@ -874,7 +883,7 @@ fn fs_sight_halo(in: SightVarying) -> @location(0) vec4<f32> {
     let dog = exp(-height * height) * (exp(-max(out, 0.0) / 0.04) * smoothstep(-0.012, 0.0, out)) * 0.6;
     // Faded out short of the quad, which ends 0.48 off the sun.
     let low = smoothstep(-0.01, 0.03, d.y) * smoothstep(0.09, 0.05, out);
-    return vec4<f32>(hue * (ring + dog) * u.cloud_lit.rgb * s.a.w * low, 0.0);
+    return vec4<f32>(hue * (ring + dog) * u.cloud_lit.rgb * s.a.w * low * beyond(d), 0.0);
 }
 
 // A waterspout from the cloud base to the sea (`b`: its height in metres,
@@ -982,7 +991,8 @@ fn fs_sight_eclipse(in: SightVarying) -> @location(0) vec4<f32> {
         light += vec3<f32>(1.0, 0.96, 0.9) * bead * (exp(-d2 * 6.0) * 9.0 + exp(-sqrt(d2) * 1.4) * 0.8 + rays * 0.9) * fade;
     }
     // The bead shines past the moon's edge; the corona is behind it.
-    return vec4<f32>(light * (1.0 - hides * 0.99) + u.zenith.rgb * 0.12 * hides, hides);
+    let clear = beyond(ray(field_position(in.position.xy, u.frame)));
+    return vec4<f32>(light * (1.0 - hides * 0.99) + u.zenith.rgb * 0.12 * hides, hides) * clear;
 }
 
 // A great comet (`a`: its head on the level glass and which way its tails
@@ -1017,7 +1027,7 @@ fn fs_sight_comet(in: SightVarying) -> @location(0) vec4<f32> {
         light += (vec3<f32>(0.22, 0.48, 1.0) * gas * 0.62 + vec3<f32>(1.0, 0.86, 0.62) * dust * 0.42) * from_head * end;
     }
     let sky = smoothstep(0.0, 0.1, p.y + s.a.y - level(vec2<f32>(0.0)).y + 0.25);
-    return vec4<f32>(light * shown * sky, 0.0);
+    return vec4<f32>(light * shown * sky * beyond(ray(field_position(in.position.xy, u.frame))), 0.0);
 }
 
 // The colours of a rainbow, `t` from its red edge (0) to its violet (1).
@@ -1593,7 +1603,9 @@ fn fs_sight_rocket(in: SightVarying) -> @location(0) vec4<f32> {
         let rings = 0.75 + 0.25 * sin(back * 90.0 - s.b.x * 5.0);
         light += (vec3<f32>(0.30, 0.52, 1.0) * bell * 0.34 * rings + vec3<f32>(0.70, 0.86, 1.0) * rim * 0.42) * high;
     }
-    return vec4<f32>(light * s.b.y, trail * 0.35 * s.b.y * (1.0 - hot));
+    // A thick cloud before it still glows a little.
+    let clear = mix(0.12, 1.0, beyond(ray(field_position(in.position.xy, u.frame))));
+    return vec4<f32>(light * s.b.y, trail * 0.35 * s.b.y * (1.0 - hot)) * clear;
 }
 
 // Where a lighthouse's lamp is, metres from its rock's middle.
@@ -1839,5 +1851,7 @@ fn fs_sight_fireball(in: SightVarying) -> @location(0) vec4<f32> {
         let ember = mix(vec3<f32>(0.55, 0.35, 0.28), vec3<f32>(0.55, 1.0, 0.75), exp(-since * 2.2));
         light += ember * exp(-d * d) * knots * (cool * 1.8 + exp(-since * 0.42) * 0.22) * smoothstep(0.0, 0.12, been);
     }
-    return vec4<f32>(light, 0.0);
+    // Bright enough to glow through a cloud.
+    let clear = mix(0.15, 1.0, beyond(ray(field_position(in.position.xy, u.frame))));
+    return vec4<f32>(light * clear, 0.0);
 }
