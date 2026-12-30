@@ -244,7 +244,8 @@ fn fs_sight_scenery(in: SightVarying) -> @location(0) vec4<f32> {
 // and elevation `e` (its sine): its colour and how much of the pixel it
 // covers. `a`: the bearing of its middle, half its width, its height as the
 // sine of elevation, which kind (`sights::Coast`); `b`: a seed, the haze
-// between, seconds, whether snow lies on it.
+// between, seconds, whether snow lies on it; `c`: how much of it shows, how
+// far down its image reaches, in its heights.
 fn coast(s: Shape, o: f32, e: f32) -> vec4<f32> {
     let x = o / s.a.y;
     if (abs(x) >= 1.0) {
@@ -370,7 +371,7 @@ fn coast(s: Shape, o: f32, e: f32) -> vec4<f32> {
         let back = tall * ends * (0.12 + peaks * (0.55 + 0.75 * broad.w) + 0.07 * rough.w);
         let low = wave_tile(vec2<f32>(o * 1.5, n + 0.57));
         let fore = tall * smoothstep(1.0, 0.75, abs(x)) * (0.1 + 0.5 * low.w * low.w + 0.06 * rough.w);
-        top = max(back, fore);
+        top = max(min(back, 1.06 * tall), fore);
         if (e > top + pixel) {
             return vec4<f32>(0.0);
         }
@@ -480,7 +481,7 @@ fn fs_sight_coast(in: SightVarying) -> @location(0) vec4<f32> {
     let t = wave_tile(vec2<f32>(o * 6.0, d.y * 120.0) + u.wave_shift.zw);
     let tilt = t.xy * (0.02 + u.waves.y) * vec2<f32>(0.3, 0.6);
     let shape = coast(s, o + tilt.x, max(-d.y * 0.75 + tilt.y, 0.0));
-    let much = mix(0.6, 0.12, smoothstep(0.02, 0.25, u.waves.y)) * (0.5 + 0.8 * t.w) * smoothstep(0.75, 0.3, -d.y / s.a.z);
+    let much = mix(0.6, 0.12, smoothstep(0.02, 0.25, u.waves.y)) * (0.5 + 0.8 * t.w) * smoothstep(s.c.y, 0.4 * s.c.y, -d.y / s.a.z);
     return vec4<f32>(mix(shape.rgb, u.water.rgb * shape.a, 0.25), shape.a) * much * s.c.x;
 }
 

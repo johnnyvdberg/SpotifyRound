@@ -218,7 +218,7 @@ fn low_clouds(d: vec3<f32>, f: Form, start: f32) -> Met {
     let ray = vec3<f32>(d.x, up, d.z) / up;
     let bottom = 1.0 - f.hangs * f.tall * 0.55;
     let high = 1.0 + f.tall * 1.1;
-    let steps = select(22.0, 34.0, f.tall > 1.0);
+    let steps = select(22.0, 28.0, f.tall > 1.0);
     let dy = (high - bottom) / steps;
     let light = lit_from();
     let middle = ray.xz * f.drawn / f.wide + u.bake_seed.xy;
@@ -236,7 +236,7 @@ fn low_clouds(d: vec3<f32>, f: Form, start: f32) -> Met {
     var y = bottom + start * dy;
     var inside = 0;
     var lit = 0;
-    for (var i = 0; i < 56; i++) {
+    for (var i = 0; i < 50; i++) {
         if (y > high) {
             break;
         }

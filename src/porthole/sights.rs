@@ -2656,8 +2656,13 @@ pub fn coast(
     let height = dice.range(low, high);
     let bearing = dice.range(-0.3, 0.3) - (into - 0.5 * HOLD as f32) * 0.0012;
     // Up to its top; its image, which fades, less far down.
-    let top = eye.toward(bearing, height * 1.3)?;
-    let foot = eye.toward(bearing, -height * 0.78)?;
+    // (Mountains fill the width, so no higher than they are.)
+    let (above, below) = match coast {
+        Coast::Mountains => (1.08, 0.45),
+        _ => (1.3, 0.75),
+    };
+    let top = eye.toward(bearing, height * above)?;
+    let foot = eye.toward(bearing, -height * below)?;
     // What of it is on the glass, or a little past.
     let end = |at: f32| {
         let on = eye.toward(at.clamp(-0.8, 0.8), 0.0);
@@ -2679,7 +2684,7 @@ pub fn coast(
             (clock % 1000.0) as f32,
             if snow { 1.0 } else { 0.0 },
         ],
-        [1.0, 0.0, 0.0, 0.0],
+        [1.0, below, 0.0, 0.0],
     )
 }
 
