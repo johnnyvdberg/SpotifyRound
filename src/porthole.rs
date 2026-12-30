@@ -1366,7 +1366,7 @@ pub struct Porthole {
     forced: Option<Sight>,
     drawn: Vec<(usize, std::ops::Range<u32>)>,
     log: Vec<(String, String)>,
-    logged: Vec<(i64, usize)>,
+    logged: Vec<(i64, Sight)>,
     /// What a long press shows: when each weather next comes, and the
     /// logbook of the stops and the sights; how many stops ahead each
     /// weather is (none past [`AHEAD`]).
@@ -1770,6 +1770,8 @@ impl Porthole {
             self.pending = 0;
             self.passage = Passage::none();
             self.skipped = 0.0;
+            // Its stops are numbered anew, so what hour they have is too.
+            self.hours = Hours::new(self.settings.time);
             self.course = dice.range(0.0, 360.0);
             self.origin = [dice.range(-35.0, 35.0), dice.range(-170.0, 170.0)];
         }
@@ -1796,8 +1798,11 @@ impl Porthole {
         let skipped = self.skipped;
         let sea = clock - skipped;
         let stop = (clock / HOLD).floor() as i64;
+        if self.stop != stop {
+            // Before the stop is charted, so the forecast holds all through it.
+            self.hours.follow(stop);
+        }
         self.stop = stop;
-        self.hours.follow(stop);
         let hours = self.hours;
         let condition = Self::condition_in(seed, stop, hours);
         self.condition = condition;
@@ -2251,7 +2256,7 @@ impl Porthole {
         let mut shapes: Vec<(Kind, Shape)> =
             stars.into_iter().chain(coast).chain(scenery).collect();
         let mut surge = 0.0;
-        for (i, planned) in self.planned.iter().enumerate() {
+        for planned in &self.planned {
             let age = into - planned.start;
             let before = shapes.len();
             if !(self.passage.rushing() && planned.sight.flashes()) {
@@ -2261,8 +2266,8 @@ impl Porthole {
             surge += surging;
             // Into the log when first seen.
             let seen = shapes.len() > before || surging > 0.3;
-            if seen && !self.passage.back() && !self.logged.contains(&(stop, i)) {
-                self.logged.push((stop, i));
+            if seen && !self.passage.back() && !self.logged.contains(&(stop, planned.sight)) {
+                self.logged.push((stop, planned.sight));
                 if self.logged.len() > 16 {
                     self.logged.remove(0);
                 }
@@ -2589,8 +2594,11 @@ impl Porthole {
     fn go_by(&mut self, settings: Settings) {
         if self.settings.time != settings.time {
             // Another sky, other weathers ahead, and so another stop: of no
-            // number any has, of the same visit, which keeps its log.
-            self.sky = None;
+            // number any has, of the same visit, which keeps its log. The sky
+            // is not taken away: without one, what never changes is baked too.
+            if let Some(sky) = &mut self.sky {
+                sky.of.1 = i64::MIN;
+            }
             self.hours = Hours::new(settings.time);
             self.planned_for = self.planned_for.map(|(seed, _)| (seed, i64::MIN));
         }

@@ -1222,6 +1222,7 @@ impl Shared {
         }
         {
             let settings = self.porthole.clone();
+            let saving = Arc::new(std::sync::Mutex::new(()));
             let dir = self.settings.config_dir.clone();
             let rows = settings.lock().unwrap_or_else(|e| e.into_inner()).rows();
             window.set_porthole_settings(&rows);
@@ -1232,11 +1233,22 @@ impl Shared {
                     else {
                         return;
                     };
-                    let mut settings = settings.lock().unwrap_or_else(|e| e.into_inner());
-                    settings.choose(row, choice);
-                    if let Err(err) = settings.save(&dir) {
-                        tracing::warn!(%err, "saving the porthole's settings failed");
-                    }
+                    settings
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .choose(row, choice);
+                    // Written off this thread, which draws, and with the
+                    // settings free, which the visualizer reads every frame.
+                    // One at a time, each what they are by then, so the last
+                    // written is the last chosen.
+                    let (settings, dir, saving) = (settings.clone(), dir.clone(), saving.clone());
+                    std::thread::spawn(move || {
+                        let _one = saving.lock().unwrap_or_else(|e| e.into_inner());
+                        let now = settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        if let Err(err) = now.save(&dir) {
+                            tracing::warn!(%err, "saving the porthole's settings failed");
+                        }
+                    });
                 });
         }
 

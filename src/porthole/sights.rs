@@ -831,10 +831,16 @@ pub fn plan(
         let Lasts::Between(shortest, longest) = about.length else {
             continue;
         };
-        let start = if about.big { at.max(big_until) } else { at };
+        // Those the ship sails past need the time for it, so start in time.
+        let sailed = about.sight.sailed_past();
+        let start = if sailed { at.min(close - shortest) } else { at };
+        let start = if about.big {
+            start.max(big_until)
+        } else {
+            start
+        };
         let length = dice.range(shortest, longest).min(close - start);
-        // Those the ship sails past need the time for it.
-        if length < shortest * if about.sight.sailed_past() { 1.0 } else { 0.5 } {
+        if length < shortest * if sailed { 1.0 } else { 0.5 } {
             continue;
         }
         if about.big {
@@ -3093,6 +3099,25 @@ mod tests {
         assert_eq!(off, 0);
         assert!(rare < normal && normal < often, "{rare} {normal} {often}");
         assert!((15..160).contains(&normal), "{normal} of 2000");
+    }
+
+    /// The great iceberg takes most of a stop to sail past, and still comes.
+    #[test]
+    fn the_great_iceberg_finds_the_time() {
+        let there = (0..500).filter(|&stop| {
+            plan(
+                5,
+                stop,
+                Condition::HighLatitude,
+                MIDDAY,
+                0.8,
+                &Showings::default(),
+            )
+            .iter()
+            .any(|p| p.sight == Sight::IceTower && p.length >= 78.0)
+        });
+        let there = there.count();
+        assert!(there > 50, "{there} of 500");
     }
 
     #[test]
