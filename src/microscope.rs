@@ -612,6 +612,8 @@ impl Microscope {
                 variants: &[&[("MODE", 0.0)], &[("MODE", 1.0)]],
                 size: SWARM,
                 slices: 1,
+                rows: 0,
+                below: &[],
             }),
             &[],
         );
@@ -847,7 +849,11 @@ impl Microscope {
         let dark = matches!(SLIDES[self.shown].light, Light::Dark(..));
         crate::lens::Shot {
             variant: Some(self.shown),
-            ahead: Some((usize::from(dark), None)),
+            ahead: Some(crate::lens::Drawing {
+                variant: usize::from(dark),
+                slice: None,
+                below: None,
+            }),
             ..Default::default()
         }
     }

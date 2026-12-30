@@ -103,7 +103,7 @@ fn vs_star(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> St
     out.at = corner(v) * reach;
     out.position = on_glass(q + out.at * size / (270.0 * u.optics.x * ahead));
     out.light = vec4<f32>(tint * amount, fall);
-    out.behind = vec2<f32>((bearing(d) - u.strip.x) * u.strip.y + 0.5, 1.0 - d.y * u.strip.z);
+    out.behind = in_heavens(d);
     return out;
 }
 
@@ -116,9 +116,7 @@ fn fs_sight_star(in: StarVarying) -> @location(0) vec4<f32> {
 // How much of what is beyond the clouds comes through them towards `d`, as of
 // the stars; all of it below the horizon, where a light is on the sea.
 fn beyond(d: vec3<f32>) -> f32 {
-    let row = min(1.0 - d.y * u.strip.z, 1.0 - 0.5 / STRIP_ROWS);
-    let at = vec2<f32>((bearing(d) - u.strip.x) * u.strip.y + 0.5, row);
-    return select(textureSampleLevel(heavens, baked_sampler, at, 0.0).a, 1.0, d.y < 0.0);
+    return select(textureSampleLevel(heavens, baked_sampler, in_heavens(d), 0.0).a, 1.0, d.y < 0.0);
 }
 
 // How the sea at field point `p` catches a light over it: where from the
@@ -250,12 +248,13 @@ fn fs_sight_scenery(in: SightVarying) -> @location(0) vec4<f32> {
 
 // A coast far off along the horizon, at `o` radians along it from its middle
 // and elevation `e` (its sine): its colour and how much of the pixel it
-// covers; `kind`: `sights::Coast`; `image`: whether it is for the sea, which
-// breaks up what is fine. `a`: the bearing of its middle, half its
+// covers; `kind`: `sights::Coast`. `a`: the bearing of its middle, half its
 // width, its height as the sine of elevation; `b`: a seed, the haze
 // between, seconds, whether snow lies on it; `c`: how much of it shows, how
-// far down its image reaches, in its heights.
-fn coast(s: Shape, kind: i32, o: f32, e: f32, image: bool) -> vec4<f32> {
+// far down its image reaches, in its heights, and the stretch of it that comes
+// into view: its middle and its width, radians along it; `a.w`: the sine of
+// elevation it is drawn up to.
+fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
     let x = o / s.a.y;
     if (abs(x) >= 1.0) {
         return vec4<f32>(0.0);
@@ -384,11 +383,6 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32, image: bool) -> vec4<f32> {
             return vec4<f32>(0.0);
         }
         let near = e < fore;
-        if (image) {
-            let ground = select(vec3<f32>(0.34, 0.35, 0.33) + 0.3 * s.b.w * e / tall, vec3<f32>(0.17, 0.22, 0.14), near);
-            let seen_ = mix(ground * (shade * 0.6 + lit * 0.35), u.horizon.rgb, select(mix(between, 1.0, 0.3), between, near));
-            return vec4<f32>(seen_, 1.0);
-        }
         // Their faces, spurs and gullies running down off the crest.
         let down = (top - e) * 9.0;
         let face = wave_tile(vec2<f32>(o * 5.5 + down * 0.35, down * 0.5 + n));
@@ -481,10 +475,45 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32, image: bool) -> vec4<f32> {
     return vec4<f32>(mix(colour, u.horizon.rgb, haze) * shown + lamps * (1.0 - 0.5 * haze), shown);
 }
 
-// It at a pixel, or its image in the sea: broken into bands and drawn out by
-// the swell; the rougher the sea, the less of it. Each kind has a pipeline of
-// its own, with nothing of the others in it.
-fn coast_seen(in: SightVarying, kind: i32) -> vec4<f32> {
+// It is drawn ahead with the heavens, a slice a frame, into the rows below
+// them: so its light follows the sky's, and the view only reads it. Each
+// kind has a pipeline of its own, with nothing of the others in it.
+fn coast_ahead(in: Varying, kind: i32) -> vec4<f32> {
+    let s = u.shapes[u32(u.strip.w)];
+    let along = (in.position.x + u.scene_look.x) / BAKE_SIZE.x - 0.5;
+    let up = 1.0 - (in.position.y - STRIP_ROWS) / COAST_ROWS;
+    return coast(s, kind, s.c.z + along * s.c.w, up * s.a.w);
+}
+
+@fragment
+fn fs_cliffs(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 0);
+}
+
+@fragment
+fn fs_port(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 1);
+}
+
+@fragment
+fn fs_mountains(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 2);
+}
+
+@fragment
+fn fs_islands(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 3);
+}
+
+@fragment
+fn fs_lowland(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 4);
+}
+
+// The coast at a pixel, or its image in the sea: broken into bands and drawn
+// out by the swell; the rougher the sea, the less of it.
+@fragment
+fn fs_sight_coast(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
     let d = ray(field_position(in.position.xy, u.frame));
     var o = bearing(d) - s.a.x;
@@ -499,33 +528,14 @@ fn coast_seen(in: SightVarying, kind: i32) -> vec4<f32> {
         much *= mix(0.6, 0.12, smoothstep(0.02, 0.25, u.waves.y)) * (0.5 + 0.8 * t.w) * smoothstep(s.c.y, 0.4 * s.c.y, -d.y / s.a.z);
         water = 0.25;
     }
-    let shape = coast(s, kind, o, e, d.y < 0.0);
+    let along = ((o - s.c.z) / s.c.w + 0.5) * BAKE_SIZE.x;
+    let down = (1.0 - e / s.a.w) * COAST_ROWS;
+    if (abs(o) > s.a.y || down < 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let at = vec2<f32>(clamp(along, 0.5, BAKE_SIZE.x - 0.5), STRIP_ROWS + clamp(down, 0.5, COAST_ROWS - 0.5));
+    let shape = textureSampleLevel(heavens, baked_sampler, at / vec2<f32>(BAKE_SIZE.x, HEAVENS_ROWS), 0.0);
     return vec4<f32>(mix(shape.rgb, u.water.rgb * shape.a, water), shape.a) * much;
-}
-
-@fragment
-fn fs_sight_cliffs(in: SightVarying) -> @location(0) vec4<f32> {
-    return coast_seen(in, 0);
-}
-
-@fragment
-fn fs_sight_port(in: SightVarying) -> @location(0) vec4<f32> {
-    return coast_seen(in, 1);
-}
-
-@fragment
-fn fs_sight_mountains(in: SightVarying) -> @location(0) vec4<f32> {
-    return coast_seen(in, 2);
-}
-
-@fragment
-fn fs_sight_islands(in: SightVarying) -> @location(0) vec4<f32> {
-    return coast_seen(in, 3);
-}
-
-@fragment
-fn fs_sight_lowland(in: SightVarying) -> @location(0) vec4<f32> {
-    return coast_seen(in, 4);
 }
 
 // A bird (`b`: the flap, -1 down to 1 up; the cosine and sine of its bank;

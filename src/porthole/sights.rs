@@ -44,11 +44,7 @@ pub enum Kind {
     Ash,
     Volcano,
     Ember,
-    Cliffs,
-    Port,
-    Mountains,
-    Islands,
-    Lowland,
+    Coast,
     Scenery,
     Town,
     Shine,
@@ -74,7 +70,7 @@ pub enum Kind {
 }
 
 /// Each kind's vertex and fragment entry points, in [`Kind`]'s order.
-pub const KINDS: [(&str, &str); 39] = [
+pub const KINDS: [(&str, &str); 35] = [
     ("vs_star", "fs_sight_star"),
     ("vs_sight", "fs_sight_comet"),
     ("vs_sight", "fs_sight_eclipse"),
@@ -87,11 +83,7 @@ pub const KINDS: [(&str, &str); 39] = [
     ("vs_sight", "fs_sight_ash"),
     ("vs_sight", "fs_sight_volcano"),
     ("vs_sight", "fs_sight_ember"),
-    ("vs_sight", "fs_sight_cliffs"),
-    ("vs_sight", "fs_sight_port"),
-    ("vs_sight", "fs_sight_mountains"),
-    ("vs_sight", "fs_sight_islands"),
-    ("vs_sight", "fs_sight_lowland"),
+    ("vs_sight", "fs_sight_coast"),
     ("vs_sight", "fs_sight_scenery"),
     ("vs_sight", "fs_sight_town"),
     ("vs_sight", "fs_sight_shine"),
@@ -2577,6 +2569,15 @@ fn bottle(age: f32, length: f32, t: f32, dice: &mut Dice, eye: &Eye, out: &mut V
     }
 }
 
+/// What draws each coast ahead, in [`Coast`]'s order.
+pub const COASTS: [&str; 5] = [
+    "fs_cliffs",
+    "fs_port",
+    "fs_mountains",
+    "fs_islands",
+    "fs_lowland",
+];
+
 /// The coasts that may lie along the horizon (`coast` in the shader).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Coast {
@@ -2595,17 +2596,6 @@ impl Coast {
         Self::Islands,
         Self::Lowland,
     ];
-
-    /// The shape it is.
-    pub fn kind(self) -> Kind {
-        match self {
-            Self::Cliffs => Kind::Cliffs,
-            Self::Port => Kind::Port,
-            Self::Mountains => Kind::Mountains,
-            Self::Islands => Kind::Islands,
-            Self::Lowland => Kind::Lowland,
-        }
-    }
 
     /// What the logbook calls it.
     pub fn words(self) -> &'static str {
@@ -2672,13 +2662,18 @@ pub fn coast(
     let [narrow, wide, low, high] = coast.size();
     let half = dice.range(narrow, wide);
     let height = dice.range(low, high);
-    let bearing = dice.range(-0.3, 0.3) - (into - 0.5 * HOLD as f32) * 0.0012;
+    let halfway = dice.range(-0.3, 0.3);
+    let bearing = halfway - (into - 0.5 * HOLD as f32) * 0.0012;
     // Up to its top; its image, which fades, less far down.
     // (Mountains fill the width, so no higher than they are.)
     let (above, below) = match coast {
         Coast::Mountains => (1.08, 0.45),
         _ => (1.3, 0.75),
     };
+    // What of it is ever in view: 30° either side, and as far as it drifts.
+    let width = (2.0 * half).min(1.2);
+    let spare = half - 0.5 * width;
+    let stretch = (-halfway).clamp(-spare, spare);
     let top = eye.toward(bearing, height * above)?;
     let foot = eye.toward(bearing, -height * below)?;
     // What of it is on the glass, or a little past.
@@ -2694,7 +2689,7 @@ pub fn coast(
             0.5 * (right - left).abs() + spare,
             0.5 * (top[1] - foot[1]).abs() + spare,
         ],
-        [bearing, half, height, 0.0],
+        [bearing, half, height, height * above],
         [
             dice.next(),
             // Never quite lost in it.
@@ -2702,7 +2697,7 @@ pub fn coast(
             (clock % 1000.0) as f32,
             if snow { 1.0 } else { 0.0 },
         ],
-        [1.0, below, 0.0, 0.0],
+        [1.0, below, stretch, width],
     )
 }
 
@@ -2929,8 +2924,7 @@ mod tests {
         for (kind, entry) in [
             (Kind::Comet, "fs_sight_comet"),
             (Kind::Burst, "fs_sight_burst"),
-            (Kind::Cliffs, "fs_sight_cliffs"),
-            (Kind::Lowland, "fs_sight_lowland"),
+            (Kind::Coast, "fs_sight_coast"),
             (Kind::Lighthouse, "fs_sight_lighthouse"),
             (Kind::Arm, "fs_sight_arm"),
             (Kind::Streak, "fs_sight_streak"),

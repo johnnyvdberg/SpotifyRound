@@ -81,6 +81,21 @@ pub struct Ahead<'a> {
     pub variants: &'a [&'a [(&'a str, f64)]],
     pub size: [u32; 2],
     pub slices: u32,
+    /// Its last rows, and the entry points of what may be drawn there
+    /// instead, one of them or none ([`Drawing::below`]).
+    pub rows: u32,
+    pub below: &'a [&'a str],
+}
+
+/// What of it a frame draws ([`Shot::ahead`]).
+#[derive(Clone, Copy)]
+pub struct Drawing {
+    /// The variant.
+    pub variant: usize,
+    /// The slice, or all of it.
+    pub slice: Option<u32>,
+    /// Which of `Ahead::below`, if any, is in its last rows.
+    pub below: Option<usize>,
 }
 
 struct Slices {
@@ -91,6 +106,8 @@ struct Slices {
     slice: wgpu::Texture,
     slice_view: wgpu::TextureView,
     pipelines: Vec<wgpu::RenderPipeline>,
+    rows: u32,
+    below: Vec<wgpu::RenderPipeline>,
     /// Binds a stand-in for the texture itself.
     group: wgpu::BindGroup,
 }
@@ -115,7 +132,7 @@ pub struct Shot<'a> {
     pub variant: Option<usize>,
     pub shapes: &'a [(usize, std::ops::Range<u32>)],
     pub over: &'a [(usize, u32)],
-    pub ahead: Option<(usize, Option<u32>)>,
+    pub ahead: Option<Drawing>,
 }
 
 struct Layer {
@@ -521,7 +538,17 @@ impl Lens {
                     )
                 })
                 .collect();
+            let below = ahead
+                .below
+                .iter()
+                .map(|entry| {
+                    let name = format!("{label} {entry}");
+                    pipeline(&name, "vs_full", entry, BAKE_FORMAT, None, &[])
+                })
+                .collect();
             Slices {
+                rows: ahead.rows,
+                below,
                 view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
                 slice_view: slice.create_view(&wgpu::TextureViewDescriptor::default()),
                 texture,
@@ -817,7 +844,8 @@ impl Lens {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some(self.label),
             });
-        if let (Some((at, slice)), Some(a)) = (ahead, &self.ahead) {
+        if let (Some(drawing), Some(a)) = (ahead, &self.ahead) {
+            let slice = drawing.slice;
             gpu.profiled(&self.scopes[3], &mut encoder, |encoder| {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(self.label),
@@ -839,9 +867,20 @@ impl Lens {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(&a.pipelines[at]);
+                let width = match slice {
+                    Some(_) => a.slice.width(),
+                    None => a.texture.width(),
+                };
+                let above = a.texture.height() - a.rows;
                 pass.set_bind_group(0, &a.group, &[]);
+                pass.set_scissor_rect(0, 0, width, above);
+                pass.set_pipeline(&a.pipelines[drawing.variant]);
                 pass.draw(0..3, 0..1);
+                if let Some(below) = drawing.below {
+                    pass.set_scissor_rect(0, above, width, a.rows);
+                    pass.set_pipeline(&a.below[below]);
+                    pass.draw(0..3, 0..1);
+                }
             });
             if let Some(slice) = slice {
                 let mut to = a.texture.as_image_copy();

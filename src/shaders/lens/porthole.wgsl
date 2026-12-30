@@ -128,6 +128,10 @@ override DROPS: bool = false;
 override EVENTS: u32 = 0u;
 // The strip's share of the baked texture's height.
 const STRIP_ROWS: f32 = 512.0;
+// The heavens' rows: the strip's, and below them the coast's
+// (`porthole::HEAVENS`).
+const COAST_ROWS: f32 = 128.0;
+const HEAVENS_ROWS: f32 = STRIP_ROWS + COAST_ROWS;
 const BAKE_SIZE: vec2<f32> = vec2<f32>(1024.0, 1280.0);
 // The wave tile's side in texels, its first row and column a copy of its
 // last's neighbours, so it repeats without a seam.
@@ -364,16 +368,18 @@ fn fs_flake(in: Flake) -> @location(0) vec4<f32> {
 // texels are the cloud strip's.
 @group(0) @binding(5) var heavens: texture_2d<f32>;
 
+// Where the heavens hold `d`.
+fn in_heavens(d: vec3<f32>) -> vec2<f32> {
+    // No nearer the strip's last row than its middle: past that is the coast.
+    let row = min((1.0 - d.y * u.strip.z) * STRIP_ROWS, STRIP_ROWS - 0.5);
+    return vec2<f32>((bearing(d) - u.strip.x) * u.strip.y + 0.5, row / HEAVENS_ROWS);
+}
+
 // The whole sky at `d`: the heavens, and in them the sun or the moon and the
 // stars (`lights`; the sea glitters with them instead; the moon at `p` on
 // the glass), the lightning and the lighthouse in the fog.
 fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
-    let az = bearing(d);
-    // No nearer its last row than its middle: past that the sampler, which
-    // repeats, would mix in the top of the sky.
-    let row = min(1.0 - d.y * u.strip.z, 1.0 - 0.5 / STRIP_ROWS);
-    let uv = vec2<f32>((az - u.strip.x) * u.strip.y + 0.5, row);
-    let far = textureSampleLevel(heavens, baked_sampler, uv, 0.0);
+    let far = textureSampleLevel(heavens, baked_sampler, in_heavens(d), 0.0);
     var col = far.rgb;
     if (lights && (SUN || MOON || (stars_shown() && milky_way()))) {
         var light = vec3<f32>(0.0);
@@ -390,10 +396,10 @@ fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
         col += light * far.a;
     }
     if (lightning_shown() && (EVENTS & 1u) != 0u) {
-        col += lightning(az, d.y, lights) * far.a;
+        col += lightning(bearing(d), d.y, lights) * far.a;
     }
     if (fog()) {
-        col += beacon(az, d.y);
+        col += beacon(bearing(d), d.y);
     }
     return col;
 }

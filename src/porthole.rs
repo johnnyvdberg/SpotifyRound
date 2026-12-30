@@ -68,7 +68,9 @@ const PUFFS: [u32; 4] = [0, 0, 512, 512];
 const STRIP: f32 = 1.9;
 /// The sky drawn ahead (`fs_heavens`), texel for texel the cloud strip's, and
 /// how many frames it is drawn over, a slice each.
-const HEAVENS: [u32; 2] = [BAKE[0], 512];
+const HEAVENS: [u32; 2] = [BAKE[0], 512 + COAST_ROWS];
+/// Its last rows, which hold the stop's coast (`coast_ahead`).
+const COAST_ROWS: u32 = 128;
 const SLICES: u32 = 8;
 /// How many frames the cloud strip is baked over behind the mist, some
 /// columns each: fewer than the mist hides them for.
@@ -1433,6 +1435,8 @@ impl Porthole {
                 variants: &heavens,
                 size: HEAVENS,
                 slices: SLICES,
+                rows: COAST_ROWS,
+                below: &sights::COASTS,
             }),
             &overlays,
         );
@@ -1613,6 +1617,10 @@ impl Porthole {
             None => drawn,
         };
         self.sky = Some(sky);
+        // The coast below them, which its shape tells the look of.
+        let coast = self.drawn.iter().find(|(k, _)| *k == Kind::Coast as usize);
+        let below = coast.and(self.coast).map(|c| c as usize);
+        params.strip[3] = coast.map_or(0.0, |(_, range)| range.start as f32);
         let from = slice.flatten().unwrap_or(0) * (HEAVENS[0] / SLICES);
         params.scene_look[0] = from as f32;
         let with = &self.drawn_with[self.pipeline];
@@ -1630,7 +1638,11 @@ impl Porthole {
         let shot = crate::lens::Shot {
             variant: None,
             shapes: &self.drawn,
-            ahead: slice.map(|slice| (self.condition.index(), slice)),
+            ahead: slice.map(|slice| crate::lens::Drawing {
+                variant: self.condition.index(),
+                slice,
+                below,
+            }),
             over: &over,
         };
         self.lens
@@ -2068,7 +2080,7 @@ impl Porthole {
         let coast = self.coast.and_then(|coast| {
             let seed = self.seed.unwrap_or(0);
             let snow = self.condition == Condition::HighLatitude;
-            sights::coast(coast, seed, stop, into, look.clock, snow, eye).map(|s| (coast.kind(), s))
+            sights::coast(coast, seed, stop, into, look.clock, snow, eye).map(|s| (Kind::Coast, s))
         });
         let mut shapes: Vec<(Kind, Shape)> =
             stars.into_iter().chain(coast).chain(scenery).collect();

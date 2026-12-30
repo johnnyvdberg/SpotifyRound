@@ -113,7 +113,9 @@ stop's weather and position, and each sight as it was first seen. A tap outside 
   glass bends its pixel to, so drops refract the sights and the mist hides them. The landmarks on
   the horizon and their reflections are drawn this way too, and the coasts: white cliffs, a port
   city, mountains, islands or a low shore with windmills, at about one stop in three in clear
-  weather (`sights::coast_of`), and at most landfalls.
+  weather (`sights::coast_of`), and at most landfalls. A coast is
+  worked out ahead with the heavens, a slice a frame, into rows below theirs; the layer only reads
+  it.
 
 ## Cost
 
