@@ -100,36 +100,42 @@ struct Form {
     drawn: vec2<f32>,
     // And over it, how much there is of high wisps and high puffs.
     high: vec2<f32>,
+    // How wispy it is: 0 rounded heaps, 1 none.
+    wispy: f32,
+    // How soft its faces are: the density they gain over a height.
+    firm: f32,
 };
 
 fn form(kind: i32) -> Form {
     switch (kind) {
         // Fair
-        case 0: { return Form(0.27, 0.42, 1.0, 0.55, 0.0, 16.0, vec2<f32>(1.0, 1.0), vec2<f32>(0.3, 0.0)); }
+        case 0: { return Form(0.27, 0.42, 1.0, 0.55, 0.0, 16.0, vec2<f32>(1.0, 1.0), vec2<f32>(0.3, 0.0), 0.25, 3.2); }
         // Towers
-        case 1: { return Form(0.25, 1.3, 1.7, 0.6, 0.0, 14.0, vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 0.0)); }
+        case 1: { return Form(0.25, 1.3, 1.7, 0.6, 0.0, 14.0, vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 0.0), 0.15, 3.4); }
         // Streets
-        case 2: { return Form(0.3, 0.4, 0.9, 0.55, 0.0, 16.0, vec2<f32>(1.0, 0.35), vec2<f32>(0.2, 0.0)); }
+        case 2: { return Form(0.3, 0.4, 0.9, 0.55, 0.0, 16.0, vec2<f32>(1.0, 0.35), vec2<f32>(0.2, 0.0), 0.3, 3.0); }
         // Cirrus
-        case 3: { return Form(0.0, 0.3, 1.0, 0.6, 0.0, 14.0, vec2<f32>(1.0, 1.0), vec2<f32>(1.0, 0.0)); }
+        case 3: { return Form(0.0, 0.3, 1.0, 0.6, 0.0, 14.0, vec2<f32>(1.0, 1.0), vec2<f32>(1.0, 0.0), 0.3, 3.0); }
         // Mackerel
-        case 4: { return Form(0.0, 0.3, 1.0, 0.6, 0.0, 14.0, vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0)); }
+        case 4: { return Form(0.0, 0.3, 1.0, 0.6, 0.0, 14.0, vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0), 0.3, 3.0); }
         // Bands
-        case 5: { return Form(0.3, 0.22, 1.3, 0.35, 0.0, 12.0, vec2<f32>(0.25, 1.2), vec2<f32>(0.4, 0.0)); }
+        case 5: { return Form(0.3, 0.22, 1.3, 0.35, 0.0, 12.0, vec2<f32>(0.25, 1.2), vec2<f32>(0.4, 0.0), 0.5, 2.6); }
         // Lenses
-        case 6: { return Form(0.24, 0.3, 1.9, 0.06, 0.0, 14.0, vec2<f32>(0.5, 1.1), vec2<f32>(0.35, 0.0)); }
+        case 6: { return Form(0.24, 0.3, 1.9, 0.06, 0.0, 14.0, vec2<f32>(0.5, 1.1), vec2<f32>(0.35, 0.0), 0.2, 3.0); }
         // Few
-        case 7: { return Form(0.1, 0.25, 0.8, 0.6, 0.0, 12.0, vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 0.0)); }
+        case 7: { return Form(0.1, 0.25, 0.8, 0.6, 0.0, 12.0, vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 0.0), 0.35, 2.6); }
         // Rolls
-        case 8: { return Form(1.0, 0.5, 1.3, 0.4, 0.8, 14.0, vec2<f32>(0.6, 1.0), vec2<f32>(0.0, 0.0)); }
+        case 8: { return Form(1.0, 0.5, 1.3, 0.4, 0.8, 14.0, vec2<f32>(0.6, 1.0), vec2<f32>(0.0, 0.0), 0.75, 1.8); }
         // Storm
-        case 9: { return Form(1.0, 0.8, 1.9, 0.55, 0.9, 14.0, vec2<f32>(0.8, 1.0), vec2<f32>(0.0, 0.0)); }
+        case 9: { return Form(1.0, 0.8, 1.9, 0.55, 0.9, 14.0, vec2<f32>(0.8, 1.0), vec2<f32>(0.0, 0.0), 0.6, 2.0); }
         // Mammatus
-        case 10: { return Form(1.0, 0.6, 1.0, 0.1, 1.0, 16.0, vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 0.0)); }
+        case 10: { return Form(1.0, 0.6, 1.0, 0.1, 1.0, 16.0, vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 0.0), 0.12, 2.4); }
         // Scud
-        case 11: { return Form(1.0, 0.7, 1.1, 0.8, 0.9, 12.0, vec2<f32>(0.4, 1.0), vec2<f32>(0.0, 0.0)); }
+        case 11: { return Form(1.0, 0.7, 1.1, 0.8, 0.9, 12.0, vec2<f32>(0.4, 1.0), vec2<f32>(0.0, 0.0), 0.9, 1.7); }
         // The thunderhead's
-        default: { return Form(0.14, 0.3, 0.9, 0.55, 0.0, 15.0, vec2<f32>(1.0, 1.0), vec2<f32>(0.3, 0.0)); }
+        // Clear
+        case 13: { return Form(0.0, 0.3, 1.0, 0.6, 0.0, 14.0, vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 0.0), 0.0, 3.0); }
+        default: { return Form(0.14, 0.3, 0.9, 0.55, 0.0, 15.0, vec2<f32>(1.0, 1.0), vec2<f32>(0.3, 0.0), 0.3, 3.0); }
     }
 }
 
@@ -146,16 +152,19 @@ fn low_cloud(p: vec3<f32>, f: Form, field: f32, fine: bool) -> f32 {
         return 0.0;
     }
     let q = p * vec3<f32>(0.55 * f.drawn.x, 0.55, 0.55 * f.drawn.y) / min(f.wide, 1.4);
-    let heap = puffs(q + vec3<f32>(u.bake_seed.xy, 0.0) * 0.1).x;
+    let grown = puffs(q + vec3<f32>(u.bake_seed.xy, 0.0) * 0.1);
+    // (The wisps' middle and spread brought to the heaps'.)
+    let heap = mix(grown.x, 1.6 * grown.y - 0.35, f.wispy);
     // Its base, flat or hanging, and its top.
     let y = (p.y - 1.0) / f.tall;
     let base = f.hangs * (0.95 - 1.1 * heap - 0.7 * near.y);
     var body = min(sqrt(much) - y, (y - base) * 5.0 * f.tall) - f.carved * (0.62 - heap);
     // The finest only where they show, at its edge.
     if (fine && abs(body - 0.1) < 0.35) {
-        body -= f.carved * 0.42 * (0.5 - puffs(q * 3.3 + 0.21).x);
+        let small = puffs(q * 3.3 + 0.21);
+        body -= f.carved * 0.42 * (0.5 - mix(small.x, small.y, f.wispy));
     }
-    return clamp(body * 5.0, 0.0, 1.0);
+    return smoothstep(0.0, 1.0, body * f.firm);
 }
 
 // How much light `depth` of cloud lets through: less straight on than after
@@ -205,51 +214,52 @@ fn low_clouds(d: vec3<f32>, f: Form, start: f32) -> Met {
     let ray = vec3<f32>(d.x, up, d.z) / up;
     let bottom = 1.0 - f.hangs * f.tall * 0.55;
     let high = 1.0 + f.tall * 1.1;
-    let steps = select(28.0, 44.0, f.tall > 1.0);
+    let steps = select(22.0, 34.0, f.tall > 1.0);
     let dy = (high - bottom) / steps;
-    let along = dy * length(ray);
     let light = lit_from();
     let middle = ray.xz * f.drawn / f.wide + u.bake_seed.xy;
     let field = puffs(vec3<f32>(middle * 0.052, u.bake_seed.w + 0.37)).y;
-    var outside = true;
     var depth = 0.0;
     // Lower than this they are all haze, and drawn out too far to follow.
     let near = smoothstep(0.03, 0.075, d.y);
     if (near <= 0.0) {
         return m;
     }
-    for (var i = 0.0; i < steps; i += 1.0) {
-        var y = bottom + (i + start) * dy;
-        var much = low_cloud(ray * y, f, field, true);
+    // Long steps through clear air; come upon a cloud, back by one, and
+    // short ones until some way out of it.
+    let short = min(dy, 0.055 / length(ray));
+    var y = bottom + start * dy;
+    var inside = 0;
+    var lit = 0;
+    for (var i = 0; i < 72; i++) {
+        if (y > high) {
+            break;
+        }
+        let much = low_cloud(ray * y, f, field, true);
         if (much <= 0.0) {
-            outside = true;
+            inside = max(inside - 1, 0);
+            y += select(dy, short, inside > 0);
             continue;
         }
-        if (outside && i > 0.0) {
-            // Come into a cloud: back to its face, between this step and the
-            // last, or the steps show as hatching.
-            outside = false;
-            var back = 0.5 * dy;
-            for (var k = 0; k < 3; k++) {
-                let there = low_cloud(ray * (y - back), f, field, true);
-                if (there > 0.0) {
-                    y -= back;
-                    much = max(much, there);
-                }
-                back *= 0.5;
-            }
+        if (inside == 0) {
+            inside = 6;
+            y -= dy - short;
+            continue;
         }
+        inside = 6;
         let p = ray * y;
         let rise = (y - 1.0) / f.tall;
         var lamp = 0.0;
         var sky = 0.0;
         if (f.hangs <= 0.0) {
-            // The cloud between here and the lamp; far into it, as before.
-            if (m.left > 0.4) {
+            // The cloud between here and the lamp, every other step; far into
+            // it, as before.
+            if (m.left > 0.35 && (lit & 1) == 0) {
                 depth = 0.1 * low_cloud(p + light * 0.07, f, field, false)
                     + 0.22 * low_cloud(p + light * 0.22, f, field, false)
                     + 0.45 * low_cloud(p + light * 0.6, f, field, false);
             }
+            lit++;
             lamp = let_through(depth * f.thick * 0.9);
             sky = mix(0.55, 1.05, clamp(rise, 0.0, 1.0)) * (0.55 + 0.45 * exp(-0.45 * depth * f.thick));
         } else {
@@ -257,15 +267,15 @@ fn low_clouds(d: vec3<f32>, f: Form, start: f32) -> Met {
             // off the sea, the clefts between them lie dark; and here and
             // there it is thin enough to glow.
             let cleft = clamp((rise + 0.45 * f.hangs) / (0.75 * f.hangs), 0.0, 1.0);
-            sky = mix(1.25, 0.3, cleft);
+            sky = mix(1.2, 0.42, cleft);
             lamp = mix(0.42, 0.02, cleft) * smoothstep(0.75, 0.3, field);
         }
-        // A step counts for no more than a stretch of cloud its size could.
-        m = meet(m, much * near * f.thick * min(along, 0.12), lamp, sky);
+        m = meet(m, much * near * f.thick * short * length(ray), lamp, sky);
         if (m.left < 0.05) {
             m.left = 0.0;
             break;
         }
+        y += short;
     }
     return m;
 }
@@ -340,7 +350,7 @@ fn thunderhead_at(p: vec3<f32>) -> vec2<f32> {
     let rim = 0.75 + 0.6 * puffs(vec3<f32>(p.z * 1.1, p.x * 0.5, 0.4) + vec3<f32>(s.yx, 0.0)).y;
     let flat_ = vec3<f32>(ax / (rim * select(0.3, 0.5, ax > 0.0)), (p.y - 0.318 - 0.12 * ax * ax) / 0.034, p.z / 0.3);
     let anvil = (length(flat_) - 1.0) * 0.034 * (1.0 + 2.0 * clamp(length(flat_) - 1.0, 0.0, 1.0));
-    tower = joined(tower, egg(q - vec3<f32>(0.0, 0.335, 0.0), vec3<f32>(0.085, 0.035, 0.085)), 0.03);
+    tower = joined(tower, egg(q - vec3<f32>(0.0, 0.34, 0.0), vec3<f32>(0.1, 0.055, 0.1)), 0.04);
     return vec2<f32>(joined(tower, anvil, 0.05), smoothstep(-0.02, 0.05, tower - anvil));
 }
 
@@ -361,14 +371,14 @@ fn thunder(p: vec3<f32>, at: vec2<f32>, fine: bool) -> f32 {
             out += at.y * (0.11 * (0.52 - fibres) + 0.035 * (0.5 - tufts));
         }
     }
-    return clamp(-out / mix(0.012, 0.03, at.y), 0.0, 1.0);
+    return smoothstep(0.0, mix(0.024, 0.06, at.y), -out);
 }
 
 fn thunderhead(d: vec2<f32>, start: f32) -> Met {
     var m = Met(1.0, 0.0, 0.0, 0.0);
     var off = d.x - u.bake_seed.z;
     off -= 6.2831853 * round(off / 6.2831853);
-    if (abs(off - 0.1) > 0.75 || d.y > 0.42) {
+    if (abs(off - 0.1) > 0.8 || d.y > 0.68) {
         return m;
     }
     let s = u.cloud_sun.xyz;
@@ -378,7 +388,8 @@ fn thunderhead(d: vec2<f32>, start: f32) -> Met {
     let light = normalize(vec3<f32>(s.x * c - s.z * n, max(s.y, 0.0) + 0.35, (s.z * c + s.x * n) * 0.25 - 0.35));
     var z = -0.34 + 0.012 * start;
     for (var i = 0; i < 56; i++) {
-        let p = vec3<f32>(off, d.y, z);
+        // Drawn up to its height: well up the view.
+        let p = vec3<f32>(off / 1.12, d.y / 1.27, z);
         let at = thunderhead_at(p);
         let much = thunder(p, at, true);
         if (much > 0.0) {

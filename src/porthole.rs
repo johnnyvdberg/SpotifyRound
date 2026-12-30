@@ -71,8 +71,8 @@ const STRIP: f32 = 1.9;
 const HEAVENS: [u32; 2] = [BAKE[0], 512];
 const SLICES: u32 = 8;
 /// How many frames the cloud strip is baked over behind the mist, some
-/// columns each: the thunderhead's takes 65 ms.
-const CLOUD_SLICES: u32 = 16;
+/// columns each: fewer than the mist hides them for.
+const CLOUD_SLICES: u32 = 24;
 /// How far the clouds may drift from the strip's middle before it is.
 const DRIFT: f32 = 0.38;
 /// The sine of the highest elevation the strip holds.
@@ -465,10 +465,12 @@ enum Clouds {
     Scud,
     /// A thunderhead far off, over small cumulus.
     Thunderhead,
+    /// None at all.
+    Clear,
 }
 
 impl Clouds {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Fair,
         Self::Towers,
         Self::Streets,
@@ -482,6 +484,7 @@ impl Clouds {
         Self::Mammatus,
         Self::Scud,
         Self::Thunderhead,
+        Self::Clear,
     ];
 }
 
@@ -529,7 +532,12 @@ const WEATHERS: [Weather; 14] = [
         name: "Calm dawn",
         what: "A long glassy swell",
         when: DAWN,
-        clouds: &[Clouds::Bands, Clouds::Mackerel, Clouds::Cirrus],
+        clouds: &[
+            Clouds::Bands,
+            Clouds::Mackerel,
+            Clouds::Cirrus,
+            Clouds::Clear,
+        ],
         overcast: 0.0,
         force: 1,
         wind: "Light airs",
@@ -551,7 +559,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Trade winds",
         what: "Fair-weather cumulus",
         when: MORNING | MIDDAY | AFTERNOON,
-        clouds: &[Clouds::Fair, Clouds::Streets, Clouds::Towers],
+        clouds: &[Clouds::Fair, Clouds::Streets, Clouds::Towers, Clouds::Clear],
         overcast: 0.05,
         force: 5,
         wind: "ENE",
@@ -639,7 +647,12 @@ const WEATHERS: [Weather; 14] = [
         name: "Moonlit night",
         what: "Stars to the horizon",
         when: NIGHT,
-        clouds: &[Clouds::Fair, Clouds::Mackerel, Clouds::Cirrus],
+        clouds: &[
+            Clouds::Fair,
+            Clouds::Mackerel,
+            Clouds::Cirrus,
+            Clouds::Clear,
+        ],
         overcast: 0.0,
         force: 3,
         wind: "E",
@@ -661,7 +674,7 @@ const WEATHERS: [Weather; 14] = [
         name: "High latitude",
         what: "Cold, clear, a low sun",
         when: MORNING | MIDDAY | AFTERNOON | DUSK | NIGHT,
-        clouds: &[Clouds::Cirrus, Clouds::Lenses, Clouds::Bands],
+        clouds: &[Clouds::Cirrus, Clouds::Lenses, Clouds::Bands, Clouds::Clear],
         overcast: 0.1,
         force: 4,
         wind: "N",
@@ -688,6 +701,7 @@ const WEATHERS: [Weather; 14] = [
             Clouds::Mackerel,
             Clouds::Cirrus,
             Clouds::Lenses,
+            Clouds::Clear,
         ],
         overcast: 0.0,
         force: 3,
@@ -710,7 +724,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Doldrums",
         what: "Not a breath of wind",
         when: MIDDAY | AFTERNOON,
-        clouds: &[Clouds::Towers, Clouds::Fair],
+        clouds: &[Clouds::Towers, Clouds::Fair, Clouds::Clear],
         overcast: 0.0,
         force: 0,
         wind: "Calm",
@@ -732,7 +746,7 @@ const WEATHERS: [Weather; 14] = [
         name: "Starry night",
         what: "No moon; the Milky Way overhead",
         when: NIGHT,
-        clouds: &[Clouds::Few],
+        clouds: &[Clouds::Few, Clouds::Clear],
         overcast: 0.0,
         force: 2,
         wind: "SE",
