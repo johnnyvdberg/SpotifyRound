@@ -1671,6 +1671,8 @@ impl Porthole {
         let over: Vec<(usize, u32)> = with
             .iter()
             .filter(|(what, _)| match what {
+                // Nothing shows behind what hides the change of stop.
+                Over::Sea | Over::Sky | Over::Rain | Over::Flakes | Over::Drops if hidden => false,
                 Over::Rain => params.rain[0] > 0.0,
                 Over::Mist => params.wave[1] == 0.0,
                 Over::Wave => params.green[0] > UNDER,
@@ -1685,7 +1687,7 @@ impl Porthole {
             .collect();
         let shot = crate::lens::Shot {
             variant: None,
-            shapes: &self.drawn,
+            shapes: if hidden { &[] } else { &self.drawn },
             ahead: slice.map(|slice| crate::lens::Drawing {
                 variant: self.condition.index(),
                 slice,
@@ -1887,7 +1889,8 @@ impl Porthole {
                 } else {
                     MIST_IN + into
                 };
-                wave = (line, (since - 2.3).max(0.0), rough);
+                // Counted from when a sea strikes.
+                wave = (line, (since - 2.6).max(0.0), rough);
                 drains = if left < into {
                     0.0
                 } else {
@@ -1895,6 +1898,8 @@ impl Porthole {
                 };
             }
         }
+        // White with air as it strikes, clearing.
+        let struck = 1.25 * wave.2 * (-0.55 * wave.1).exp();
         // It washes the drops off the glass under it.
         let level = wave.0;
         if level > UNDER {
@@ -2138,7 +2143,7 @@ impl Porthole {
                     0.0
                 },
                 drains,
-                0.0,
+                struck,
             ],
         }
     }

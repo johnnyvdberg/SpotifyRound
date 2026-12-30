@@ -36,13 +36,15 @@ twice running:
 The storms come in grades: a thunderhead far off, a squall passing, a thunderstorm overhead, a
 gale, and a hurricane.
 
-Between stops a sea mist rolls over the glass for a few seconds and clears on the next. The ship
+Between stops something hides the view for a moment and the next is there when it goes: a sea slams
+over the glass in a gale, a slow swell rises past it in fair weather, and fog, rain and snow close
+in from the horizon (`porthole::Cover`). The ship
 rolls and pitches with the swell, more in a gale, where the sea sometimes climbs over the glass.
 The HUD gives the weather, the ship's time, its position and course, the wind, the sea and the
 barometer, then the last three entries of the log.
 
 A swipe to the left runs time on to the next weather, one to the right back to the last, and more add
-up: the sun, the moon and the clouds sweep over, what passes hurries by, and time slows as the mist
+up: the sun, the moon and the clouds sweep over, what passes hurries by, and time slows as the cover
 closes, for the next sky to be drawn behind it. The sea, the ship and the rain keep their pace, and
 lightning, fireworks and all else that flashes is left out until time runs as usual
 (`src/porthole/passage.rs`).
@@ -50,7 +52,7 @@ lightning, fireworks and all else that flashes is left out until time runs as us
 ## The sights
 
 Two to four sights pass in each stop, chosen from those that suit its weather and hour, the rare
-less often; none comes in the mists, and no two that fill the view come at once. Each enters the
+less often; none comes in the changes of stop, and no two that fill the view come at once. Each enters the
 log, in the ship's time, when it is first seen.
 
 | | Sights |
@@ -77,7 +79,7 @@ stop's weather and position, and each sight as it was first seen. A tap outside 
 - **The heavens.** The gradient, the sun's glow, the clouds and the aurora change too slowly to
   show from one frame to the next, so they are drawn ahead into a wide strip by bearing and
   elevation, a slice of it a frame. The clouds' shapes come from another strip, baked again each
-  stop, some columns a frame, in the 0.6 s that the mist hides all of the glass
+  stop, some columns a frame, in the 0.6 s that a wave or the weather hides all of the glass
   (`porthole_clouds.wgsl`). The clouds are volumes: a ray is followed through the layer, and from
   points in it towards the light, through a small repeating cube of billows and wisps that is baked
   once. A stop has one of fourteen kinds, its weather's: fair cumulus, towers, streets, bands,
@@ -99,7 +101,10 @@ stop's weather and position, and each sight as it was first seen. A tap outside 
 - **The glass.** The sea and the sky are drawn apart, each up to the horizon, and the window's
   rim over them as a thin ring. Raindrops, simulated on the CPU, are a quad each, the scene drawn
   again in it, bent and upside down. The rain's streaks and the snow's flakes are small quads too.
-- **The mist.** Laid over all of it: two layers of baked billows drifting apart, the sun or the
+- **The wave.** Laid over all of it, at a change of stop and in a gale: a waterline lapping along
+  the glass, the light going from turquoise to deep blue under it, shafts, foam and bubbles. The
+  scene is not drawn where the water lets nothing through.
+- **The mist.** Laid over all of it as the weather closes in, from the horizon: two layers of baked billows drifting apart, the sun or the
   moon glowing through. Where it is solid the view behind is not drawn, and as it closes in the
   sea is smoothed and the gale's streaks fade out, which it would hide.
 - **The sights.** Before the view, the sights are drawn into a layer of their own: every moving

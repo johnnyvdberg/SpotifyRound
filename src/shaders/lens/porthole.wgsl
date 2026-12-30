@@ -90,7 +90,7 @@ struct Params {
     mist_edge: vec4<f32>,
     // The wave over the glass (`green` has its line): how rough it is;
     // whether a wave hides the change of stop, not the weather; how far it
-    // is running off.
+    // is running off; how white with air it is, having just struck.
     wave: vec4<f32>,
     // The shapes drawn into the sight layer (`porthole_sights.wgsl`).
     shapes: array<Shape, SHAPES>,
@@ -1057,16 +1057,18 @@ fn vs_mist(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -
 fn fs_mist(in: MistVarying) -> @location(0) vec4<f32> {
     let p = field_position(in.position.xy, u.frame);
     let t = u.scene_look.w;
-    // Two depths of it, the nearer blown by faster.
-    let far = billows(p * 0.31 + vec2<f32>(t * 0.014, t * 0.002));
-    let near = billows(p * 0.62 + vec2<f32>(t * 0.036, t * 0.005) + far.x * 0.12);
+    // Two depths of it, the nearer blown by faster,
+    // drawn out along the horizon.
+    let q = level(p) * vec2<f32>(0.55, 1.35);
+    let far = billows(q * 0.31 + vec2<f32>(t * 0.014, t * 0.002));
+    let near = billows(q * 0.62 + vec2<f32>(t * 0.036, t * 0.005) + far.x * 0.12);
     let body = far.x * 0.6 + near.x * 0.4;
     let much = u.mist.w;
     let away = 1.0 / dot(in.out_, in.out_);
     let up = in.out_.y * sqrt(away);
     // How far off the horizon it has come here, ragged; and how thick.
     let off = select(-1.9 * up, 1.7 * up, up > 0.0);
-    let edge = much * 2.0 - 0.35 + (body - 0.5) * 0.6;
+    let edge = much * 2.0 - 0.35 + (body - 0.5) * 0.38;
     let bank = smoothstep(edge + 0.24, edge - 0.24, off) * smoothstep(0.0, 0.15, much);
     let thick = 1.0 - exp(-(1.2 + 5.0 * much) * (0.35 + body));
     let cover = mix(bank * thick, 1.0, smoothstep(0.90, 0.99, much));
@@ -1077,6 +1079,18 @@ fn fs_mist(in: MistVarying) -> @location(0) vec4<f32> {
     let lit = 0.92 + 0.55 * (body - 0.5) + glow;
     // Near enough the encoding of it.
     return vec4<f32>(in.colour * sqrt(lit), cover);
+}
+
+// A bubble in the cell of `at` that has one: its rim lit from above, and a
+// glint on it.
+fn bubble(at: vec2<f32>, few: f32) -> f32 {
+    let h = hash22(floor(at));
+    let o = (fract(at) - 0.25 - 0.5 * h.yx) / (0.05 + 0.16 * h.y * h.y);
+    let r2 = dot(o, o);
+    let rim = max(1.0 - abs(r2 - 0.72) * 3.6, 0.0);
+    let g = o - vec2<f32>(-0.32, 0.42);
+    let glint = max(1.0 - dot(g, g) * 9.0, 0.0);
+    return step(few, h.x) * (rim * (0.30 + 0.35 * o.y) + glint * glint * 0.9);
 }
 
 // The sea over the glass: a storm's now and then, and at a change of stop
@@ -1099,9 +1113,8 @@ fn fs_wave(in: Varying) -> @location(0) vec4<f32> {
     let drains = u.wave.z;
     // By night there is a little left of it.
     let light = u.mist.rgb + vec3<f32>(0.006, 0.012, 0.014);
-    let swell = wave_tile(vec2<f32>(q.x * 0.13 + t * 0.045, 0.37 + t * 0.017)).w;
-    let chop = wave_tile(vec2<f32>(q.x * 0.41 - t * 0.08, 0.71 + t * 0.03)).w;
-    let depth = u.green.x + (swell - 0.45) * mix(0.30, 0.55, rough) + (chop - 0.45) * mix(0.07, 0.22, rough) - q.y;
+    let laps = wave_tile(vec2<f32>(q.x * 0.17 + t * 0.040, 0.37 + t * 0.019));
+    let depth = u.green.x + (laps.w - 0.45) * mix(0.34, 0.70, rough) - q.y;
     // Its foam and its murk: heaps of it, turning over as they rise.
     let heaps = billows(q * 0.42 + vec2<f32>(t * 0.031, -since * 0.10)).x;
     let lace = wave_tile(q * vec2<f32>(0.62, 0.80) + vec2<f32>(-t * 0.040, -since * 0.13) + heaps * 0.10);
@@ -1116,33 +1129,23 @@ fn fs_wave(in: Varying) -> @location(0) vec4<f32> {
         let cover_ = clamp(spray * 0.8 + film * 0.45 + lip * 0.5, 0.0, 1.0);
         return vec4<f32>(encode(light * vec3<f32>(0.86, 0.95, 0.96)).rgb, cover_);
     }
-    // What light is left of it, by colour.
-    let left = exp(-depth * vec3<f32>(3.4, 1.35, 1.05));
+    // What light is left of it, by colour; and how near the line it is.
+    let fades = exp(-depth * vec4<f32>(3.4, 1.35, 1.05, 6.5));
     let shaft = wave_tile(vec2<f32>(q.x * 0.30 + q.y * 0.13 + t * 0.011, t * 0.019)).w;
-    let shine = smoothstep(0.38, 0.80, shaft) * exp(-depth * 1.0);
-    var water = vec3<f32>(0.006, 0.050, 0.068) + vec3<f32>(0.13, 0.30, 0.29) * left + vec3<f32>(0.05, 0.17, 0.16) * shine;
+    let shine = smoothstep(0.38, 0.80, shaft) * fades.z;
+    var water = vec3<f32>(0.006, 0.050, 0.068) + vec3<f32>(0.13, 0.30, 0.29) * fades.rgb + vec3<f32>(0.05, 0.17, 0.16) * shine;
     water *= 0.72 + 0.56 * heaps;
     // White where it is full of air: under the line, and all of it where it
     // has just struck.
-    let struck = rough * exp(-since * 0.85) * exp(-depth * 0.25);
-    let airy = clamp(0.95 * struck + 0.72 * exp(-depth * 7.5) + 0.10, 0.0, 1.0);
+    let airy = min(u.wave.w + 0.72 * fades.w + 0.10, 1.05);
     let foam = smoothstep(0.98 - airy, 1.32 - airy, heaps * 0.50 + lace.w * 0.55);
-    let white = mix(vec3<f32>(0.34, 0.62, 0.62), vec3<f32>(0.86, 0.96, 0.96), exp(-depth * 5.0) * 0.8 + 0.2 * struck);
-    water = mix(water, white * (0.78 + 0.35 * lace.z), foam * 0.92);
+    let white = mix(vec3<f32>(0.34, 0.62, 0.62), vec3<f32>(0.86, 0.96, 0.96), min(fades.w + 0.55 * u.wave.w, 1.0));
+    water = mix(water, white * (0.70 + 0.30 * lace.z + 0.25 * heaps), foam * 0.92);
     // Bubbles, large and few, small and many, swaying up.
-    for (var k = 0; k < 2; k++) {
-        let scale = select(17.0, 8.0, k == 0);
-        let sway = 0.018 * sin(q.y * 11.0 + t * 2.3 + f32(k) * 2.0);
-        let at = vec2<f32>(q.x + sway, q.y - t * select(0.16, 0.27, k == 0)) * scale;
-        let h = hash22(floor(at) + f32(k) * 31.0);
-        let size = 0.05 + 0.16 * h.y * h.y;
-        let o = (fract(at) - 0.25 - 0.5 * h.yx) / size;
-        let r = length(o);
-        let edge = smoothstep(0.62, 0.92, r) * smoothstep(1.06, 0.94, r);
-        let glint = exp(-dot(o - vec2<f32>(-0.32, 0.42), o - vec2<f32>(-0.32, 0.42)) * 14.0);
-        let there = step(0.80 - 0.25 * struck - 0.12 * rough, h.x) * (0.35 + 0.65 * exp(-depth * 0.9));
-        water += vec3<f32>(0.42, 0.62, 0.60) * (edge * (0.30 + 0.35 * o.y) + glint * 0.9) * there;
-    }
+    let sway = q.x + 0.018 * sin(q.y * 11.0 + t * 2.3);
+    let few = 0.80 - 0.25 * u.wave.w - 0.12 * rough;
+    let shown = bubble(vec2<f32>(sway, q.y - t * 0.27) * 8.0, few) + bubble(vec2<f32>(sway + 0.37, q.y - t * 0.16) * 17.0, few);
+    water += vec3<f32>(0.42, 0.62, 0.60) * (shown * (0.35 + 0.65 * fades.z));
     // The line itself, where the water climbs the glass a little.
     water += vec3<f32>(0.55, 0.62, 0.60) * exp(-depth * depth * 9000.0) * 0.6;
     let thick = min(0.62 + depth * 1.7, 1.0);
