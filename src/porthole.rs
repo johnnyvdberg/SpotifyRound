@@ -1565,11 +1565,11 @@ impl Light {
         let mut cloud_shade = mix3([0.045, 0.057, 0.084], [0.42, 0.47, 0.56], day);
         cloud_shade = mix3(cloud_shade, [0.28, 0.2, 0.28], twilight * 0.7);
         // Cloud over everything: greyer, darker, the sun's glow damped.
-        // Less so by night, which is dark enough.
+        // By night, dark enough, it glows a little instead.
         let o = overcast;
         let night = 1.0 - day;
         if o > 0.0 {
-            let dims = |by: f32| by + (1.0 - by) * 0.8 * night;
+            let dims = |by: f32| by + (1.3 - by) * night;
             zenith = mix3(zenith, scale3(grey(horizon), dims(0.75)), o);
             horizon = mix3(horizon, scale3(grey(horizon), dims(0.8)), o);
             glow = scale3(glow, 1.0 - 0.85 * o);
@@ -1730,8 +1730,9 @@ impl Porthole {
                 crate::lens::Overlay {
                     vertex,
                     entry,
-                    // A drop redoes the frame it bends.
-                    blend: !matches!(what, Over::Sea | Over::Sky | Over::Swell | Over::Drops),
+                    // A drop redoes the frame it bends, but for its trail in a
+                    // hurricane.
+                    blend: !matches!(what, Over::Sea | Over::Sky | Over::Swell),
                     constants,
                 }
             })

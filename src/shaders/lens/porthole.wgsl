@@ -702,7 +702,7 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
         // behind in a lace drawn out down the wind.
         let torn = wave_tile(at * vec2<f32>(0.016, 0.050) + u.wave_shift.zw * vec2<f32>(0.5, 1.0));
         let lace = 0.45 * torn.z + 0.30 * small.z + 0.35 * small.w;
-        let breaks = smoothstep(0.70, 0.98, crest + 0.50 * (torn.w - 0.5));
+        let breaks = smoothstep(0.64, 0.88, crest + 0.50 * (torn.w - 0.5));
         let trails = smoothstep(0.52, 0.78, torn.w) * smoothstep(0.35, 0.75, lace) * 0.55;
         out.foam = max(breaks * (0.35 + 0.65 * smoothstep(0.15, 0.6, lace)), trails);
     }
@@ -1123,8 +1123,10 @@ fn fs_swell(in: Swell) -> @location(0) vec4<f32> {
     var col = sea_over(water, sky(water.reflects, false, p));
     // The sides turned from the light, those towards the ship and to the
     // left, darker than the backs, but for the haze before them.
-    let side = clamp(1.0 - 0.75 * in.lean.y - 0.45 * in.lean.x, 0.45, 1.5);
-    col *= mix(side, 1.0, water.haze);
+    let side = clamp(1.0 - 0.85 * in.lean.y - 0.65 * in.lean.x, 0.35, 2.0);
+    // What light the clouds shed on rough water, whatever it reflects.
+    let shed = u.horizon.rgb * vec3<f32>(0.13, 0.19, 0.19) * side * (0.45 + 1.1 * water.reflects.y);
+    col = mix(col * side + shed * (1.0 - water.foam), col, water.haze);
     // The wet glass dulls what is behind it.
     col = mix(col, u.horizon.rgb, 0.12 * u.rain.x);
     return encode(col);
@@ -1331,7 +1333,14 @@ fn fs_drop(in: DropVarying) -> @location(0) vec4<f32> {
     if (drop.shade == 0.0 || inside(in.position.xy) == 0.0) {
         discard;
     }
-    return glass(field_position(in.position.xy, u.frame), drop, EITHER);
+    let p = field_position(in.position.xy, u.frame);
+    var col = glass(p, drop, EITHER);
+    if (towering()) {
+        // The hills behind it are not known here (`view_at`): the trail it
+        // leaves lets them through.
+        col.a = mix(1.0, 0.22, smoothstep(0.9, 1.3, length(p - in.drop.xy) / in.drop.z));
+    }
+    return col;
 }
 
 struct MistVarying {
