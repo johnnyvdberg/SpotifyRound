@@ -891,6 +891,7 @@ fn fs_sight_bolt(in: SightVarying) -> @location(0) vec4<f32> {
     let cloud = wave_tile(p / spread * vec2<f32>(0.25, 0.6) + s.b.x).w;
     let glow = exp(-dot(r, r)) * s.b.y * (0.3 + cloud) * smoothstep(base.y, base.y + spread * 0.1, p.y);
     var near = 1e3;
+    var forks = 1e3;
     var last = top;
     for (var k = 1; k <= 7; k++) {
         let f = f32(k) / 7.0;
@@ -898,9 +899,19 @@ fn fs_sight_bolt(in: SightVarying) -> @location(0) vec4<f32> {
         let to = mix(top, base, f) + vec2<f32>(select(jitter, 0.0, k == 7), 0.0);
         near = min(near, segment(p, last, to).x);
         last = to;
+        // Half its bends fork, away from it and down.
+        let h = hash22(vec2<f32>(f32(k) + 9.0, s.b.x));
+        if (k < 6 && h.x < 0.55) {
+            let aside = select(-1.0, 1.0, h.y > 0.5) * spread;
+            let knee = to + vec2<f32>(aside * 0.12, -0.07 * spread);
+            let tip = knee + vec2<f32>(aside * (0.04 + 0.16 * h.x), -0.16 * spread);
+            let end = vec2<f32>(tip.x, max(tip.y, base.y));
+            forks = min(forks, min(segment(p, to, knee).x, segment(p, vec2<f32>(knee.x, max(knee.y, base.y)), end).x));
+        }
     }
     let n = near / s.b.w;
-    let bolt = exp(-n * n) * s.b.z;
+    let m = forks / s.b.w;
+    let bolt = max(exp(-n * n), 0.5 * exp(-m * m)) * s.b.z;
     return vec4<f32>(vec3<f32>(0.75, 0.8, 1.0) * (bolt * 2.0 + glow * 0.5), 0.0);
 }
 

@@ -86,7 +86,11 @@ const STRIKES: &str = "strikes";
 const OTHERS: [(&str, &str, &str); 3] = [
     (COASTS, "Coastlines", "Cliffs, ports, islands far off"),
     (SEAS, "Seas over the glass", "In gales and hurricanes"),
-    (STRIKES, "Storm lightning", "Thunderstorms and gales"),
+    (
+        STRIKES,
+        "Storm lightning",
+        "Thunder, lightning storms, gales",
+    ),
 ];
 
 /// Each sight's name in the file and on the page, and when it comes.

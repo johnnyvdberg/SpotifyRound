@@ -66,7 +66,7 @@ field, Rheinberg lighting and phase contrast: paramecia, Euglena, diatoms, volvo
 Vorticella, Spirogyra, a tardigrade and more, under a focus that drifts through the drop and an
 objective that turns to a stronger one partway through (see [docs/microscope.md](microscope.md)).
 The **Porthole** is the sea and the sky through a ship's porthole over thirty-minute days: calm
-dawns, trade winds, the doldrums, squalls, thunderheads, thunderstorms, gales and hurricanes,
+dawns, trade winds, the doldrums, squalls, thunderheads, thunderstorms, lightning storms, gales and hurricanes,
 fog, snow, moonlit and starry nights under the Milky Way, the high latitudes and landfall at
 sunset, with rain running down the glass and sights passing now and then, from gulls, puffins
 and flying fish to orcas, a whale breaching, a meteor shower or, once in a while, an eclipse,

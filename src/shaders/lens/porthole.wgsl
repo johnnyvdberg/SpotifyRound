@@ -69,14 +69,15 @@ struct Params {
     // it, field units.
     drops: array<vec4<f32>, 64>,
     // A wave over the glass: its line's height (field units), how
-    // long since it came (seconds), seconds (wrapping), and the bolt's
-    // segments; the lightning:
-    // the bolt's brightness, the flash's, and the bolt's bearing span.
+    // long since it came (seconds), seconds (wrapping); the lightning: the
+    // brightest bolt's light, the clouds' flash, and that bolt's bearing at
+    // the sea and the sine of its top's elevation.
     green: vec4<f32>,
     flash: vec4<f32>,
-    // The bolt: points along it, bearing and sine of elevation, two each,
-    // from the cloud base down to the sea.
-    bolt: array<vec4<f32>, 8>,
+    // The bolts, two each: where it leaves the cloud and where it ends, on
+    // the level glass; a seed, how bright it is and its branches, and how
+    // high the sea is there.
+    bolts: array<vec4<f32>, 8>,
     // A lighthouse on the horizon (in fog): its bearing, how far across the
     // view its beam points, how bright it shows, and how far at the ship.
     beacon: vec4<f32>,
@@ -93,6 +94,13 @@ struct Params {
     // whether a wave hides the change of stop, not the weather; how far it
     // is running off; how white with air it is, having just struck.
     wave: vec4<f32>,
+    // The great seas: each its waves a metre (radians) along and out, its
+    // phase at the ship and its height; the eye's height over them, and how
+    // high they stand against the sky (height over distance) at the left of
+    // the view, its middle and its right.
+    swell: array<vec4<f32>, 6>,
+    // Which of their sheet's quads nearer ones hide, a bit each.
+    hidden: array<vec4<u32>, 21>,
     // The shapes drawn into the sight layer (`porthole_sights.wgsl`).
     shapes: array<Shape, SHAPES>,
 };
@@ -149,8 +157,8 @@ const MOON_AT: vec2<f32> = vec2<f32>(256.0, 512.0);
 const MOON_SIDE: f32 = 128.0;
 
 fn rain_shown() -> bool {
-    // The squall, the gale, the thunderstorm and the hurricane.
-    return CONDITION == 2 || CONDITION == 3 || CONDITION == 12 || CONDITION == 13;
+    // The squall, the gale, the thunderstorms and the hurricane.
+    return CONDITION == 2 || CONDITION == 3 || CONDITION == 12 || CONDITION == 13 || CONDITION == 14;
 }
 
 fn fog() -> bool {
@@ -165,7 +173,7 @@ fn sunless() -> bool {
 }
 
 fn pathless() -> bool {
-    return CONDITION == 12 || CONDITION == 13;
+    return CONDITION == 12 || CONDITION == 13 || CONDITION == 14;
 }
 
 fn moonlit() -> bool {
@@ -185,9 +193,9 @@ fn gale() -> bool {
     return CONDITION == 3 || CONDITION == 13;
 }
 
-// A gale, a hurricane or a thunderstorm.
+// A gale, a hurricane, a thunderstorm or a lightning storm.
 fn lightning_shown() -> bool {
-    return gale() || CONDITION == 12;
+    return gale() || CONDITION == 12 || CONDITION == 14;
 }
 
 fn milky_way() -> bool {
@@ -207,10 +215,15 @@ fn calm() -> bool {
 }
 
 // Seas whose far crests stand over the horizon (`water.w`): those of a wind
-// of force 4 and up.
+// of force 4 and up, but a hurricane's.
 fn heaving() -> bool {
     return CONDITION == 1 || CONDITION == 2 || CONDITION == 3 || CONDITION == 6
-        || CONDITION == 10 || CONDITION == 12 || CONDITION == 13;
+        || CONDITION == 10 || CONDITION == 12 || CONDITION == 14;
+}
+
+// A hurricane, whose seas are a sheet of hills (`vs_swell`) instead of flat.
+fn towering() -> bool {
+    return CONDITION == 13;
 }
 
 fn snow() -> bool {
@@ -548,42 +561,16 @@ fn beacon_on_sea(reflects: vec3<f32>, down: f32) -> vec3<f32> {
     return vec3<f32>(1.0, 0.88, 0.66) * (path + sheen) * u.beacon.z;
 }
 
-// The lightning at bearing `az` and elevation (its sine) `e`: the bolt,
-// and the flash lighting the cloud round it, but for how much of it there is.
-// Its jags are lost in the sea's waves: there (`traced` false) it is a line
-// from its top to its foot.
-fn lightning(az: f32, e: f32, traced: bool) -> vec3<f32> {
-    let towards = exp(-abs(az - 0.5 * (u.flash.z + u.flash.w)) * 3.0);
-    var light = u.flash.y * towards;
-    if (!traced && az > u.flash.z - 0.06 && az < u.flash.w + 0.06) {
-        // The last point holds its foot, however few it has.
-        let foot = u.bolt[7].zw;
-        let top = u.bolt[0].xy;
-        let k = clamp((top.y - e) / max(top.y - foot.y, 1e-4), 0.0, 1.0);
-        let near = abs(az - mix(top.x, foot.x, k));
-        light += u.flash.x * (exp(-near / 0.0022) * 3.0 + exp(-near / 0.012) * 0.4);
-    }
-    if (traced && az > u.flash.z - 0.03 && az < u.flash.w + 0.03) {
-        var near = 1e3;
-        let at = vec2<f32>(az, e);
-        // Its points are evenly spaced down to the sea: only the segments
-        // about this height, and as many as the uniforms say, so the loop
-        // stays a loop.
-        let first = u.bolt[0].y;
-        let last = u32(u.green.w);
-        let k = clamp((first - e) / max(first - u.bolt[7].w, 1e-4), 0.0, 1.0) * u.green.w;
-        let from_k = u32(max(k - 1.0, 0.0));
-        for (var i = from_k; i < min(from_k + 3u, last); i++) {
-            let pair = u.bolt[i / 2u];
-            let next = u.bolt[(i + 1u) / 2u];
-            let a = select(pair.xy, pair.zw, (i & 1u) == 1u);
-            let b = select(next.xy, next.zw, (i & 1u) == 0u);
-            let ab = b - a;
-            let h = clamp(dot(at - a, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
-            near = min(near, length(at - a - ab * h));
-        }
-        let pixel = u.frame.w * u.optics.x;
-        light += u.flash.x * (smoothstep(1.6 * pixel, 0.4 * pixel, near) * 4.0 + exp(-near / 0.006) * 0.5);
+// The lightning at bearing `az` and elevation (its sine) `e`: the flash
+// lighting the cloud, and for the sea to throw back the brightest bolt, a
+// line whose jags are lost in the waves. In the sky the bolts are laid over
+// it (`vs_bolt`).
+fn lightning(az: f32, e: f32, lit: bool) -> vec3<f32> {
+    let off = abs(az - u.flash.z);
+    var light = u.flash.y * exp(-off * 2.4);
+    if (!lit && off < 0.06) {
+        let down = smoothstep(u.flash.w, u.flash.w * 0.8, e);
+        light += u.flash.x * down * (exp(-off / 0.0022) * 3.0 + exp(-off / 0.012) * 0.4);
     }
     return vec3<f32>(0.75, 0.8, 1.0) * light;
 }
@@ -644,7 +631,13 @@ fn sea(towards: vec3<f32>) -> Sea {
     }
     let down = -d.y;
     let reach = u.optics.y / max(down, 1e-4);
-    let at = d.xz * reach;
+    // Of the great seas, as in a drop, halfway up one.
+    return water_at(d, d.xz * reach, reach, vec2<f32>(0.0), select(0.0, 0.5, towering()));
+}
+
+// The water met along `d`, `at` metres along and out from the ship, `reach`
+// off; on a great sea that slopes by `lean` there, `crest` of the way up it.
+fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32) -> Sea {
     // Two layers of the tile, the swell and the chop across it; each fades
     // flat where a pixel's footprint on the sea (which grows with the
     // square of the distance, looking along it) outgrows its waves, before
@@ -654,7 +647,7 @@ fn sea(towards: vec3<f32>) -> Sea {
     let footprint = -reach * reach * u.optics.w;
     let far_big = exp(footprint * u.waves.z);
     let far_small = exp(footprint * u.waves.w);
-    let slope = big.xy * (u.waves.x * far_big) + rotate(small.xy, -0.9) * (u.waves.y * far_small);
+    let slope = big.xy * (u.waves.x * far_big) + rotate(small.xy, -0.9) * (u.waves.y * far_small) + lean;
     let n = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     var out: Sea;
     out.reflects = reflect(d, n);
@@ -672,6 +665,13 @@ fn sea(towards: vec3<f32>) -> Sea {
     // The water lighter on faces turned to the eye, and where the light
     // comes through a crest.
     out.body = u.water.rgb * (0.5 + 0.6 * cos_v + 0.9 * big.w * far_big);
+    if (towering()) {
+        // Dark in the hollows; the light green through the top of a sea.
+        out.body = out.body * (0.35 + 0.8 * crest)
+            + u.cloud_lit.rgb * vec3<f32>(0.03, 0.15, 0.13) * crest * crest * crest * (0.3 + 0.9 * big.w);
+        // And less of the sky in them.
+        out.fresnel *= 0.45 + 0.55 * crest;
+    }
     // Glitter: the light's highlight, rougher further off, where the sea's
     // many small slopes blur it into a path.
     out.over = vec3<f32>(0.0);
@@ -686,7 +686,7 @@ fn sea(towards: vec3<f32>) -> Sea {
         let crest = big.w * far_big + small.w * far_small * 0.6;
         foam = smoothstep(0.0, 0.12, crest - u.foam.w) * (0.4 + 0.6 * small.z);
     }
-    if (gale()) {
+    if (gale() && !towering()) {
         // Foam blown into long streaks down the wind, over the backs of
         // the waves; lost in the mist as it comes over them.
         let clear = 1.0 - smoothstep(0.2, 0.5, u.mist.w);
@@ -697,9 +697,18 @@ fn sea(towards: vec3<f32>) -> Sea {
         }
     }
     out.foam = foam * far_big;
+    if (towering()) {
+        // Breaking along the top, tumbling down the face in rags, and left
+        // behind in a lace drawn out down the wind.
+        let torn = wave_tile(at * vec2<f32>(0.016, 0.050) + u.wave_shift.zw * vec2<f32>(0.5, 1.0));
+        let lace = 0.45 * torn.z + 0.30 * small.z + 0.35 * small.w;
+        let breaks = smoothstep(0.64, 0.88, crest + 0.50 * (torn.w - 0.5));
+        let trails = smoothstep(0.52, 0.78, torn.w) * smoothstep(0.35, 0.75, lace) * 0.55;
+        out.foam = max(breaks * (0.35 + 0.65 * smoothstep(0.15, 0.6, lace)), trails);
+    }
     // The wash along the hull: water churned white in streaks streaming
     // past, and on a clear night glowing where it is broken.
-    let hull = smoothstep(16.0, 5.0, reach);
+    let hull = select(smoothstep(16.0, 5.0, reach), 0.0, towering());
     var lit = 0.0;
     if (hull > 0.0) {
         let churn = wave_tile(at * vec2<f32>(0.10, 0.5) + u.wave_shift.xy * vec2<f32>(12.0, 0.0));
@@ -727,7 +736,7 @@ fn sea(towards: vec3<f32>) -> Sea {
 fn sea_over(s: Sea, reflected: vec3<f32>) -> vec3<f32> {
     let sky_over = mix(u.horizon.rgb, u.zenith.rgb, 0.45);
     var col = mix(s.body, mix(reflected, sky_over, s.strewn), s.fresnel) + s.over;
-    col = mix(col, u.foam.rgb, s.foam);
+    col = mix(col, u.foam.rgb * select(1.0, 1.35, towering()), s.foam);
     return mix(col, u.horizon.rgb, s.haze);
 }
 
@@ -1046,6 +1055,219 @@ fn fs_rain(in: Streak) -> @location(0) vec4<f32> {
     return vec4<f32>(encode(u.cloud_lit.rgb * 1.3).rgb, 0.2 * across * across * inside(in.position.xy));
 }
 
+// The great seas (`porthole::Ride`): a sheet of them out from the ship to the
+// horizon, `SWELL_ROWS` quads out and `SWELL_COLUMNS` across, laid from the
+// furthest to the nearest, so each hill hides what is behind it.
+struct Swell {
+    @builtin(position) position: vec4<f32>,
+    // From the eye, metres.
+    @location(0) at: vec3<f32>,
+    // How it slopes, along and out, and how near a crest it is.
+    @location(1) lean: vec3<f32>,
+};
+
+const SWELL_ROWS: u32 = 96u;
+const SWELL_COLUMNS: u32 = 28u;
+
+@vertex
+fn vs_swell(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Swell {
+    let side = quad_corner(index);
+    let row = f32(SWELL_ROWS - i / SWELL_COLUMNS) - side.y;
+    let across = (f32(i % SWELL_COLUMNS) + side.x) / f32(SWELL_COLUMNS) * 2.0 - 1.0;
+    // Each row a twelfth further than the last, to 6 km; the first at the
+    // hull, for when she leans over it.
+    let z = select(2.0 * exp(row / 12.0), 0.2, row < 0.5);
+    let x = across * (z * 0.78 + 2.5);
+    var height = 0.0;
+    var highest = 0.0;
+    var lean = vec2<f32>(0.0);
+    for (var k = 0; k < 5; k++) {
+        let s = u.swell[k];
+        let phase = s.x * x + s.y * z + s.z;
+        let w = 2.2 * exp(sin(phase) - 1.0);
+        // Each fades out where the rows are too far apart for it, some four
+        // of its lengths off.
+        let there = s.w * exp(-z * z * dot(s.xy, s.xy) / 570.0);
+        height += there * (w - 1.025);
+        lean += s.xy * (there * w * cos(phase));
+        highest += s.w;
+    }
+    var at = vec3<f32>(x, height - u.swell[5].x, z);
+    if (row > f32(SWELL_ROWS) - 0.5) {
+        // Up to the horizon, a little under the sky's edge.
+        at.y = z * 0.003;
+    }
+    var out: Swell;
+    out.at = at;
+    out.lean = vec3<f32>(lean, clamp(0.5 + 0.83 * height / highest, 0.0, 1.0));
+    let ahead = at.y * u.view.w + at.z * u.view.z;
+    var p = vec2<f32>(at.x, at.y * u.view.z - at.z * u.view.w) / u.optics.x;
+    // None under a wave, where its water lets nothing through.
+    if (ahead > 0.0) {
+        p.y = max(p.y, (u.green.x - 0.75) * ahead);
+    }
+    let q = vec2<f32>(u.view.x * p.x - u.view.y * p.y, u.view.y * p.x + u.view.x * p.y);
+    let hidden = (u.hidden[i / 128u][(i / 32u) % 4u] >> (i % 32u)) & 1u;
+    out.position = select(vec4<f32>(q * u.frame.z / u.frame.xy, 0.0, ahead), vec4<f32>(0.0), hidden == 1u);
+    return out;
+}
+
+@fragment
+fn fs_swell(in: Swell) -> @location(0) vec4<f32> {
+    let p = field_position(in.position.xy, u.frame);
+    if (dot(p, p) > 1.01) {
+        discard;
+    }
+    let reach = length(in.at.xz);
+    let water = water_at(normalize(in.at), in.at.xz, reach, in.lean.xy, in.lean.z);
+    var col = sea_over(water, sky(water.reflects, false, p));
+    // The sides turned from the light, those towards the ship and to the
+    // left, darker than the backs, but for the haze before them.
+    let side = clamp(1.0 - 0.85 * in.lean.y - 0.65 * in.lean.x, 0.35, 2.0);
+    // What light the clouds shed on rough water, whatever it reflects.
+    let shed = u.horizon.rgb * vec3<f32>(0.13, 0.19, 0.19) * side * (0.45 + 1.1 * water.reflects.y);
+    col = mix(col * side + shed * (1.0 - water.foam), col, water.haze);
+    // The wet glass dulls what is behind it.
+    col = mix(col, u.horizon.rgb, 0.12 * u.rain.x);
+    return encode(col);
+}
+
+// A bolt of lightning over the sky (`porthole::PIECES` quads each): a
+// channel from the cloud to the sea, branches off it and twigs off those,
+// each a strip of short pieces, and a glow along all but the twigs.
+struct Channel {
+    @builtin(position) position: vec4<f32>,
+    // Across it, pixels, in the glow -1 to 1.
+    @location(0) across: f32,
+    // Half its width, pixels, 0 for the glow; how bright it is there.
+    @location(1) @interpolate(flat) half_width: f32,
+    @location(2) bright: f32,
+};
+
+const LIMBS: u32 = 7u;
+const TRUNK_PIECES: u32 = 32u;
+const LIMB_PIECES: u32 = 12u;
+const TWIG_PIECES: u32 = 6u;
+
+// The point `t` of the way (0 to 1) along a jagged channel along `line` (its
+// start and end): bends pushed aside, smaller ones on those, and smaller
+// still, down to its `pieces`.
+fn along_channel(line: vec4<f32>, seed: f32, pieces: f32, t: f32) -> vec2<f32> {
+    let along = line.zw - line.xy;
+    var off = 0.0;
+    var size = 0.17;
+    var each = pieces / 8.0;
+    for (var k = 0; k < 3; k++) {
+        let x = t * each;
+        let i = floor(x);
+        let row = seed + f32(k) * 13.0;
+        off += (mix(hash21(vec2<f32>(i, row)), hash21(vec2<f32>(i + 1.0, row)), x - i) - 0.5) * size;
+        size *= 0.45;
+        each *= 2.83;
+    }
+    return line.xy + along * t + vec2<f32>(-along.y, along.x) * off * min(t * 5.0, 1.0);
+}
+
+// The channel that leaves one along `line` at `from`, turned off it by the
+// `h` that is its own, `size` of its length.
+fn branching(line: vec4<f32>, start: vec2<f32>, h: vec2<f32>, size: f32, floor_: f32) -> vec4<f32> {
+    let along = line.zw - line.xy;
+    let turn = select(-1.0, 1.0, h.x > 0.5) * (0.45 + 0.65 * h.y);
+    let c = cos(turn);
+    let s = sin(turn);
+    let end = start + vec2<f32>(c * along.x - s * along.y, s * along.x + c * along.y) * size;
+    return vec4<f32>(start, end.x, max(end.y, floor_));
+}
+
+@vertex
+fn vs_bolt(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> Channel {
+    const CORES: u32 = TRUNK_PIECES + LIMBS * (LIMB_PIECES + 2u * TWIG_PIECES);
+    const EACH: u32 = CORES + TRUNK_PIECES / 4u + LIMBS * LIMB_PIECES / 4u;
+    let which = instance / EACH;
+    var piece = instance % EACH;
+    let bolt = u.bolts[2u * which + 1u];
+    var line = u.bolts[2u * which];
+    var seed = bolt.x;
+    // Which strip it is of, the glow's of four pieces to one.
+    let glows = piece >= CORES;
+    var step_ = 1u;
+    if (glows) {
+        piece = (piece - CORES) * 4u;
+        step_ = 4u;
+    }
+    var pieces = TRUNK_PIECES;
+    var width = 1.5;
+    var bright = bolt.y;
+    var tapers = 0.35;
+    if (piece >= TRUNK_PIECES) {
+        piece -= TRUNK_PIECES;
+        let twig = piece >= LIMBS * LIMB_PIECES;
+        if (twig) {
+            piece -= LIMBS * LIMB_PIECES;
+        }
+        let each = select(LIMB_PIECES, 2u * TWIG_PIECES, twig);
+        let limb = piece / each;
+        piece = piece % each;
+        // Off the trunk, further apart lower down, and shorter.
+        let h = hash22(vec2<f32>(f32(limb) + 3.0, seed));
+        let g = hash22(vec2<f32>(f32(limb) + 31.0, seed));
+        let from_ = 0.06 + 0.80 * (f32(limb) + g.x) / f32(LIMBS);
+        let start = along_channel(line, seed, f32(TRUNK_PIECES), from_);
+        line = branching(line, start, h, (0.12 + 0.42 * (1.0 - from_)) * (0.5 + 0.8 * g.y), bolt.w);
+        seed += 20.0 + f32(limb) * 3.0;
+        pieces = LIMB_PIECES;
+        width = 0.85;
+        bright = bolt.z * (0.45 + 0.4 * g.y);
+        tapers = 1.0;
+        if (twig) {
+            let second = piece / TWIG_PIECES;
+            piece = piece % TWIG_PIECES;
+            let k = hash22(vec2<f32>(f32(second) + 57.0, seed));
+            let off = along_channel(line, seed, f32(LIMB_PIECES), 0.25 + 0.4 * f32(second) + 0.2 * k.y);
+            line = branching(line, off, k, 0.30 + 0.25 * k.y, bolt.w);
+            seed += 40.0 + f32(second);
+            pieces = TWIG_PIECES;
+            width = 0.55;
+            bright *= 0.6;
+        }
+    }
+    let side = quad_corner(index);
+    let here = piece + u32(side.x) * step_;
+    let whole = f32(pieces);
+    let stride = f32(step_);
+    let before = along_channel(line, seed, whole, max(f32(here) - stride, 0.0) / whole);
+    let at = along_channel(line, seed, whole, f32(here) / whole);
+    let after = along_channel(line, seed, whole, min(f32(here) + stride, whole) / whole);
+    let way = after - before;
+    let normal = vec2<f32>(-way.y, way.x) / max(length(way), 1e-5);
+    let t = f32(here) / whole;
+    var half_width = width + 1.0;
+    if (glows) {
+        half_width = select(17.0, 34.0, pieces == TRUNK_PIECES);
+    }
+    let p = at + normal * (side.y * 2.0 - 1.0) * half_width * u.frame.w;
+    var out: Channel;
+    out.across = (side.y * 2.0 - 1.0) * select(half_width, 1.0, glows);
+    out.half_width = select(width, 0.0, glows);
+    // The trunk comes out of the cloud; the branches run out in the air.
+    let rises = select(1.0, smoothstep(0.0, 0.16, t), pieces == TRUNK_PIECES);
+    out.bright = bright * rises * (1.0 - tapers * t * t);
+    let rolled = vec2<f32>(u.view.x * p.x - u.view.y * p.y, u.view.y * p.x + u.view.x * p.y);
+    out.position = select(vec4<f32>(0.0), round_glass(rolled), bright > 0.004);
+    return out;
+}
+
+@fragment
+fn fs_bolt(in: Channel) -> @location(0) vec4<f32> {
+    let shown = clamp(in.bright, 0.0, 1.0) * inside(in.position.xy);
+    if (in.half_width == 0.0) {
+        let near = 1.0 - in.across * in.across;
+        return vec4<f32>(0.62, 0.68, 1.0, 0.30 * near * near * near * shown);
+    }
+    let cover = clamp(in.half_width + 0.5 - abs(in.across), 0.0, 1.0);
+    return vec4<f32>(0.95, 0.96, 1.0, cover * shown);
+}
+
 // The sea and the sky as field point `bent` shows them, in linear light:
 // either, or for a drop, which bends the view, whichever is there.
 const SEA: i32 = 1;
@@ -1054,6 +1276,16 @@ const EITHER: i32 = 0;
 
 fn view_at(bent: vec2<f32>, which: i32) -> vec3<f32> {
     let d = ray(bent);
+    if (towering() && which == EITHER) {
+        // A drop: the great seas as one slope up to where they end.
+        let across = clamp(d.x / (0.78 * d.z), -1.0, 1.0);
+        let line = mix(u.swell[5].z, select(u.swell[5].w, u.swell[5].y, across < 0.0), abs(across)) * d.z;
+        if (d.y >= line) {
+            return sky(d, true, bent);
+        }
+        let water = sea(normalize(vec3<f32>(d.x, d.y - line - 0.10, d.z)));
+        return sea_over(water, sky(water.reflects, false, bent));
+    }
     // The sky once a pixel: straight out, or as the sea reflects it.
     let on_sea = which == SEA || (which == EITHER && d.y < 0.0);
     if (!on_sea) {
@@ -1101,7 +1333,14 @@ fn fs_drop(in: DropVarying) -> @location(0) vec4<f32> {
     if (drop.shade == 0.0 || inside(in.position.xy) == 0.0) {
         discard;
     }
-    return glass(field_position(in.position.xy, u.frame), drop, EITHER);
+    let p = field_position(in.position.xy, u.frame);
+    var col = glass(p, drop, EITHER);
+    if (towering()) {
+        // The hills behind it are not known here (`view_at`): the trail it
+        // leaves lets them through.
+        col.a = mix(1.0, 0.22, smoothstep(0.9, 1.3, length(p - in.drop.xy) / in.drop.z));
+    }
+    return col;
 }
 
 struct MistVarying {
@@ -1170,7 +1409,12 @@ fn bubble(at: vec2<f32>, few: f32) -> f32 {
 // Over the line it leaves a film, running down in streaks, and beads.
 @vertex
 fn vs_wave(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
-    return Varying(round_glass(ring(index, i, 0.0, 1.0)));
+    var q = level(ring(index, i, 0.0, 1.0));
+    if (u.wave.z == 0.0) {
+        // Nor any so far over it that no spray gets there.
+        q.y = min(q.y, u.green.x + 1.0);
+    }
+    return Varying(round_glass(unlevel(q)));
 }
 
 @fragment

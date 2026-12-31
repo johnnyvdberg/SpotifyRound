@@ -146,7 +146,7 @@ impl Eye {
 
     /// Where the direction `bearing` (radians right of straight out) and
     /// `elevation` (its sine) is on the level glass.
-    fn toward(&self, bearing: f32, elevation: f32) -> Option<[f32; 2]> {
+    pub fn toward(&self, bearing: f32, elevation: f32) -> Option<[f32; 2]> {
         let d = direction(bearing, elevation.clamp(-1.0, 1.0).asin());
         self.see(scale3(d, 1e3)).map(|(level, _)| level)
     }
@@ -370,6 +370,7 @@ const SUN_LOW: u8 = DAWN | MORNING | super::AFTERNOON | DUSK;
 const STORMY: u16 = bits(&[
     Condition::Gale,
     Condition::Thunderstorm,
+    Condition::LightningStorm,
     Condition::Hurricane,
 ]);
 
@@ -412,6 +413,7 @@ const ABOUT: [About; 40] = [
         conditions: bits(&[
             Condition::Gale,
             Condition::Thunderstorm,
+            Condition::LightningStorm,
             Condition::MoonlitNight,
             Condition::Landfall,
         ]),
@@ -580,6 +582,7 @@ const ABOUT: [About; 40] = [
             Condition::Squall,
             Condition::Thunderstorm,
             Condition::Hurricane,
+            Condition::LightningStorm,
         ]),
         when: DAYLIGHT,
         weight: 2.0,
