@@ -209,8 +209,11 @@ fn landmark(s: vec4<f32>, i: f32, az: f32, e: f32) -> vec4<f32> {
         // falls on, broken by its facets, blue in its shade and at the
         // waterline.
         let peak = mix(1.0, 1.0 - abs(x), s.w - 1.0);
-        h = s.z * smoothstep(1.0, 0.75, abs(x)) * peak * (0.8 + 0.2 * rough);
-        let lit = clamp(select(0.3, 0.95, x * side > 0.0) - 0.3 * crag, 0.0, 1.0);
+        let lean = 0.4 * sin(i * 2.7 + 1.0);
+        h = s.z * smoothstep(1.0, 0.75, abs(x)) * peak * (0.68 + 0.32 * rough) * (1.0 + 0.3 * lean * x);
+        // The edge between the two runs down it slantwise, notched.
+        let edge = x - lean + 0.5 * (up - 0.5) * sign(lean) + 0.8 * (face.w - 0.5) + 0.35 * (rough - 0.5);
+        let lit = clamp(mix(0.3, 0.95, smoothstep(-0.12, 0.12, edge * side)) - 0.3 * crag, 0.0, 1.0);
         colour = mix(vec3<f32>(0.3, 0.48, 0.6) * u.cloud_lit.rgb, u.cloud_lit.rgb * 1.1, lit * (0.75 + 0.25 * up));
     } else {
         // A ship hull down: a low hull and a block amidships; her lamps
@@ -481,20 +484,34 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         colour = mix(colour, vec3<f32>(0.82, 0.74, 0.56) * (shade * 0.6 + lit * 0.5), beach * select(0.4, 0.85, fore));
         haze = select(mix(haze, 1.0, 0.4), haze, fore);
     } else if (kind == 5) {
-        // A fjord: headland behind headland, sheer to the water, waterfalls
-        // down the nearer ones; bare and streaked above, green at their foot.
-        let ends = smoothstep(1.0, 0.7, abs(x));
+        // A fjord: the flanks of mountains coming down to it from either
+        // side, one behind another towards the gap, and the peaks that close
+        // it off; waterfalls down the nearer ones.
+        let gap = 0.10 * (fract(n * 7.3) - 0.5);
         var wall = 0.0;
         var g = 0.0;
-        for (var k = 0; k < 3; k++) {
+        var way = 1.0;
+        for (var k = 0; k < 5; k++) {
             let f = f32(k);
-            let rise = wave_tile(vec2<f32>(o * (0.55 + 0.2 * f) + 0.37 * f, n + 0.29 * f)).w;
-            let fine = wave_tile(vec2<f32>(o * 9.0, n + 0.17 * f)).w;
-            let high = tall * ends * (1.0 - 0.22 * f) * (0.16 + smoothstep(0.30 + 0.05 * f, 0.40 + 0.05 * f, rise) * (0.44 + 0.35 * rise) + 0.09 * fine + 0.14 * rough.w);
+            // Its own skyline: peaks and shoulders, broken finer and finer.
+            let at = o * 6.5 + 13.7 * f + 40.0 * n;
+            let peaks = 0.52 * (1.0 - abs(2.0 * noise(vec2<f32>(at, f)) - 1.0)) + 0.26 * (1.0 - abs(2.0 * noise(vec2<f32>(at * 2.3, f + 5.0)) - 1.0))
+                + 0.15 * noise(vec2<f32>(at * 5.9, f + 9.0)) + 0.07 * noise(vec2<f32>(at * 14.0, f + 14.0));
+            var high = tall * (0.34 + 0.62 * peaks);
+            let from_ = select(-1.0, 1.0, k % 2 == 1);
+            if (k > 0) {
+                // Down to the water where the fjord goes in behind it: steep,
+                // and easing off into a point.
+                let short = (o - gap) * from_ - 0.012 + 0.052 * (f - 1.0) + 0.02 * (peaks - 0.5);
+                let inward = max(short + 0.075 * (4.0 - f) - 0.225 + 0.10 * (4.0 - f) * 0.2, 0.0);
+                high = tall * (1.06 - 0.05 * f) * (0.46 + 0.72 * peaks) * (1.0 - exp(-pow(inward * (8.5 - 0.6 * f), 0.82)));
+            }
+            high *= smoothstep(1.0, 0.72, abs(x));
             top = max(top, high);
             if (e < high) {
                 wall = high;
                 g = f;
+                way = from_;
             }
         }
         if (e > top + pixel) {
@@ -504,7 +521,8 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         let up = e / wall;
         // Streaked straight down, and split by a gully here and there.
         let size = 0.26 * tall;
-        let p = vec2<f32>(o, 0.6 * e) / size + vec2<f32>(9.0 * g, 40.0 * n);
+        // Its gullies run down with the flank.
+        let p = vec2<f32>(o + way * e * (0.12 + 0.5 * noise(vec2<f32>(o * 15.0, g))), 0.6 * e) / size + vec2<f32>(9.0 * g, 40.0 * n);
         let face = rock(p, pixel / size, side, front);
         let gully = noise(p * vec2<f32>(0.6, 0.35) + 5.0);
         let green = clamp(smoothstep(0.55, 0.15, up + 0.7 * (gully - 0.5)) * (0.6 + face.z), 0.0, 0.9);
@@ -514,14 +532,18 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         let snow = smoothstep(0.66, 0.86, e / tall + 0.35 * (noise(p * 1.2 + 2.0) - 0.5) + 0.22 * s.b.w + 0.12 * face.z);
         ground = mix(ground, vec3<f32>(0.9, 0.94, 1.0), snow * (0.55 + 0.45 * face.y));
         colour = ground * (shade * 0.6 + lit * 0.85 * face.x);
-        // The falls: a thread over the brink, wider and softer as it drops.
-        let stretch = 0.13;
+        // The falls: a thread from under the brink, finding its way down from
+        // ledge to ledge, lost here and there, wider at its foot.
+        let stretch = 0.17;
         let c = floor(o / stretch);
         let h = hash22(vec2<f32>(c, floor(n * 100.0) + g));
-        let thread = abs(o - (c + 0.2 + 0.6 * h.x) * stretch - 0.004 * (gully - 0.5)) / (pixel * (0.9 + 1.6 * (1.0 - up)));
-        let fall = exp(-thread * thread) * step(0.4, h.y) * step(0.45 * tall, wall) * smoothstep(1.0, 0.93, up);
-        colour = mix(colour, shade * 0.6 + lit * 0.6, 0.8 * fall);
-        haze = mix(haze, 1.0, 0.42 - 0.19 * g);
+        let ledge = up * (3.0 + 2.0 * h.x);
+        let wander = 0.010 * (noise(vec2<f32>(floor(ledge) + smoothstep(0.7, 1.0, fract(ledge)), 9.0 * h.y)) - 0.5) + 0.22 * way * (0.8 * wall - e);
+        let thread = abs(o - (c + 0.25 + 0.5 * h.x) * stretch - wander) / (pixel * (0.65 + 0.75 * (1.0 - up)));
+        let fall = exp(-thread * thread) * step(0.5, h.y) * step(0.42 * tall, wall) * step(1.5, g) * smoothstep(0.82, 0.72, up)
+            * smoothstep(0.22, 0.5, noise(vec2<f32>(e / pixel * 0.35, 5.0 * h.x)));
+        colour = mix(colour, shade * 0.6 + lit * 0.6, 0.7 * fall);
+        haze = mix(haze, 1.0, 0.56 - 0.13 * g);
         let a = vec2<f32>(fract(o / 0.09) - 0.5, (e - 2.0 * pixel) / 0.09);
         let k = hash22(vec2<f32>(floor(o / 0.09), 3.0 + floor(n * 100.0)));
         lamps = vec3<f32>(1.0, 0.74, 0.42) * exp(-dot(a, a) * 0.0081 / (pixel * pixel) * 0.6) * step(0.5, k.x) * night * 0.7;
