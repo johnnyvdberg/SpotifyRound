@@ -156,6 +156,10 @@ const BAKE_SIZE: vec2<f32> = vec2<f32>(1024.0, 1280.0);
 const TILE: f32 = 256.0;
 // The mist's billows, a tile as the waves' is: its corner.
 const MIST_AT: vec2<f32> = vec2<f32>(512.0, 512.0);
+const ROCK_AT: vec2<f32> = vec2<f32>(768.0, 512.0);
+// How many of its faces, and of its grains, the rock's tile is wide.
+const FACETS: f32 = 16.0;
+const GRAINS: f32 = 32.0;
 // The moon's face, baked beside the wave tile: its corner and side in texels.
 const MOON_AT: vec2<f32> = vec2<f32>(256.0, 512.0);
 const MOON_SIDE: f32 = 128.0;

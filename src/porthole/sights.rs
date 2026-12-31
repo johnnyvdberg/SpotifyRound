@@ -2738,6 +2738,21 @@ pub enum Coast {
 }
 
 impl Coast {
+    /// Over how many rounds of the heavens it is drawn again ([`crate::lens::Drawing::part`]):
+    /// rock and ice only follow the light, what blinks or turns must keep up.
+    pub fn parts(self) -> u32 {
+        match self {
+            Self::Mountains
+            | Self::Fjord
+            | Self::Glacier
+            | Self::Stacks
+            | Self::Village
+            | Self::Castle => 4,
+            Self::Cliffs | Self::Port => 2,
+            _ => 1,
+        }
+    }
+
     pub const ALL: [Self; 13] = [
         Self::Cliffs,
         Self::Port,

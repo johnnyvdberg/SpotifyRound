@@ -67,8 +67,8 @@ const LOGBOOK: usize = 40;
 /// The sun's angular radius as drawn (`sun.w` in the shader): larger than
 /// life, as the moon is.
 const SUN_RADIUS: f32 = 0.02;
-/// The baked texture: the cloud strip over 512 rows, the wave tile and
-/// the moon's face below, the Milky Way below them (`BAKE_SIZE` in the
+/// The baked texture: the cloud strip over 512 rows, the wave tile, the
+/// moon's face, the mist's and the rock's tiles below, the Milky Way below them (`BAKE_SIZE` in the
 /// shader).
 const BAKE: [u32; 2] = [1024, 1280];
 /// Where the noise the clouds are made of is baked before they are.
@@ -1682,6 +1682,8 @@ struct Sky {
     /// How many slices of the heavens are drawn: [`SLICES`] and on, all of
     /// them, and the next to draw again is that less [`SLICES`].
     heavens: u32,
+    /// How often they were all drawn again: each time but a part of the coast.
+    rounds: u32,
     /// The voyage's clock at the last of them.
     clock: f64,
 }
@@ -1755,6 +1757,7 @@ impl Porthole {
                     ("fs_bake_mist", [512, 512, 256, 256]),
                     // Where the clouds are baked, from it, after it.
                     ("fs_bake_puffs", PUFFS),
+                    ("fs_bake_rock", [768, 512, 256, 256]),
                 ],
                 // The waves, less the copies round their edge.
                 tile: Some((1, [1, 513, 254, 254])),
@@ -1928,6 +1931,7 @@ impl Porthole {
                 sun: params.cloud_sun,
                 clouds: 0,
                 heavens: 0,
+                rounds: 0,
                 clock: self.clock,
             });
         params.bake[0] = -sky.at;
@@ -1937,12 +1941,13 @@ impl Porthole {
             let _bake = tracing::trace_span!("porthole bake").entered();
             params.strip[0] = 0.0;
             if first {
-                // The wave tile, the moon's face, the mist's billows and
-                // the Milky Way, which never change, the first time.
+                // The wave tile, the moon's face, the mist's billows, rock
+                // and the Milky Way, which never change, the first time.
                 self.lens.bake(gpu, bytemuck::bytes_of(params), 1);
                 self.lens.bake(gpu, bytemuck::bytes_of(params), 2);
                 self.lens.bake(gpu, bytemuck::bytes_of(params), 4);
                 self.lens.bake(gpu, bytemuck::bytes_of(params), 5);
+                self.lens.bake(gpu, bytemuck::bytes_of(params), 6);
                 // The Milky Way is dear to bake, so kept on disk.
                 self.lens
                     .bake_kept(gpu, bytemuck::bytes_of(params), 3, galaxy_file().as_deref());
@@ -1977,6 +1982,15 @@ impl Porthole {
             let shown = (drawn + 1) * CLOUD_SLICES / SLICES + 1;
             (sky.clouds >= shown.min(CLOUD_SLICES)).then_some(Some(drawn))
         };
+        // The coast changes slowly: once it is there, a part of it a round.
+        let parts = match self.coast {
+            Some(coast) if drawn >= SLICES && !self.passage.under_way() => coast.parts(),
+            _ => 1,
+        };
+        let part = (sky.rounds % parts, parts);
+        if slice == Some(Some(SLICES - 1)) {
+            sky.rounds = sky.rounds.wrapping_add(1);
+        }
         sky.heavens = match slice {
             Some(None) => SLICES,
             Some(Some(k)) if k + 1 == SLICES => SLICES,
@@ -2030,6 +2044,7 @@ impl Porthole {
                 variant: self.condition.index(),
                 slice,
                 below,
+                part: if slice.is_some() { part } else { (0, 1) },
             }),
             over: &over,
         };
