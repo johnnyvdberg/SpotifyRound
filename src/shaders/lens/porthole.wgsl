@@ -94,6 +94,9 @@ struct Params {
     // whether a wave hides the change of stop, not the weather; how far it
     // is running off; how white with air it is, having just struck.
     wave: vec4<f32>,
+    // The great seas: each its waves a metre (radians) along and out, its
+    // phase at the ship and its height; and the eye's height over them.
+    swell: array<vec4<f32>, 4>,
     // The shapes drawn into the sight layer (`porthole_sights.wgsl`).
     shapes: array<Shape, SHAPES>,
 };
@@ -208,10 +211,15 @@ fn calm() -> bool {
 }
 
 // Seas whose far crests stand over the horizon (`water.w`): those of a wind
-// of force 4 and up.
+// of force 4 and up, but a hurricane's.
 fn heaving() -> bool {
     return CONDITION == 1 || CONDITION == 2 || CONDITION == 3 || CONDITION == 6
-        || CONDITION == 10 || CONDITION == 12 || CONDITION == 13 || CONDITION == 14;
+        || CONDITION == 10 || CONDITION == 12 || CONDITION == 14;
+}
+
+// A hurricane, whose seas are a sheet of hills (`vs_swell`) instead of flat.
+fn towering() -> bool {
+    return CONDITION == 13;
 }
 
 fn snow() -> bool {
@@ -619,7 +627,12 @@ fn sea(towards: vec3<f32>) -> Sea {
     }
     let down = -d.y;
     let reach = u.optics.y / max(down, 1e-4);
-    let at = d.xz * reach;
+    return water_at(d, d.xz * reach, reach, vec2<f32>(0.0), 0.0);
+}
+
+// The water met along `d`, `at` metres along and out from the ship, `reach`
+// off; on a great sea that slopes by `lean` there, `crest` of the way up it.
+fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32) -> Sea {
     // Two layers of the tile, the swell and the chop across it; each fades
     // flat where a pixel's footprint on the sea (which grows with the
     // square of the distance, looking along it) outgrows its waves, before
@@ -629,7 +642,7 @@ fn sea(towards: vec3<f32>) -> Sea {
     let footprint = -reach * reach * u.optics.w;
     let far_big = exp(footprint * u.waves.z);
     let far_small = exp(footprint * u.waves.w);
-    let slope = big.xy * (u.waves.x * far_big) + rotate(small.xy, -0.9) * (u.waves.y * far_small);
+    let slope = big.xy * (u.waves.x * far_big) + rotate(small.xy, -0.9) * (u.waves.y * far_small) + lean;
     let n = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     var out: Sea;
     out.reflects = reflect(d, n);
@@ -647,6 +660,11 @@ fn sea(towards: vec3<f32>) -> Sea {
     // The water lighter on faces turned to the eye, and where the light
     // comes through a crest.
     out.body = u.water.rgb * (0.5 + 0.6 * cos_v + 0.9 * big.w * far_big);
+    if (towering()) {
+        // Dark in the hollows; the light green through the top of a sea.
+        out.body = out.body * (0.55 + 0.6 * crest)
+            + u.cloud_lit.rgb * vec3<f32>(0.05, 0.17, 0.15) * crest * crest * (0.35 + 0.65 * big.w);
+    }
     // Glitter: the light's highlight, rougher further off, where the sea's
     // many small slopes blur it into a path.
     out.over = vec3<f32>(0.0);
@@ -672,6 +690,12 @@ fn sea(towards: vec3<f32>) -> Sea {
         }
     }
     out.foam = foam * far_big;
+    if (towering()) {
+        // Breaking along the top, and tumbling down the face in rags.
+        let torn = wave_tile(at * vec2<f32>(0.020, 0.045) + u.wave_shift.zw * vec2<f32>(0.5, 1.0));
+        let breaks = smoothstep(0.62, 0.98, crest + 0.55 * (torn.w - 0.5));
+        out.foam = max(out.foam, breaks * (0.55 + 0.45 * small.z));
+    }
     // The wash along the hull: water churned white in streaks streaming
     // past, and on a clear night glowing where it is broken.
     let hull = smoothstep(16.0, 5.0, reach);
@@ -1019,6 +1043,72 @@ fn vs_rain(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
 fn fs_rain(in: Streak) -> @location(0) vec4<f32> {
     let across = 1.0 - abs(in.across);
     return vec4<f32>(encode(u.cloud_lit.rgb * 1.3).rgb, 0.2 * across * across * inside(in.position.xy));
+}
+
+// The great seas (`porthole::Ride`): a sheet of them out from the ship to the
+// horizon, `SWELL_ROWS` quads out and `SWELL_COLUMNS` across, laid from the
+// furthest to the nearest, so each hill hides what is behind it.
+struct Swell {
+    @builtin(position) position: vec4<f32>,
+    // From the eye, metres.
+    @location(0) at: vec3<f32>,
+    // How it slopes, along and out, and how near a crest it is.
+    @location(1) lean: vec3<f32>,
+};
+
+const SWELL_ROWS: u32 = 64u;
+const SWELL_COLUMNS: u32 = 28u;
+
+@vertex
+fn vs_swell(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Swell {
+    let side = quad_corner(index);
+    let row = f32(SWELL_ROWS - i / SWELL_COLUMNS) - side.y;
+    let across = (f32(i % SWELL_COLUMNS) + side.x) / f32(SWELL_COLUMNS) * 2.0 - 1.0;
+    // Each row an eighth further than the last, from the hull to 6 km.
+    let z = 2.0 * exp(row * 0.125);
+    let x = across * (z * 0.78 + 2.5);
+    var height = 0.0;
+    var highest = 0.0;
+    var lean = vec2<f32>(0.0);
+    // Far off they are too small to tell from the line.
+    let there = exp(-z * z / 1.6e6);
+    for (var k = 0; k < 3; k++) {
+        let s = u.swell[k];
+        let phase = s.x * x + s.y * z + s.z;
+        let w = 2.2 * exp(sin(phase) - 1.0);
+        height += s.w * (w - 1.025);
+        lean += s.xy * (s.w * w * cos(phase));
+        highest += s.w * 1.175;
+    }
+    var at = vec3<f32>(x, height * there - u.swell[3].x, z);
+    if (row > f32(SWELL_ROWS) - 0.5) {
+        // Up to the horizon, a little under the sky's edge.
+        at.y = z * 0.003;
+    }
+    var out: Swell;
+    out.at = at;
+    out.lean = vec3<f32>(lean * there, clamp(0.5 + 0.62 * height / highest, 0.0, 1.0) * there);
+    let ahead = at.y * u.view.w + at.z * u.view.z;
+    var p = vec2<f32>(at.x, at.y * u.view.z - at.z * u.view.w) / u.optics.x;
+    // None under a wave, where its water lets nothing through.
+    p.y = max(p.y, (u.green.x - 0.75) * ahead);
+    let q = vec2<f32>(u.view.x * p.x - u.view.y * p.y, u.view.y * p.x + u.view.x * p.y);
+    out.position = vec4<f32>(q * u.frame.z / u.frame.xy, 0.0, ahead);
+    return out;
+}
+
+@fragment
+fn fs_swell(in: Swell) -> @location(0) vec4<f32> {
+    let p = field_position(in.position.xy, u.frame);
+    if (dot(p, p) > 1.01) {
+        discard;
+    }
+    let reach = length(in.at.xz);
+    let water = water_at(normalize(in.at), in.at.xz, reach, in.lean.xy, in.lean.z);
+    var col = sea_over(water, sky(water.reflects, false, p));
+    // The wet glass dulls what is behind it.
+    col = mix(col, u.horizon.rgb, 0.12 * u.rain.x);
+    return encode(col);
 }
 
 // A bolt of lightning over the sky (`porthole::PIECES` quads each): a

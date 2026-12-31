@@ -32,7 +32,7 @@ twice running:
 | Thunderhead | afternoon, dusk, night | a storm towering far off, its anvil drawn out; lightning in it at night | slight |
 | Thunderstorm | afternoon, dusk, night | black overhead | rough; rain in sheets, lightning |
 | Lightning storm | afternoon, dusk, night | bolt upon bolt, forking down to the sea and crawling along the cloud | rough; rain |
-| Hurricane | midday, afternoon, night | dark, torn | white with foam, a steep roll, driving rain, green water, lightning |
+| Hurricane | midday, afternoon, night | dark, torn | seas like hills, breaking; the ship rides up some and dips under others, green water over the glass; driving rain, lightning |
 
 The storms come in grades: a thunderhead far off, a squall passing, a thunderstorm overhead, a
 lightning storm, a gale, and a hurricane.

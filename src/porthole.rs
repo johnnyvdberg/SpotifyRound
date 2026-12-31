@@ -178,6 +178,7 @@ pub(crate) struct Params {
     mist: [f32; 4],
     mist_edge: [f32; 4],
     wave: [f32; 4],
+    swell: [[f32; 4]; 4],
     shapes: [Shape; sights::SHAPES],
 }
 
@@ -308,6 +309,107 @@ impl Gale {
 
 /// How long a strike shows, seconds.
 const STRIKES_FOR: f32 = 0.7;
+
+/// The hurricane's great seas: each its length and height (metres), its way
+/// (radians off straight at the ship), and how much of it the ship rides up
+/// and how far behind it (radians). The same are drawn (`vs_swell`) and lift
+/// the ship, so she dips into those she does not rise to in time.
+const SEAS: [[f32; 5]; 3] = [
+    [150.0, 5.5, 0.10, 0.75, 0.5],
+    [95.0, 3.2, -0.35, 0.40, 0.9],
+    [47.0, 1.3, 0.50, 0.10, 1.2],
+];
+
+/// What the great seas do to the ship at a moment.
+struct Ride {
+    /// Each sea's waves a metre along and out, its phase at the ship, and
+    /// its height (`swell` in the uniforms); the eye's height over the mean
+    /// sea.
+    seas: [[f32; 4]; 3],
+    eye: f32,
+    /// How she leans, the glass looking up or down; radians.
+    lean: f32,
+    /// The water's line on the glass, field units, how long since it came
+    /// over it (seconds), and whether it is running off, 0 to 1.
+    line: f32,
+    since: f32,
+    drains: f32,
+}
+
+impl Ride {
+    /// At `t`, the sea's clock; `often` is how often she dips under.
+    fn at(t: f64, often: Often) -> Self {
+        let (seas, eye, water, slope) = Self::afloat(t, often);
+        let over = |t: f64| {
+            let (_, eye, water, _) = Self::afloat(t, often);
+            water - eye
+        };
+        let line = (water - eye).clamp(UNDER, 1.8);
+        // Back to when it came over the foot of the glass.
+        let mut since = 0.0;
+        if line > SHOWS {
+            let mut above = line - SHOWS;
+            while since < 6.0 {
+                let before = over(t - since - 0.1) - SHOWS;
+                if before <= 0.0 {
+                    since += 0.1 * f64::from(above / (above - before));
+                    break;
+                }
+                above = before;
+                since += 0.1;
+            }
+        }
+        // How fast the water falls, metres a second.
+        let falls = (over(t - 0.05) - over(t + 0.05)) / 0.1;
+        // A sea that strikes shoves her over, and she shudders.
+        let hit = since as f32;
+        let shove = if line > SHOWS {
+            0.05 * (-1.6 * hit).exp() * (hit * 8.0).sin()
+        } else {
+            0.0
+        };
+        Self {
+            seas,
+            eye,
+            lean: 0.42 * slope + shove,
+            line,
+            since: hit,
+            drains: smooth(0.0, 1.6, falls),
+        }
+    }
+
+    /// The seas at `t`, the eye's height, the water's at the ship, and how
+    /// steeply it rises away from her a little earlier.
+    fn afloat(t: f64, often: Often) -> ([[f32; 4]; 3], f32, f32, f32) {
+        let rides = match often {
+            Often::Off | Often::Rare => 4.5,
+            Often::Normal => 3.0,
+            Often::Frequent => 2.0,
+        };
+        let (mut eye, mut water, mut slope) = (rides, 0.0, 0.0);
+        let seas = SEAS.map(|[length, height, way, share, behind]| {
+            let k = std::f64::consts::TAU / f64::from(length);
+            let (along, out) = (k * f64::from(way).sin(), k * f64::from(way).cos());
+            let turns = (9.81 * k).sqrt() + along * f64::from(WAY);
+            let phase = (turns * t + f64::from(length)).rem_euclid(std::f64::consts::TAU) as f32;
+            water += height * Self::profile(phase)[0];
+            eye += share * height * Self::profile(phase - behind)[0];
+            slope += height * Self::profile(phase - 0.4)[1] * out as f32;
+            [along as f32, out as f32, phase, height]
+        });
+        if often == Often::Off {
+            eye = eye.max(water + 1.8);
+        }
+        (seas, eye, water, slope)
+    }
+
+    /// A sea's height at `phase`, for one of a metre, and how fast it rises
+    /// with it: long hollows between steep crests (`crest` in the shader).
+    fn profile(phase: f32) -> [f32; 2] {
+        let w = 2.2 * (phase.sin() - 1.0).exp();
+        [w - 1.025, w * phase.cos()]
+    }
+}
 
 /// Drops on the glass, at most.
 const DROPS: usize = 64;
@@ -934,7 +1036,7 @@ const WEATHERS: [Weather; 15] = [
     Weather {
         condition: Condition::Hurricane,
         name: "Hurricane",
-        what: "The sea white, the air full of spray",
+        what: "Seas like hills, and the ship under them",
         when: MIDDAY | AFTERNOON | NIGHT,
         clouds: &[Clouds::Scud, Clouds::Storm],
         overcast: 0.97,
@@ -1019,13 +1121,14 @@ struct Pipeline {
 }
 
 /// What a frame is made of, one over another in this order: the sea and the
-/// sky, the lightning, the rain or the snow, the drops on the glass, the mist or a wave
+/// sky, the lightning, a hurricane's great seas (it has no other), the rain or the snow, the drops on the glass, the mist or a wave
 /// over it all, and the window's rim.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Over {
     Sea,
     Sky,
     Bolts,
+    Swell,
     Rain,
     Flakes,
     Drops,
@@ -1040,7 +1143,9 @@ const FLAKES: u32 = 4200;
 /// the glass (`ring` in the shader).
 const STREAKS: u32 = 338 * 12;
 const RING: u32 = 64;
-/// The pieces `vs_bolt` makes a bolt and its branches of.
+/// The quads of the great seas (`vs_swell`), and the pieces `vs_bolt` makes a
+/// bolt and its branches of.
+const PATCHES: u32 = 64 * 28;
 const PIECES: u32 = 32 + 7 * 12 + 14 * 6 + 8 + 7 * 3;
 
 impl Pipeline {
@@ -1211,9 +1316,10 @@ impl Pipeline {
             ..self.glass()
         };
         [
-            (true, Over::Sea, sea),
+            (!self.condition.towering(), Over::Sea, sea),
             (true, Over::Sky, self.glass()),
             (self.events == 1, Over::Bolts, any),
+            (self.condition.towering(), Over::Swell, sea),
             (self.condition.weather().rain > 0.0, Over::Rain, any),
             (self.condition == Condition::Snow, Over::Flakes, any),
             (self.drops, Over::Drops, wet),
@@ -1254,6 +1360,11 @@ impl Condition {
     /// coming green over the glass (`gale()` in the shader).
     fn gale(self) -> bool {
         matches!(self, Condition::Gale | Condition::Hurricane)
+    }
+
+    /// Whether its seas tower over the ship (`towering()` in the shader).
+    fn towering(self) -> bool {
+        self == Condition::Hurricane
     }
 
     /// Whether lightning strikes in it (`lightning()` in the shader).
@@ -1533,6 +1644,7 @@ impl Porthole {
                     Over::Sky => ("vs_sky", "fs_sky"),
                     Over::Rim => ("vs_rim", "fs_rim"),
                     Over::Bolts => ("vs_bolt", "fs_bolt"),
+                    Over::Swell => ("vs_swell", "fs_swell"),
                     Over::Rain => ("vs_rain", "fs_rain"),
                     Over::Drops => ("vs_drop", "fs_drop"),
                     Over::Mist => ("vs_mist", "fs_mist"),
@@ -1543,7 +1655,7 @@ impl Porthole {
                     vertex,
                     entry,
                     // A drop redoes the frame it bends.
-                    blend: !matches!(what, Over::Sea | Over::Sky | Over::Drops),
+                    blend: !matches!(what, Over::Sea | Over::Sky | Over::Swell | Over::Drops),
                     constants,
                 }
             })
@@ -1804,7 +1916,13 @@ impl Porthole {
             .iter()
             .filter(|(what, _)| match what {
                 // Nothing shows behind what hides the change of stop.
-                Over::Sea | Over::Sky | Over::Bolts | Over::Rain | Over::Flakes | Over::Drops
+                Over::Sea
+                | Over::Sky
+                | Over::Bolts
+                | Over::Swell
+                | Over::Rain
+                | Over::Flakes
+                | Over::Drops
                     if hidden =>
                 {
                     false
@@ -1816,6 +1934,7 @@ impl Porthole {
             })
             .map(|(what, at)| match what {
                 Over::Bolts => (*at, bolts * PIECES),
+                Over::Swell => (*at, PATCHES),
                 Over::Rain => (*at, STREAKS),
                 Over::Flakes => (*at, FLAKES),
                 Over::Drops => (*at, drops),
@@ -1925,7 +2044,10 @@ impl Porthole {
         let lift = roll * (0.8 * (t * w).sin() + 0.2 * (t * w * 1.37 + 1.0).sin());
         let tilt = 0.25 * roll * (t * w * 0.71 + 2.0).sin();
         // The view looks a little up from level, so the sky has the most.
-        let pitch = 0.1 + lift;
+        let ride = condition
+            .towering()
+            .then(|| Ride::at(sea, self.settings.showings.seas()));
+        let pitch = 0.1 + ride.as_ref().map_or(lift, |r| r.lean);
 
         // The clouds drift right with the wind.
         let drift_speed = 0.0008 + 0.00035 * weather.force as f64;
@@ -2004,6 +2126,13 @@ impl Porthole {
         } else {
             Gale::none()
         };
+        let gale = match &ride {
+            Some(ride) => Gale {
+                green: (ride.line, ride.since),
+                ..gale
+            },
+            None => gale,
+        };
         // What hides the change of stop: before it as of the light going,
         // after it turning to the light come.
         let left = HOLD as f32 - into;
@@ -2029,7 +2158,9 @@ impl Porthole {
         // The wave over the glass, that one or the gale's: its line, how
         // long since it came, how rough it is, and whether it runs off.
         let mut wave = (gale.green.0, gale.green.1, 1.0);
-        let mut drains = smooth(1.2, 1.9, gale.green.1);
+        let mut drains = ride
+            .as_ref()
+            .map_or_else(|| smooth(1.2, 1.9, gale.green.1), |r| r.drains);
         if let (Cover::Wave(rough), true) = (cover, covered > 0.0) {
             let line = UNDER + (OVER - UNDER) * covered;
             if line > wave.0 {
@@ -2176,7 +2307,15 @@ impl Porthole {
         };
         // Foam is whiter than the sky it lies under.
         let foam = mix3(scale3(light.horizon, 1.7), light.cloud_lit, 0.3);
-        let heave = 0.0024 * (weather.force as f32 - 3.0).max(0.0);
+        let heave = if ride.is_some() {
+            0.0
+        } else {
+            0.0024 * (weather.force as f32 - 3.0).max(0.0)
+        };
+        let swell = ride.as_ref().map_or([[0.0; 4]; 4], |r| {
+            let [a, b, c] = r.seas;
+            [a, b, c, [r.eye, 0.0, 0.0, 0.0]]
+        });
         let eye = Eye {
             view,
             haze,
@@ -2324,6 +2463,7 @@ impl Porthole {
                 drains,
                 struck,
             ],
+            swell,
         }
     }
 
@@ -3266,6 +3406,33 @@ mod tests {
         assert!(usual >= 5 && wild > 6 * usual, "{usual} and {wild} bolts");
         assert!(count(true, Often::Frequent) > wild);
         assert_eq!(count(true, Often::Off), 0);
+    }
+
+    /// The hurricane's ship dips under every so often and comes up again, as
+    /// often as set, and the water never jumps.
+    #[test]
+    fn the_hurricane_dips_and_comes_up() {
+        let dips = |often: Often| {
+            let (mut dips, mut under, mut last) = (0, 0, Ride::at(500.0, often).line);
+            let steps = 60 * 600;
+            for k in 1..steps {
+                let line = Ride::at(500.0 + k as f64 / 60.0, often).line;
+                assert!((line - last).abs() < 0.15, "{last} to {line}");
+                dips += usize::from(line > 0.0 && last <= 0.0);
+                under += usize::from(line > 0.0);
+                last = line;
+            }
+            assert!(under * 3 < steps, "{often:?}: under too long");
+            dips
+        };
+        assert_eq!(dips(Often::Off), 0);
+        let (rare, normal, often) = (
+            dips(Often::Rare),
+            dips(Often::Normal),
+            dips(Often::Frequent),
+        );
+        assert!((40..75).contains(&normal), "{normal} dips");
+        assert!(rare < normal && normal < often, "{rare} {normal} {often}");
     }
 
     /// The rim never cuts the moon, however far the ship rolls.
