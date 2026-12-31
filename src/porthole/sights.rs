@@ -2781,7 +2781,7 @@ impl Coast {
             Self::Stacks => "Sea stacks off a headland",
             Self::Palms => "A palm beach in sight",
             Self::Desert => "A desert shore, dunes behind it",
-            Self::Village => "A white village on its hill",
+            Self::Village => "An old town on its hill",
             Self::Turbines => "A wind farm out at sea",
             Self::Castle => "A castle on its headland",
         }
