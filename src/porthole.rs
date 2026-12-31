@@ -179,6 +179,7 @@ pub(crate) struct Params {
     mist_edge: [f32; 4],
     wave: [f32; 4],
     swell: [[f32; 4]; 4],
+    hidden: [[u32; 4]; 14],
     shapes: [Shape; sights::SHAPES],
 }
 
@@ -401,6 +402,72 @@ impl Ride {
             eye = eye.max(water + 1.8);
         }
         (seas, eye, water, slope)
+    }
+
+    /// Which quads of the sheet (`vs_swell`) nearer ones hide, a bit each in
+    /// the order they are drawn; and how high the seas stand against the sky
+    /// (height over distance) at the left of the view, its middle and right.
+    fn hidden(&self) -> ([[u32; 4]; 14], [f32; 3]) {
+        // How high what is nearer reaches, across the view.
+        const BINS: usize = 49;
+        let [rows, columns] = SHEET;
+        let mut before = [f32::MIN; BINS];
+        let mut out = [[0u32; 4]; 14];
+        let bin_at = |x: f32| (x + 1.0) * 0.5 * (BINS - 1) as f32;
+        // A row's corners: how far out they are, how wide apart by their
+        // distance, and how high.
+        let corners = |row: usize| {
+            let z = 2.0 * (row as f32 * 0.125).exp();
+            let wide = 0.78 + 2.5 / z;
+            let there = (-z * z / 1.6e6).exp();
+            let high: Vec<f32> = (0..=columns)
+                .map(|k| {
+                    let x = (k as f32 / columns as f32 * 2.0 - 1.0) * wide * z;
+                    let sum: f32 = self
+                        .seas
+                        .iter()
+                        .map(|&[a, b, phase, height]| {
+                            height * Self::profile(a * x + b * z + phase)[0]
+                        })
+                        .sum();
+                    (sum * there - self.eye) / z
+                })
+                .collect();
+            (wide, high)
+        };
+        let mut near = corners(0);
+        for row in 0..rows {
+            for (b, before) in before.iter_mut().enumerate() {
+                let x = b as f32 / (BINS - 1) as f32 * 2.0 - 1.0;
+                let k = (x / near.0 + 1.0) * 0.5 * columns as f32;
+                let left = (k as usize).min(columns - 1);
+                if (0.0..=columns as f32).contains(&k) {
+                    let high = near.1[left] + (near.1[left + 1] - near.1[left]) * (k - left as f32);
+                    *before = before.max(high);
+                }
+            }
+            let far = corners(row + 1);
+            for k in 0..columns {
+                let highest = [near.1[k], near.1[k + 1], far.1[k], far.1[k + 1]]
+                    .into_iter()
+                    .fold(f32::MIN, f32::max);
+                let ends = [k, k + 1].map(|k| k as f32 / columns as f32 * 2.0 - 1.0);
+                let widest = near.0.max(far.0);
+                let from = bin_at(ends[0] * if ends[0] < 0.0 { widest } else { 0.78 });
+                let to = bin_at(ends[1] * if ends[1] > 0.0 { widest } else { 0.78 });
+                let from = (from.floor() - 1.0).clamp(0.0, (BINS - 1) as f32) as usize;
+                let to = (to.ceil() + 1.0).clamp(0.0, (BINS - 1) as f32) as usize;
+                let hides = before[from..=to].iter().copied().fold(f32::MAX, f32::min);
+                // The last row reaches up to the horizon.
+                if row + 1 < rows && highest < hides - 0.004 {
+                    let i = (rows - 1 - row) * columns + k;
+                    out[i / 128][i / 32 % 4] |= 1 << (i % 32);
+                }
+            }
+            near = far;
+        }
+        let line = [-0.78, 0.0, 0.78].map(|x| before[bin_at(x).round() as usize].max(0.0));
+        (out, line)
     }
 
     /// A sea's height at `phase`, for one of a metre, and how fast it rises
@@ -1145,7 +1212,9 @@ const STREAKS: u32 = 338 * 12;
 const RING: u32 = 64;
 /// The quads of the great seas (`vs_swell`), and the pieces `vs_bolt` makes a
 /// bolt and its branches of.
-const PATCHES: u32 = 64 * 28;
+const PATCHES: u32 = (SHEET[0] * SHEET[1]) as u32;
+/// Those quads, out from the ship and across.
+const SHEET: [usize; 2] = [64, 28];
 const PIECES: u32 = 32 + 7 * 12 + 14 * 6 + 8 + 7 * 3;
 
 impl Pipeline {
@@ -2312,9 +2381,12 @@ impl Porthole {
         } else {
             0.0024 * (weather.force as f32 - 3.0).max(0.0)
         };
+        let mut hidden = [[0; 4]; 14];
         let great_seas = ride.as_ref().map_or([[0.0; 4]; 4], |r| {
             let [a, b, c] = r.seas;
-            [a, b, c, [r.eye, 0.0, 0.0, 0.0]]
+            let (hides, [left, middle, right]) = r.hidden();
+            hidden = hides;
+            [a, b, c, [r.eye, left, middle, right]]
         });
         let eye = Eye {
             view,
@@ -2464,6 +2536,7 @@ impl Porthole {
                 struck,
             ],
             swell: great_seas,
+            hidden,
         }
     }
 
@@ -2673,7 +2746,7 @@ impl Porthole {
         let mut scene = Porthole::new(&gpu).expect("a porthole");
         // By day where it comes by day.
         let stops = || {
-            (0..(DAY / HOLD) as i64 * 8)
+            (0..(DAY / HOLD) as i64 * 40)
                 .filter(|&k| Self::condition_of(seed, k).weather().name == name)
         };
         let by_day = stops().find(|&k| part_of_day(middle_of(k)) != NIGHT);
@@ -3433,6 +3506,25 @@ mod tests {
         );
         assert!((40..75).contains(&normal), "{normal} dips");
         assert!(rare < normal && normal < often, "{rare} {normal} {often}");
+    }
+
+    /// From a trough the seas ahead hide some of those behind, never all; and
+    /// from high over a flat sea none is hidden.
+    #[test]
+    fn nearer_seas_hide_further_ones() {
+        let count = |ride: &Ride| -> u32 {
+            let (hidden, _) = ride.hidden();
+            hidden.iter().flatten().map(|b| b.count_ones()).sum()
+        };
+        let mut most = 0;
+        for k in 0..200 {
+            let mut ride = Ride::at(700.0 + k as f64 * 0.7, Often::Normal);
+            most = most.max(count(&ride));
+            ride.seas.iter_mut().for_each(|s| s[3] = 0.0);
+            ride.eye = 9.0;
+            assert_eq!(count(&ride), 0);
+        }
+        assert!((200..PATCHES).contains(&most), "{most} hidden");
     }
 
     /// The rim never cuts the moon, however far the ship rolls.

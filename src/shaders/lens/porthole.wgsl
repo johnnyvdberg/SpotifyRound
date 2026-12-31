@@ -95,8 +95,12 @@ struct Params {
     // is running off; how white with air it is, having just struck.
     wave: vec4<f32>,
     // The great seas: each its waves a metre (radians) along and out, its
-    // phase at the ship and its height; and the eye's height over them.
+    // phase at the ship and its height; the eye's height over them, and how
+    // high they stand against the sky (height over distance) at the left of
+    // the view, its middle and its right.
     swell: array<vec4<f32>, 4>,
+    // Which of their sheet's quads nearer ones hide, a bit each.
+    hidden: array<vec4<u32>, 14>,
     // The shapes drawn into the sight layer (`porthole_sights.wgsl`).
     shapes: array<Shape, SHAPES>,
 };
@@ -662,8 +666,10 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
     out.body = u.water.rgb * (0.5 + 0.6 * cos_v + 0.9 * big.w * far_big);
     if (towering()) {
         // Dark in the hollows; the light green through the top of a sea.
-        out.body = out.body * (0.55 + 0.6 * crest)
-            + u.cloud_lit.rgb * vec3<f32>(0.05, 0.17, 0.15) * crest * crest * (0.35 + 0.65 * big.w);
+        out.body = out.body * (0.35 + 0.8 * crest)
+            + u.cloud_lit.rgb * vec3<f32>(0.03, 0.15, 0.13) * crest * crest * crest * (0.3 + 0.9 * big.w);
+        // And less of the sky in them.
+        out.fresnel *= 0.45 + 0.55 * crest;
     }
     // Glitter: the light's highlight, rougher further off, where the sea's
     // many small slopes blur it into a path.
@@ -679,7 +685,7 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
         let crest = big.w * far_big + small.w * far_small * 0.6;
         foam = smoothstep(0.0, 0.12, crest - u.foam.w) * (0.4 + 0.6 * small.z);
     }
-    if (gale()) {
+    if (gale() && !towering()) {
         // Foam blown into long streaks down the wind, over the backs of
         // the waves; lost in the mist as it comes over them.
         let clear = 1.0 - smoothstep(0.2, 0.5, u.mist.w);
@@ -691,14 +697,17 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
     }
     out.foam = foam * far_big;
     if (towering()) {
-        // Breaking along the top, and tumbling down the face in rags.
-        let torn = wave_tile(at * vec2<f32>(0.020, 0.045) + u.wave_shift.zw * vec2<f32>(0.5, 1.0));
-        let breaks = smoothstep(0.62, 0.98, crest + 0.55 * (torn.w - 0.5));
-        out.foam = max(out.foam, breaks * (0.55 + 0.45 * small.z));
+        // Breaking along the top, tumbling down the face in rags, and left
+        // behind in a lace drawn out down the wind.
+        let torn = wave_tile(at * vec2<f32>(0.016, 0.050) + u.wave_shift.zw * vec2<f32>(0.5, 1.0));
+        let lace = 0.45 * torn.z + 0.30 * small.z + 0.35 * small.w;
+        let breaks = smoothstep(0.70, 0.98, crest + 0.50 * (torn.w - 0.5));
+        let trails = smoothstep(0.52, 0.78, torn.w) * smoothstep(0.35, 0.75, lace) * 0.55;
+        out.foam = max(breaks * (0.35 + 0.65 * smoothstep(0.15, 0.6, lace)), trails);
     }
     // The wash along the hull: water churned white in streaks streaming
     // past, and on a clear night glowing where it is broken.
-    let hull = smoothstep(16.0, 5.0, reach);
+    let hull = select(smoothstep(16.0, 5.0, reach), 0.0, towering());
     var lit = 0.0;
     if (hull > 0.0) {
         let churn = wave_tile(at * vec2<f32>(0.10, 0.5) + u.wave_shift.xy * vec2<f32>(12.0, 0.0));
@@ -726,7 +735,7 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
 fn sea_over(s: Sea, reflected: vec3<f32>) -> vec3<f32> {
     let sky_over = mix(u.horizon.rgb, u.zenith.rgb, 0.45);
     var col = mix(s.body, mix(reflected, sky_over, s.strewn), s.fresnel) + s.over;
-    col = mix(col, u.foam.rgb, s.foam);
+    col = mix(col, u.foam.rgb * select(1.0, 1.35, towering()), s.foam);
     return mix(col, u.horizon.rgb, s.haze);
 }
 
@@ -1093,7 +1102,8 @@ fn vs_swell(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) 
     // None under a wave, where its water lets nothing through.
     p.y = max(p.y, (u.green.x - 0.75) * ahead);
     let q = vec2<f32>(u.view.x * p.x - u.view.y * p.y, u.view.y * p.x + u.view.x * p.y);
-    out.position = vec4<f32>(q * u.frame.z / u.frame.xy, 0.0, ahead);
+    let hidden = (u.hidden[i / 128u][(i / 32u) % 4u] >> (i % 32u)) & 1u;
+    out.position = select(vec4<f32>(q * u.frame.z / u.frame.xy, 0.0, ahead), vec4<f32>(0.0), hidden == 1u);
     return out;
 }
 
@@ -1255,6 +1265,16 @@ const EITHER: i32 = 0;
 
 fn view_at(bent: vec2<f32>, which: i32) -> vec3<f32> {
     let d = ray(bent);
+    if (towering() && which == EITHER) {
+        // A drop: the great seas as one slope up to where they end.
+        let across = clamp(d.x / (0.78 * d.z), -1.0, 1.0);
+        let line = mix(u.swell[3].z, select(u.swell[3].w, u.swell[3].y, across < 0.0), abs(across)) * d.z;
+        if (d.y >= line) {
+            return sky(d, true, bent);
+        }
+        let water = sea(normalize(vec3<f32>(d.x, d.y - line - 0.03, d.z)));
+        return sea_over(water, sky(water.reflects, false, bent));
+    }
     // The sky once a pixel: straight out, or as the sea reflects it.
     let on_sea = which == SEA || (which == EITHER && d.y < 0.0);
     if (!on_sea) {
@@ -1371,7 +1391,12 @@ fn bubble(at: vec2<f32>, few: f32) -> f32 {
 // Over the line it leaves a film, running down in streaks, and beads.
 @vertex
 fn vs_wave(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
-    return Varying(round_glass(ring(index, i, 0.0, 1.0)));
+    var q = level(ring(index, i, 0.0, 1.0));
+    if (u.wave.z == 0.0) {
+        // Nor any so far over it that no spray gets there.
+        q.y = min(q.y, u.green.x + 1.0);
+    }
+    return Varying(round_glass(unlevel(q)));
 }
 
 @fragment
