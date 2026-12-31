@@ -339,7 +339,7 @@ fn rubble(p: vec2<f32>, steep: f32, side: f32) -> f32 {
 
 // Land further off behind a coast, low and pale: how high it stands.
 fn hinterland(o: f32, n: f32) -> f32 {
-    return 0.5 * noise(vec2<f32>(o * 7.0 + 31.0 * n, n)) + 0.3 * noise(vec2<f32>(o * 17.0, 9.0 * n)) + 0.12 * noise(vec2<f32>(o * 43.0, 3.0 * n));
+    return 0.5 * grit(vec2<f32>(o * 7.0 + 31.0 * n, n)) + 0.3 * grit(vec2<f32>(o * 17.0, 9.0 * n)) + 0.12 * grit(vec2<f32>(o * 43.0, 3.0 * n));
 }
 
 // A coast far off along the horizon, at `o` radians along it from its middle
@@ -642,9 +642,9 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         let way = select(-1.0, 1.0, fract(n * 5.7) > 0.5);
         let q = x * way;
         let r = o / (0.30 * tall);
-        let jag = noise(vec2<f32>(r * 1.6, 5.0 * n)) - 0.5 + 0.22 * (grit(vec2<f32>(r * 3.4, 9.0 * n)) - 0.5);
+        let jag = grit(vec2<f32>(r * 1.6, 5.0 * n)) - 0.5 + 0.22 * (grit(vec2<f32>(r * 3.4, 9.0 * n)) - 0.5);
         // Its brow, highest near the nose; the nose itself sheer and broken.
-        let nose = -0.10 + 0.035 * (noise(vec2<f32>(e / tall * 5.0, 7.0 * n)) - 0.5) - 0.045 * e / tall;
+        let nose = -0.10 + 0.035 * (grit(vec2<f32>(e / tall * 5.0, 7.0 * n)) - 0.5) - 0.045 * e / tall;
         let brow = 0.34 + 0.52 * smoothstep(-0.95, -0.32, q) - 0.16 * smoothstep(-0.30, -0.08, q);
         let land = tall * (brow + 0.13 * jag) * smoothstep(-1.0, -0.72, q) * step(q, nose);
         let rim = vec2<f32>((q + 0.215) / 0.052, e / (0.40 * tall) + 0.12);
@@ -954,7 +954,7 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         let way = select(-1.0, 1.0, fract(n * 3.3) > 0.5);
         let q = x * way;
         let r = o / (0.26 * tall);
-        let jag = noise(vec2<f32>(r * 1.3, 5.0 * n)) - 0.5 + 0.22 * (grit(vec2<f32>(r * 3.1, 9.0 * n)) - 0.5);
+        let jag = grit(vec2<f32>(r * 1.3, 5.0 * n)) - 0.5 + 0.22 * (grit(vec2<f32>(r * 3.1, 9.0 * n)) - 0.5);
         let unit = 0.50 * tall;
         let m = vec2<f32>((o * way - 0.10 * s.a.y) / unit, (e - 0.43 * tall) / unit);
         // Long and easy up from the land, a knoll, then down in steps.
