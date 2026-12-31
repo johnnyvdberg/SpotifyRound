@@ -760,9 +760,17 @@ pub struct Planned {
 /// eclipse: in the window all through it.
 const ECLIPSED: std::ops::Range<f32> = 0.12..0.46;
 
+/// Whether `sight` is light all over the sky, of which there is one at a time:
+/// each covers most of the glass, and a rainbow stands across from the sun
+/// that the others are about.
+fn fills_the_sky(sight: Sight) -> bool {
+    matches!(sight, Sight::Sunbeams | Sight::Rainbow | Sight::SunDogs)
+}
+
 /// The sights of stop `stop` of the visit with `seed`, under `condition`
 /// at the part of the day `part`: two to four that suit it, the first in
-/// its first minute, no two big ones at once, all between the mists; and
+/// its first minute, no two big ones at once nor two that fill the sky, all
+/// between the mists; and
 /// on a moonlit night the glowing wake, all the stop.
 ///
 /// `sun` is how high the sun stands in the stop's middle, and `showings` how
@@ -816,6 +824,7 @@ pub fn plan(
     let close = HOLD as f32 - MIST_IN - 1.0;
     let mut at = MIST_OUT + 1.0 + dice.range(0.0, 45.0) / closer;
     let mut big_until = 0.0f32;
+    let mut sky_until = 0.0f32;
     while wanted > 0 && !suited.is_empty() {
         // Weighted, without taking one twice.
         let total: f32 = suited.iter().map(|a| a.1).sum();
@@ -839,12 +848,18 @@ pub fn plan(
         if about.big {
             start = start.max(big_until);
         }
+        if fills_the_sky(about.sight) {
+            start = start.max(sky_until);
+        }
         let length = dice.range(shortest, longest).min(close - start);
         if length < shortest * if sailed { 1.0 } else { 0.5 } {
             continue;
         }
         if about.big {
             big_until = start + length;
+        }
+        if fills_the_sky(about.sight) {
+            sky_until = start + length;
         }
         out.push(Planned {
             sight: about.sight,
@@ -3154,6 +3169,30 @@ mod tests {
                 assert!(big.len() <= 1);
             }
         }
+    }
+
+    /// A rainbow and sunbeams never show together, however much does.
+    #[test]
+    fn one_light_at_a_time_fills_the_sky() {
+        let mut settings = crate::porthole::scene::Pages::default();
+        settings.scene.choose(4, 3);
+        settings.show(true);
+        let showings = settings.drawn().showings;
+        let mut seen = 0;
+        for stop in 0..400 {
+            for condition in [Condition::Squall, Condition::Thunderstorm, Condition::Snow] {
+                let plan = plan(7, stop, condition, DAYLIGHT, 0.2, &showings);
+                let sky: Vec<_> = plan.iter().filter(|p| fills_the_sky(p.sight)).collect();
+                seen += usize::from(sky.len() > 1);
+                for (i, a) in sky.iter().enumerate() {
+                    for b in &sky[..i] {
+                        assert!(a.start >= b.start + b.length || b.start >= a.start + a.length);
+                    }
+                }
+            }
+        }
+        // They do take turns.
+        assert!(seen > 0);
     }
 
     /// Its bursts come one at a time, some way apart, and no two in a row are

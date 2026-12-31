@@ -3371,8 +3371,9 @@ mod tests {
             }
             took.sort_by(f64::total_cmp);
             println!(
-                "{:6.2} ms at the most, {:5.2} ms mostly: {}, {} sights",
+                "{:6.2} ms at the most, {:5.2} ms at most of 19 in 20, {:5.2} ms mostly: {}, {} sights",
                 took[took.len() - 1],
+                took[took.len() * 19 / 20],
                 took[took.len() / 2],
                 weather.name,
                 porthole.planned.len()

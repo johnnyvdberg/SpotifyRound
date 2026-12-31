@@ -66,7 +66,8 @@ little else suits a storm.
 | Great | a total eclipse of the sun, the whole scene darkening under it; a great comet; a fireball lighting the sea; a rocket going up; fireworks over a harbour; hundreds of sky lanterns; an airship; a volcano erupting on the horizon; the sun's shafts through a storm; a double rainbow; a towering iceberg with an arch worn through it; a lighthouse in a storm; the Flying Dutchman; the kraken |
 
 A rainbow stands opposite the sun, and the window always faces it, so by rights none could be seen:
-the halo and sun dogs, which stand round it, are what a low sun shows. The double rainbow is a
+the halo and sun dogs, which stand round it, are what a low sun shows. Of these and the sun's
+shafts, which each fill the sky, there is one at a time. The double rainbow is a
 licence, taken only under storm cloud, where the sun is hidden.
 
 ## The barometer and the logbook
