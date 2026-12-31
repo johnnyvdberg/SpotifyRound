@@ -3330,8 +3330,11 @@ mod tests {
             pages.show(true);
             porthole.configure(&pages.drawn());
             let mut took = Vec::new();
-            for frame in 0..200 {
-                seconds += if frame < 60 { 1.0 / 60.0 } else { 0.6 };
+            for frame in 0..220 {
+                // On through the stop by leaps, a few frames at each: the one
+                // after a leap draws the whole sky again.
+                let leap = frame >= 60 && frame % 4 == 0;
+                seconds += if leap { 2.2 } else { 1.0 / 60.0 };
                 let begun = std::time::Instant::now();
                 let mut params = porthole.params(seconds, seed);
                 porthole.draw(&gpu, &mut params, 0).expect("a frame");
@@ -3340,7 +3343,7 @@ mod tests {
                 assert_eq!(porthole.condition, weather.condition);
                 assert!(porthole.coast.is_some());
                 // The first ones draw the sky.
-                if frame >= 60 {
+                if frame >= 60 && !leap {
                     took.push(begun.elapsed().as_secs_f64() * 1e3);
                 }
                 if let Some(dir) = dir.as_ref().filter(|_| frame == 130) {

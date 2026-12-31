@@ -637,7 +637,7 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         let hill = max(rock, tall * 0.92 * exp(-middle * middle * 4.5) * (0.85 + 0.3 * broad.w) * smoothstep(1.0, 0.8, abs(x)));
         top = hill;
         let scrub = wave_tile(vec2<f32>(o * 13.0, e * 11.0 + n));
-        colour = mix(vec3<f32>(0.44, 0.36, 0.27), vec3<f32>(0.26, 0.30, 0.17), smoothstep(0.4, 0.6, scrub.w))
+        colour = mix(vec3<f32>(0.34, 0.27, 0.20), vec3<f32>(0.20, 0.25, 0.13), smoothstep(0.4, 0.6, scrub.w))
             * (shade * 0.6 + lit * clamp(0.35 + 0.4 * front + 1.4 * scrub.x * side, 0.05, 1.0));
         let size = vec2<f32>(13.0, 9.0) * pixel;
         // From the row over this one down: each house hides the foot of the
@@ -652,12 +652,12 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
             let c = floor(across);
             let h = hash22(vec2<f32>(c, r + floor(n * 100.0)));
             let foot = r * size.y;
-            let there = step(0.42, h.x) * step(foot + 0.7 * size.y, hill) * step(abs(middle), 0.62) * step(0.5, r + h.y);
+            let there = step(0.34, h.x) * step(foot + 0.7 * size.y, hill) * step(abs(middle), 0.62) * step(0.5, r + h.y);
             let q = vec2<f32>((fract(across) - 0.5) * size.x, e - foot) / pixel;
             let half = 3.6 + 2.4 * h.y;
             let high = 5.0 + 4.2 * h.x;
             let house = max(abs(q.x) - half, max(-q.y, q.y - high));
-            let dome = select(9.0, length(vec2<f32>(q.x, max(q.y - high, 0.0))) - 0.75 * half, h.y > 0.86);
+            let dome = select(9.0, length(vec2<f32>(q.x, max(q.y - high, 0.0))) - 0.75 * half, h.y > 0.74);
             let shown = cover(min(house, dome), 1.0) * there;
             if (shown > 0.05) {
                 let turned = select(0.55, 1.0, q.x * side > -0.25 * half);
@@ -669,7 +669,7 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
                 colour = mix(under, wall * (shade * 0.65 + lit * (0.2 + 0.4 * front) * turned), shown);
                 top = max(top, select(0.0, e + pixel, shown > 0.3));
                 let pane = vec2<f32>(q.x - 0.3 * half, q.y - 2.4);
-                let awake = step(0.86, fract(h.x * 31.0 + h.y * 17.0));
+                let awake = step(0.76, fract(h.x * 31.0 + h.y * 17.0));
                 lamps = vec3<f32>(1.0, 0.68, 0.34) * exp(-dot(pane, pane) * 0.45) * awake * night * 0.8;
             }
         }
@@ -704,9 +704,10 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
             let shown = cover(dist - 0.35 * w, w);
             if (shown > 0.02) {
                 let white = mix(vec3<f32>(0.90, 0.91, 0.92), vec3<f32>(0.85, 0.62, 0.12), step(base, 0.0));
-                let far = mix(mix(haze, 1.0, 0.25 * (1.0 - f)), 0.0, 0.0);
+                // Against the light sky they stand dark, white as they are.
+                let far = mix(0.6 * haze, 1.0, 0.3 * (1.0 - f));
                 let was = select(u.horizon.rgb, colour, top > e);
-                colour = mix(was, mix(white * (shade * 0.6 + lit * (0.25 + 0.4 * front)), u.horizon.rgb, far), shown);
+                colour = mix(was, mix(white * (shade * 0.42 + lit * 0.12 * front), u.horizon.rgb, far), shown);
                 top = max(top, e + pixel);
             }
             let l = length(hub - vec2<f32>(0.0, 0.03)) / w;
@@ -1448,15 +1449,18 @@ fn fs_sight_spout(in: SightVarying) -> @location(0) vec4<f32> {
     let h = s.b.x;
     let y = q.y / h;
     let x = q.x - h * (0.05 * sin(y * 2.5 + s.b.z * 0.15 + s.b.w) * y * (1.0 - y) * 4.0 + 0.08 * y * y);
-    let width = h * (0.02 + 0.12 * y * y * y);
+    let width = h * (0.016 + 0.03 * y + 0.13 * pow(max(y, 0.0), 5.0));
     let swirl = wave_tile(vec2<f32>(x / width * 0.2, y * 3.0 - s.b.z * 0.3) + s.b.w).w;
     let lowered = smoothstep(1.0 - s.b.y - 0.05, 1.0 - s.b.y, y) * step(y, 1.0);
-    let funnel = cover(abs(x) - width, w) * lowered * (0.65 + 0.3 * swirl);
+    // Its edges fray the higher up, and it goes into the cloud, not up to it.
+    let ragged = w + 0.55 * width * smoothstep(0.1, 0.8, y);
+    let funnel = smoothstep(ragged, -ragged, abs(x) - width * (0.75 + 0.5 * swirl)) * lowered
+        * (0.6 + 0.35 * swirl) * smoothstep(0.98, 0.55, y);
     let touch = smoothstep(0.9, 1.0, s.b.y);
     let foot = length(vec2<f32>(q.x / (h * 0.07), q.y / (h * 0.035)));
     let churn = wave_tile(q / h * 4.0 + vec2<f32>(s.b.z * 0.1, s.b.w)).w;
     let spray = smoothstep(1.0, 0.3, foot) * touch * (0.3 + 0.5 * churn) * step(0.0, q.y);
-    let colour = mix(u.cloud_shade.rgb * 0.8, mix(u.horizon.rgb, u.cloud_lit.rgb, 0.5), spray / max(funnel + spray, 1e-3));
+    let colour = mix(u.cloud_shade.rgb * (0.45 + 0.3 * swirl), mix(u.horizon.rgb, u.cloud_lit.rgb, 0.5), spray / max(funnel + spray, 1e-3));
     return paint(colour, max(funnel, spray), s.a.w);
 }
 
