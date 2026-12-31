@@ -983,15 +983,20 @@ fn fs_sight_floe(in: SightVarying) -> @location(0) vec4<f32> {
     let q = local(in, s.a);
     let w = u.frame.w / s.a.z;
     let half = s.b.x;
-    let top = 0.5 + 0.12 * hash21(vec2<f32>(floor(q.x * 1.5), s.b.w));
-    let floe = max(abs(q.x) - half * (1.0 - 0.06 * hash21(vec2<f32>(floor(q.y * 3.0), s.b.w))), max(-q.y - 0.1, q.y - top));
+    // Snow lying in drifts on it, over an edge the sea has gnawed at.
+    let top = 0.46 + 0.10 * sin(q.x * 0.9 + s.b.w) + 0.04 * sin(q.x * 2.7 + 2.0 * s.b.w);
+    let bitten = noise(vec2<f32>(q.x * 1.6 + s.b.w, q.y * 3.0));
+    let end = half * 0.94 + (bitten - 0.5) * 0.7 - 0.5 * max(q.y, 0.0);
+    let floe = max(abs(q.x) - end, max(-q.y - 0.1, q.y - top));
     var alpha = cover(floe, w);
-    let face = smoothstep(top - 0.25, top - 0.05, q.y);
-    var colour = mix(vec3<f32>(0.35, 0.55, 0.65) * u.cloud_lit.rgb, u.cloud_lit.rgb * 1.1, face);
+    // White on top, blue in the shade under its lip, green at the water.
+    let face = smoothstep(top - 0.20, top - 0.12, q.y + (bitten - 0.5) * 0.12);
+    let ice = mix(vec3<f32>(0.26, 0.50, 0.54), vec3<f32>(0.52, 0.72, 0.82), smoothstep(0.0, 0.35, q.y));
+    var colour = mix(ice * (0.8 + 0.35 * bitten) * u.cloud_lit.rgb, u.cloud_lit.rgb * (0.94 + 0.14 * bitten), face);
     for (var j = 0; j < 5; j++) {
         let h = hash22(vec2<f32>(f32(j), s.b.w));
         var x = (h.x - 0.5) * 1.5 * half;
-        var y = 0.55;
+        var y = top - 0.03;
         if (j == 0 && s.b.z >= 0.0) {
             // The one going in: along to the edge and down.
             x = mix(x, half + 0.8, min(s.b.z * 1.4, 1.0));
@@ -1000,8 +1005,22 @@ fn fs_sight_floe(in: SightVarying) -> @location(0) vec4<f32> {
         var figure: f32;
         var dark = u.cloud_shade.rgb * 0.2;
         if (s.b.y < 0.5) {
-            figure = (length(vec2<f32>((q.x - x) / 0.85, (q.y - y - 0.2) / 0.22)) - 1.0) * 0.22;
-            dark = mix(u.cloud_shade.rgb * 0.35, u.cloud_lit.rgb * 0.3, 0.3);
+            // A seal on its belly: thick at the chest and thin to the tail,
+            // its flippers up behind, its head raised or laid down.
+            let faces = select(-1.0, 1.0, h.y > 0.5);
+            let p = vec2<f32>((q.x - x) * faces, q.y - y);
+            let along = clamp((p.x + 0.85) / 1.55, 0.0, 1.0);
+            let thick = 0.05 + 0.20 * smoothstep(0.0, 0.65, along) * (1.0 - 0.35 * smoothstep(0.75, 1.0, along));
+            let body = length(vec2<f32>(p.x - clamp(p.x, -0.85, 0.62), p.y - thick)) - thick;
+            let lifts = 0.24 * fract(h.y * 7.0);
+            let head = length((p - vec2<f32>(0.86, 0.22 + lifts)) * vec2<f32>(0.8, 1.0)) - 0.115;
+            let neck = segment(p, vec2<f32>(0.55, 0.22), vec2<f32>(0.84, 0.21 + lifts)).x - 0.12;
+            let tail = segment(p, vec2<f32>(-0.82, 0.06), vec2<f32>(-1.08, 0.17)).x - 0.045;
+            figure = min(min(body, head), min(neck, tail));
+            // Lit on the back, paler and mottled on the belly.
+            let coat = mix(vec3<f32>(0.20, 0.19, 0.18), vec3<f32>(0.40, 0.37, 0.33), h.x);
+            let back = smoothstep(0.05, 0.42, p.y);
+            dark = coat * mix(u.cloud_shade.rgb * 0.9, u.cloud_lit.rgb * 1.1, back);
         } else {
             let body = (length(vec2<f32>((q.x - x) / 0.16, (q.y - y - 0.33) / 0.33)) - 1.0) * 0.16;
             let head = length(q - vec2<f32>(x, y + 0.72)) - 0.09;

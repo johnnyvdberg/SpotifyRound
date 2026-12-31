@@ -17,7 +17,7 @@ component SettingLine inherits Rectangle {
     private property <color> brass-dark: #6b4a1c;
     private property <bool> heading: root.options.length == 0;
     private property <bool> many: root.options.length > 4;
-    private property <length> each: root.many ? 102px : 78px;
+    private property <length> each: root.many ? 620px / 6 : 78px;
 
     width: 700px;
     height: root.heading ? 64px : (root.many ? 122px : 66px);
