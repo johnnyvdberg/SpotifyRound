@@ -2703,12 +2703,20 @@ fn bottle(age: f32, length: f32, t: f32, dice: &mut Dice, eye: &Eye, out: &mut V
 }
 
 /// What draws each coast ahead, in [`Coast`]'s order.
-pub const COASTS: [&str; 5] = [
+pub const COASTS: [&str; 13] = [
     "fs_cliffs",
     "fs_port",
     "fs_mountains",
     "fs_islands",
     "fs_lowland",
+    "fs_fjord",
+    "fs_glacier",
+    "fs_stacks",
+    "fs_palms",
+    "fs_desert",
+    "fs_village",
+    "fs_turbines",
+    "fs_castle",
 ];
 
 /// The coasts that may lie along the horizon (`coast` in the shader).
@@ -2719,15 +2727,45 @@ pub enum Coast {
     Mountains,
     Islands,
     Lowland,
+    Fjord,
+    Glacier,
+    Stacks,
+    Palms,
+    Desert,
+    Village,
+    Turbines,
+    Castle,
 }
 
 impl Coast {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 13] = [
         Self::Cliffs,
         Self::Port,
         Self::Mountains,
         Self::Islands,
         Self::Lowland,
+        Self::Fjord,
+        Self::Glacier,
+        Self::Stacks,
+        Self::Palms,
+        Self::Desert,
+        Self::Village,
+        Self::Turbines,
+        Self::Castle,
+    ];
+    /// Those of the open, mostly warm, seas: all but the ice.
+    const USUAL: [Self; 11] = [
+        Self::Cliffs,
+        Self::Port,
+        Self::Mountains,
+        Self::Islands,
+        Self::Lowland,
+        Self::Stacks,
+        Self::Palms,
+        Self::Desert,
+        Self::Village,
+        Self::Turbines,
+        Self::Castle,
     ];
 
     /// What the logbook calls it.
@@ -2738,6 +2776,14 @@ impl Coast {
             Self::Mountains => "Mountains over the horizon",
             Self::Islands => "Passing islands",
             Self::Lowland => "A low coast in sight",
+            Self::Fjord => "A fjord opening ahead",
+            Self::Glacier => "A glacier's front in sight",
+            Self::Stacks => "Sea stacks off a headland",
+            Self::Palms => "A palm beach in sight",
+            Self::Desert => "A desert shore, dunes behind it",
+            Self::Village => "A white village on its hill",
+            Self::Turbines => "A wind farm out at sea",
+            Self::Castle => "A castle on its headland",
         }
     }
 
@@ -2750,6 +2796,14 @@ impl Coast {
             Self::Mountains => [0.6, 0.95, 0.085, 0.13],
             Self::Islands => [0.55, 0.9, 0.04, 0.06],
             Self::Lowland => [0.4, 0.75, 0.04, 0.055],
+            Self::Fjord => [0.6, 0.95, 0.09, 0.13],
+            Self::Glacier => [0.55, 0.9, 0.05, 0.065],
+            Self::Stacks => [0.35, 0.5, 0.06, 0.085],
+            Self::Palms => [0.35, 0.65, 0.036, 0.048],
+            Self::Desert => [0.6, 0.95, 0.045, 0.062],
+            Self::Village => [0.28, 0.42, 0.065, 0.09],
+            Self::Turbines => [0.5, 0.85, 0.06, 0.08],
+            Self::Castle => [0.3, 0.45, 0.07, 0.095],
         }
     }
 }
@@ -2779,15 +2833,36 @@ pub fn coast_of(
     }
     let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0x9e6c_63d0_876a_3f6b));
     let (chance, kinds): (f32, &[Coast]) = match condition {
-        Condition::CalmDawn
-        | Condition::TradeWinds
-        | Condition::MoonlitNight
-        | Condition::Doldrums => (0.35, &Coast::ALL),
+        Condition::CalmDawn | Condition::TradeWinds | Condition::MoonlitNight => {
+            (0.35, &Coast::USUAL)
+        }
+        Condition::Doldrums => (
+            0.45,
+            &[Coast::Palms, Coast::Desert, Coast::Islands, Coast::Village],
+        ),
         // Then there always is land: an island (`landmark`), or this.
-        Condition::Landfall => (0.7, &Coast::ALL),
-        Condition::HighLatitude => (0.35, &[Coast::Mountains]),
-        Condition::StarryNight => (0.25, &[Coast::Port, Coast::Lowland, Coast::Islands]),
-        Condition::Thunderhead => (0.3, &[Coast::Islands, Coast::Lowland, Coast::Cliffs]),
+        Condition::Landfall => (0.7, &Coast::USUAL),
+        Condition::HighLatitude => (0.45, &[Coast::Mountains, Coast::Fjord, Coast::Glacier]),
+        Condition::StarryNight => (
+            0.25,
+            &[
+                Coast::Port,
+                Coast::Lowland,
+                Coast::Islands,
+                Coast::Village,
+                Coast::Castle,
+            ],
+        ),
+        Condition::Thunderhead => (
+            0.3,
+            &[
+                Coast::Islands,
+                Coast::Lowland,
+                Coast::Cliffs,
+                Coast::Stacks,
+                Coast::Palms,
+            ],
+        ),
         _ => return None,
     };
     let taken = planned.iter().any(|p| on_the_horizon(p.sight));
@@ -2814,7 +2889,7 @@ pub fn coast(
     // Up to its top; its image, which fades, less far down.
     // (Mountains fill the width, so no higher than they are.)
     let (above, below) = match coast {
-        Coast::Mountains => (1.08, 0.45),
+        Coast::Mountains | Coast::Fjord => (1.08, 0.45),
         _ => (1.3, 0.75),
     };
     // What of it is ever in view: 30° either side, and as far as it drifts.

@@ -3325,7 +3325,7 @@ mod tests {
         for (k, weather) in WEATHERS.iter().enumerate() {
             let before = porthole.stop;
             pages.scene.choose(1, k + 1);
-            pages.scene.choose(2, 2 + k % 5);
+            pages.scene.choose(2, 2 + k % Coast::ALL.len());
             pages.scene.choose(4, 3);
             pages.show(true);
             porthole.configure(&pages.drawn());

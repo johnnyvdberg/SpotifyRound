@@ -330,12 +330,16 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
                 body = coat * (shade * 0.55 + lit * (0.16 + 0.42 * front) * turned);
                 haze = between * (1.12 - 0.1 * g);
                 // Its windows: bands by day, by night some alight.
-                let pane = vec2<f32>(o, e) / (pixel * vec2<f32>(2.4, 3.0));
+                let pane = vec2<f32>(o, e) / (pixel * vec2<f32>(3.6, 4.4));
                 body *= 0.88 + 0.12 * step(0.45, fract(pane.y));
                 let window = hash21(floor(pane) + c * 3.0);
                 let at = fract(pane) - 0.5;
-                lamps = mix(vec3<f32>(1.0, 0.66, 0.3), vec3<f32>(0.85, 0.92, 1.0), step(0.86, window)) * step(0.56, window)
-                    * exp(-dot(at, at) * 9.0) * (0.35 + window) * night * 0.8;
+                // Few, soft, and most of them dim: more or finer ones glitter
+                // as the ship rolls. The rest is a glow up from the streets.
+                let awake = smoothstep(0.95 - 0.05 * h.y, 1.0, window);
+                lamps = mix(vec3<f32>(1.0, 0.66, 0.34), vec3<f32>(1.0, 0.86, 0.66), h.y) * awake
+                    * exp(-dot(at, at) * 7.0) * night * 0.55;
+                lamps += vec3<f32>(1.0, 0.60, 0.30) * exp(-e / (0.2 * tall)) * 0.022 * night;
                 if (h.x > 0.88 && apart < 0.1) {
                     let ly = (e - high - mast + pixel) / pixel;
                     lamps += vec3<f32>(1.0, 0.1, 0.06) * exp(-ly * ly) * (0.6 + 0.6 * sin(s.b.z * 2.2 + h.y * 6.0)) * night;
@@ -365,10 +369,11 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         }
         colour = body;
         // Quay lights along the water, and the glow over it all.
-        let post = abs(fract(o / 0.012) - 0.5) * 0.012;
+        let berths = floor(o / 0.034);
+        let post = o - (berths + 0.3 + 0.4 * hash21(vec2<f32>(berths, floor(n * 100.0)))) * 0.034;
         let py = e - 1.5 * pixel;
-        lamps += vec3<f32>(1.0, 0.68, 0.32) * exp(-(post * post + py * py) / (pixel * pixel)) * night * ends;
-        lamps += vec3<f32>(1.0, 0.55, 0.25) * exp(-e / (0.5 * tall)) * 0.05 * night * ends;
+        lamps += vec3<f32>(1.0, 0.68, 0.32) * exp(-(post * post + py * py) / (2.0 * pixel * pixel)) * 0.6 * night * ends;
+        lamps += vec3<f32>(1.0, 0.55, 0.25) * exp(-e / (0.5 * tall)) * 0.022 * night * ends;
     } else if (kind == 2) {
         // Mountains, range behind range, fading; snow on the high ones.
         let ends = smoothstep(1.0, 0.45, abs(x));
@@ -400,7 +405,7 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         let c = floor(o / 0.004);
         let h = hash22(vec2<f32>(c, floor(n * 100.0)));
         let at = vec2<f32>(fract(o / 0.004) - 0.5, (e - pixel * (1.0 + 4.0 * h.y)) / 0.004);
-        lamps = vec3<f32>(1.0, 0.75, 0.42) * exp(-dot(at, at) * 9.0) * step(0.8, h.x) * step(0.45, low.w) * night * ends;
+        lamps = vec3<f32>(1.0, 0.75, 0.42) * 0.7 * exp(-dot(at, at) * 9.0) * step(0.9, h.x) * step(0.45, low.w) * night * ends;
     } else if (kind == 3) {
         // Islands strung along the horizon, the farther paler: green heads
         // over pale beaches.
@@ -424,6 +429,332 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         let beach = smoothstep(2.4 * pixel, 1.0 * pixel, e);
         colour = mix(colour, vec3<f32>(0.82, 0.74, 0.56) * (shade * 0.6 + lit * 0.5), beach * select(0.4, 0.85, fore));
         haze = select(mix(haze, 1.0, 0.4), haze, fore);
+    } else if (kind == 5) {
+        // A fjord: headland behind headland, sheer to the water, waterfalls
+        // down the nearer ones; bare and streaked above, green at their foot.
+        let ends = smoothstep(1.0, 0.7, abs(x));
+        var wall = 0.0;
+        var g = 0.0;
+        for (var k = 0; k < 3; k++) {
+            let f = f32(k);
+            let rise = wave_tile(vec2<f32>(o * (0.55 + 0.2 * f) + 0.37 * f, n + 0.29 * f)).w;
+            let fine = wave_tile(vec2<f32>(o * 9.0, n + 0.17 * f)).w;
+            let high = tall * ends * (1.0 - 0.22 * f) * (0.16 + smoothstep(0.30 + 0.05 * f, 0.40 + 0.05 * f, rise) * (0.44 + 0.35 * rise) + 0.09 * fine + 0.14 * rough.w);
+            top = max(top, high);
+            if (e < high) {
+                wall = high;
+                g = f;
+            }
+        }
+        if (e > top + pixel) {
+            return vec4<f32>(0.0);
+        }
+        wall = max(wall, 1e-4);
+        let up = e / wall;
+        // Streaked straight down, and split by a gully here and there.
+        let streak = wave_tile(vec2<f32>(o * 17.0 + 0.3 * g, e * 4.0 + n));
+        let gully = wave_tile(vec2<f32>(o * 6.0 + 0.3 * g, e * 1.5 + n));
+        let facing = clamp(0.3 + 0.5 * front + (1.5 * gully.x + 1.0 * streak.x) * side, 0.05, 1.0);
+        let rock = mix(vec3<f32>(0.30, 0.30, 0.31), vec3<f32>(0.42, 0.39, 0.36), streak.w);
+        let green = smoothstep(0.55, 0.15, up + 0.6 * (gully.w - 0.5));
+        var ground = mix(rock, vec3<f32>(0.16, 0.25, 0.12), 0.85 * green);
+        ground = mix(ground, vec3<f32>(0.9, 0.94, 1.0), smoothstep(0.72, 0.85, e / tall + 0.3 * (streak.w - 0.5) + 0.35 * s.b.w));
+        colour = ground * (shade * 0.6 + lit * 0.8 * facing);
+        // The falls: a thread over the brink, wider and softer as it drops.
+        let stretch = 0.13;
+        let c = floor(o / stretch);
+        let h = hash22(vec2<f32>(c, floor(n * 100.0) + g));
+        let thread = abs(o - (c + 0.2 + 0.6 * h.x) * stretch - 0.004 * (gully.w - 0.5)) / (pixel * (0.9 + 1.6 * (1.0 - up)));
+        let fall = exp(-thread * thread) * step(0.4, h.y) * step(0.45 * tall, wall) * smoothstep(1.0, 0.93, up);
+        colour = mix(colour, shade * 0.6 + lit * 0.6, 0.8 * fall);
+        haze = mix(haze, 1.0, 0.42 - 0.19 * g);
+        let a = vec2<f32>(fract(o / 0.09) - 0.5, (e - 2.0 * pixel) / 0.09);
+        let k = hash22(vec2<f32>(floor(o / 0.09), 3.0 + floor(n * 100.0)));
+        lamps = vec3<f32>(1.0, 0.74, 0.42) * exp(-dot(a, a) * 0.0081 / (pixel * pixel) * 0.6) * step(0.5, k.x) * night * 0.7;
+    } else if (kind == 6) {
+        // A glacier's front: a wall of ice, cracked down its face, blue in
+        // its cracks; the ice behind it rising to white peaks.
+        let ends = smoothstep(1.0, 0.85, abs(x));
+        let block = wave_tile(vec2<f32>(o * 3.3, n + 0.8)).w;
+        let tooth = wave_tile(vec2<f32>(o * (9.0 + 7.0 * step(0.5, block)), n + 0.3)).w;
+        let front_ = tall * ends * (0.24 + 0.22 * broad.w + 0.26 * block + 0.12 * tooth);
+        let peaks = wave_tile(vec2<f32>(o * 1.9, n + 0.6)).w;
+        let field = tall * ends * (0.50 + 0.80 * smoothstep(0.30, 0.72, peaks) + 0.10 * rough.w);
+        top = max(front_, min(field, 1.2 * tall));
+        if (e > top + pixel) {
+            return vec4<f32>(0.0);
+        }
+        let snow = vec3<f32>(0.90, 0.95, 1.0);
+        if (e < front_) {
+            let up = e / max(front_, 1e-4);
+            let crack = wave_tile(vec2<f32>(o * (7.0 + 5.0 * step(0.5, block)), e * 2.2 + n));
+            let deep = smoothstep(0.52, 0.3, crack.w);
+            let facing = clamp(0.45 + 0.45 * front + 1.7 * crack.x * side, 0.1, 1.0);
+            let ice = mix(mix(vec3<f32>(0.62, 0.80, 0.90), snow, smoothstep(0.35, 1.0, up)), vec3<f32>(0.16, 0.44, 0.62), 0.75 * deep);
+            colour = ice * (shade * 0.75 + lit * 0.6 * facing);
+            // Undercut and dark at the water.
+            colour *= 0.55 + 0.45 * smoothstep(0.0, 4.0 * pixel, e);
+        } else {
+            let slope = wave_tile(vec2<f32>(o * 5.0 + e * 4.0, e * 9.0 + n));
+            let facing = clamp(0.45 + 0.4 * front + 1.8 * slope.x * side, 0.1, 1.0);
+            let bare = smoothstep(0.60, 0.72, slope.w + 0.25 * (e / tall - 0.8));
+            colour = mix(snow, vec3<f32>(0.34, 0.35, 0.40), 0.7 * bare) * (shade * 0.7 + lit * 0.6 * facing);
+            haze = mix(haze, 1.0, 0.35);
+        }
+    } else if (kind == 7) {
+        // Sea stacks: a headland with an arch worn through it at one end, and
+        // pillars standing off it, in beds of red stone, turf on their heads.
+        let way = select(-1.0, 1.0, fract(n * 5.7) > 0.5);
+        let q = x * way;
+        let worn = 0.05 * (rough.w - 0.5) + 0.03 * (wave_tile(vec2<f32>(o * 3.0, e * 14.0 + n)).w - 0.5);
+        // The headland, sheer at its end.
+        let land = tall * (0.62 + 0.3 * broad.w + 0.08 * rough.w) * smoothstep(-0.08, -0.115, q + worn) * smoothstep(-1.0, -0.8, q);
+        let arch = vec2<f32>((q + 0.24) / 0.075, e / (0.46 * tall));
+        top = land * step(1.0, length(arch) + 1.2 * worn);
+        var cap = land;
+        for (var k = 0; k < 4; k++) {
+            let f = f32(k);
+            let h = hash22(vec2<f32>(f + 3.0, floor(n * 100.0)));
+            let at = 0.08 + 0.23 * f + 0.09 * h.x;
+            let high = tall * (0.95 - 0.17 * f + 0.25 * (h.y - 0.5));
+            let up = clamp(e / high, 0.0, 1.0);
+            // Broad at the foot, narrow in the waist.
+            let half = (0.034 + 0.022 * h.x) * (0.72 + 0.5 * pow(1.0 - up, 3.0) - 0.10 * sin(5.0 * up + 6.0 * h.y));
+            let head = high * (1.0 - 0.06 * abs(q - at) / 0.04);
+            if (abs(q - at + 0.5 * worn) < half && e < head + pixel && head > top) {
+                top = head;
+                cap = head;
+            }
+        }
+        if (e > top + pixel) {
+            return vec4<f32>(0.0);
+        }
+        let face = wave_tile(vec2<f32>(o * 15.0, e * 6.0 + n));
+        let facing = clamp(0.32 + 0.5 * front + (1.7 * face.x + 0.8 * rough.x) * side, 0.08, 1.0);
+        let bed = 0.5 + 0.5 * sin(e / tall * 46.0 + 5.0 * broad.w + 2.0 * face.w);
+        let stone = mix(vec3<f32>(0.36, 0.23, 0.17), vec3<f32>(0.56, 0.40, 0.29), 0.6 * bed + 0.4 * face.w);
+        colour = stone * (shade * 0.6 + lit * 0.75 * facing);
+        let turf = smoothstep(0.10 * tall, 0.04 * tall, cap - e + 0.05 * tall * face.w);
+        colour = mix(colour, vec3<f32>(0.22, 0.31, 0.12) * (shade * 0.6 + lit * 0.55), turf);
+        // Dark and wet at the tide's line.
+        colour *= 0.6 + 0.4 * smoothstep(0.04 * tall, 0.10 * tall, e);
+    } else if (kind == 8) {
+        // A palm beach: white sand, a green thicket, palms leaning over it,
+        // a few thatched huts.
+        let ends = smoothstep(1.0, 0.75, abs(x));
+        let sand = tall * (0.07 + 0.05 * broad.w) * ends;
+        let bush = tall * 0.24 * smoothstep(0.36, 0.58, broad.w) * (0.55 + 0.7 * wave_tile(vec2<f32>(o * 14.0, n)).w) * ends;
+        top = sand + bush;
+        let leaf = wave_tile(vec2<f32>(o * 30.0, e * 30.0 + n));
+        let green = vec3<f32>(0.13, 0.27, 0.10) * (0.7 + 0.6 * leaf.w) * (shade * 0.6 + lit * (0.35 + 0.35 * front));
+        colour = select(green, vec3<f32>(0.93, 0.87, 0.70) * (shade * 0.65 + lit * (0.4 + 0.3 * front)), e < sand);
+        for (var k = 0; k < 2; k++) {
+            let f = f32(k);
+            let stretch = 0.030 + 0.011 * f;
+            let c = floor(o / stretch + 0.4 * f);
+            let h = hash22(vec2<f32>(c, 7.0 * f + floor(n * 100.0)));
+            if (h.y < 0.3 || ends < 0.5) {
+                continue;
+            }
+            let high = tall * (0.55 + 0.42 * h.x);
+            let up = (e - 0.5 * sand) / high;
+            let from_ = o - (c - 0.4 * f + 0.35 + 0.3 * h.y) * stretch;
+            // The trunk, curving over the way it leans.
+            let lean = (h.x - 0.4) * 0.35 * high;
+            let trunk = max(abs(from_ - lean * up * up) - 0.7 * pixel, max(-up, up - 1.0) * high);
+            // Its fronds, arching out and down.
+            let p = vec2<f32>(from_ - lean, e - 0.5 * sand - high) / (0.30 * high);
+            let droop = vec2<f32>(p.x, p.y + 0.55 * p.x * p.x);
+            let r = length(droop);
+            let spread = 0.35 + 0.65 * abs(cos(2.5 * atan2(droop.y, droop.x) + 6.0 * h.x));
+            let crown = (r - spread) * 0.30 * high * 0.6;
+            let shown = cover(min(trunk, crown), pixel);
+            if (shown > 0.05) {
+                let bark = select(vec3<f32>(0.30, 0.24, 0.17), vec3<f32>(0.15, 0.29, 0.10), crown < trunk);
+                let under = select(colour, u.horizon.rgb, e > top);
+                colour = mix(under, bark * (shade * 0.6 + lit * (0.35 + 0.3 * clamp(p.y + 0.5, 0.0, 1.0))), shown);
+                top = max(top, e + pixel);
+            }
+        }
+        // The huts, a lamp in each by night.
+        let stretch = 0.10;
+        let c = floor(o / stretch);
+        let h = hash22(vec2<f32>(c, 40.0 + floor(n * 100.0)));
+        let m = vec2<f32>(o - (c + 0.2 + 0.6 * h.x) * stretch, e - 0.7 * sand) / (0.24 * tall);
+        let roof = max(abs(m.x) - 0.75 + 0.75 * (m.y - 0.35), max(0.35 - m.y, m.y - 1.0));
+        let hut = max(abs(m.x) - 0.45, max(-m.y, m.y - 0.36));
+        let shown = cover(min(roof, hut), pixel / (0.24 * tall)) * step(0.5, h.y) * step(0.6, ends);
+        if (shown > 0.05) {
+            let straw = select(vec3<f32>(0.34, 0.25, 0.17), vec3<f32>(0.58, 0.47, 0.28), roof < hut);
+            colour = mix(select(colour, u.horizon.rgb, e > top), straw * (shade * 0.6 + lit * 0.5), shown);
+            top = max(top, e + pixel);
+        }
+        let glow = length(m - vec2<f32>(0.0, 0.2)) * 0.24 * tall / pixel;
+        lamps = vec3<f32>(1.0, 0.66, 0.30) * exp(-glow * glow * 0.35) * step(0.5, h.y) * night * 0.9;
+        // The shallows before it.
+        colour = mix(colour, vec3<f32>(0.25, 0.72, 0.68) * (shade * 0.5 + lit * 0.5), 0.6 * smoothstep(1.8 * pixel, 0.6 * pixel, e));
+    } else if (kind == 9) {
+        // A desert shore: dunes behind dunes, each with a sharp crest, one
+        // side lit and the other in shade; bare hills far behind.
+        let ends = smoothstep(1.0, 0.6, abs(x));
+        let far = tall * ends * (0.55 + 0.6 * smoothstep(0.3, 0.8, wave_tile(vec2<f32>(o * 1.4, n + 0.5)).w) + 0.05 * rough.w);
+        top = far;
+        let hill = clamp(0.35 + 0.4 * front + 1.4 * wave_tile(vec2<f32>(o * 8.0 + e * 6.0, e * 5.0 + n)).x * side, 0.05, 1.0);
+        colour = vec3<f32>(0.50, 0.36, 0.28) * (shade * 0.6 + lit * 0.6 * hill);
+        var back = 0.45;
+        for (var k = 0; k < 3; k++) {
+            let f = f32(k);
+            let long = 0.25 - 0.045 * f;
+            let bend = wave_tile(vec2<f32>(o * 1.3, n + 0.21 * f)).w;
+            let t = o / long + 0.37 * f + 0.8 * bend;
+            let on = fract(t);
+            // Up its long back, and down the steep side.
+            let rise = on / 0.68;
+            let drop = (1.0 - on) / 0.32;
+            let h = hash21(vec2<f32>(floor(t), f + floor(n * 100.0)));
+            let ridge = min(rise, drop);
+            let high = tall * ends * (0.62 - 0.17 * f) * (0.35 + (0.4 + 0.35 * h) * ridge * (1.6 - 0.6 * ridge));
+            top = max(top, high);
+            if (e < high) {
+                // The crest's shaded side winds down the face from its top.
+                let wind = 0.68 + 0.16 * (1.0 - e / high) * sin(9.0 * e / tall + 6.0 * h);
+                let steep = smoothstep(wind - 0.02, wind + 0.02, on);
+                let ripple = wave_tile(vec2<f32>(o * 26.0, e * 40.0 + n)).w;
+                let light = mix(0.75, 0.28, select(1.0 - steep, steep, side < 0.0)) + 0.1 * (ripple - 0.5);
+                colour = vec3<f32>(0.86, 0.60, 0.36) * (shade * 0.6 + lit * light * (0.6 + 0.4 * front));
+                back = 0.28 - 0.14 * f;
+            }
+        }
+        if (e > top + pixel) {
+            return vec4<f32>(0.0);
+        }
+        haze = mix(haze, 1.0, back);
+    } else if (kind == 10) {
+        // A village up its hill from the water: whitewashed houses, one over
+        // another, here and there a blue dome; few of them awake at night.
+        let middle = x + 0.2 * (fract(n * 7.3) - 0.5);
+        let rock = tall * 0.24 * smoothstep(1.0, 0.7, abs(x)) * (0.7 + 0.6 * rough.w);
+        let hill = max(rock, tall * 0.92 * exp(-middle * middle * 4.5) * (0.85 + 0.3 * broad.w) * smoothstep(1.0, 0.8, abs(x)));
+        top = hill;
+        let scrub = wave_tile(vec2<f32>(o * 13.0, e * 11.0 + n));
+        colour = mix(vec3<f32>(0.44, 0.36, 0.27), vec3<f32>(0.26, 0.30, 0.17), smoothstep(0.4, 0.6, scrub.w))
+            * (shade * 0.6 + lit * clamp(0.35 + 0.4 * front + 1.4 * scrub.x * side, 0.05, 1.0));
+        let size = vec2<f32>(13.0, 9.0) * pixel;
+        // From the row over this one down: each house hides the foot of the
+        // one behind it.
+        let level_ = floor(e / size.y);
+        for (var k = 1; k >= -1; k--) {
+            let r = level_ + f32(k);
+            if (r < 0.0) {
+                continue;
+            }
+            let across = o / size.x + 0.5 * r + 0.37 * sin(r * 2.4);
+            let c = floor(across);
+            let h = hash22(vec2<f32>(c, r + floor(n * 100.0)));
+            let foot = r * size.y;
+            let there = step(0.42, h.x) * step(foot + 0.7 * size.y, hill) * step(abs(middle), 0.62) * step(0.5, r + h.y);
+            let q = vec2<f32>((fract(across) - 0.5) * size.x, e - foot) / pixel;
+            let half = 3.6 + 2.4 * h.y;
+            let high = 5.0 + 4.2 * h.x;
+            let house = max(abs(q.x) - half, max(-q.y, q.y - high));
+            let dome = select(9.0, length(vec2<f32>(q.x, max(q.y - high, 0.0))) - 0.75 * half, h.y > 0.86);
+            let shown = cover(min(house, dome), 1.0) * there;
+            if (shown > 0.05) {
+                let turned = select(0.55, 1.0, q.x * side > -0.25 * half);
+                var wall = mix(vec3<f32>(0.95, 0.93, 0.88), vec3<f32>(0.93, 0.80, 0.64), step(0.8, fract(h.x * 9.0)));
+                let door = max(abs(q.x - 0.3 * half) - 0.7, abs(q.y - 2.4) - 1.0);
+                wall *= 1.0 - 0.55 * cover(door, 1.0);
+                wall = select(wall, vec3<f32>(0.16, 0.36, 0.66), dome < house && q.y > high - 0.3);
+                let under = select(colour, u.horizon.rgb, e > top);
+                colour = mix(under, wall * (shade * 0.65 + lit * (0.2 + 0.4 * front) * turned), shown);
+                top = max(top, select(0.0, e + pixel, shown > 0.3));
+                let pane = vec2<f32>(q.x - 0.3 * half, q.y - 2.4);
+                let awake = step(0.86, fract(h.x * 31.0 + h.y * 17.0));
+                lamps = vec3<f32>(1.0, 0.68, 0.34) * exp(-dot(pane, pane) * 0.45) * awake * night * 0.8;
+            }
+        }
+        lamps += vec3<f32>(1.0, 0.6, 0.3) * exp(-e / (0.5 * tall)) * exp(-middle * middle * 5.0) * 0.025 * night;
+    } else if (kind == 11) {
+        // A wind farm out at sea: white turbines in two rows, turning, a red
+        // lamp on each by night. No land under them.
+        for (var k = 0; k < 2; k++) {
+            let f = f32(k);
+            let stretch = 0.080 + 0.045 * f;
+            let c = floor(o / stretch + 0.3 * f);
+            let h = hash22(vec2<f32>(c, f * 5.0 + floor(n * 100.0)));
+            let scale = tall * (0.62 + 0.38 * f);
+            let m = vec2<f32>(o - (c - 0.3 * f + 0.5 + 0.16 * (h.x - 0.5)) * stretch, e) / scale;
+            if (abs((o - m.x * scale) / s.a.y) > 0.92) {
+                continue;
+            }
+            let w = pixel / scale;
+            let hub = m - vec2<f32>(0.0, 0.64);
+            let tower = max(abs(m.x) - 0.011 - 0.012 * (0.64 - m.y), max(-m.y, m.y - 0.64));
+            let base = max(abs(m.x) - 0.034, max(-m.y, m.y - 0.07));
+            let nacelle = max(abs(hub.x) - 0.024, abs(hub.y) - 0.018);
+            var dist = min(min(tower, nacelle), base);
+            // A third of the turn, over and over.
+            let third = 2.0943951;
+            let angle = atan2(hub.x, hub.y) + s.b.z * (0.7 + 0.2 * h.x) + 6.0 * h.y;
+            let near = (fract(angle / third + 0.5) - 0.5) * third;
+            let r = length(hub);
+            let blade = max(abs(sin(near)) * r - 0.017 * (1.15 - r / 0.36), max(r - 0.36, -cos(near)));
+            dist = min(dist, blade);
+            // Never thinner than it takes to be seen.
+            let shown = cover(dist - 0.35 * w, w);
+            if (shown > 0.02) {
+                let white = mix(vec3<f32>(0.90, 0.91, 0.92), vec3<f32>(0.85, 0.62, 0.12), step(base, 0.0));
+                let far = mix(mix(haze, 1.0, 0.25 * (1.0 - f)), 0.0, 0.0);
+                let was = select(u.horizon.rgb, colour, top > e);
+                colour = mix(was, mix(white * (shade * 0.6 + lit * (0.25 + 0.4 * front)), u.horizon.rgb, far), shown);
+                top = max(top, e + pixel);
+            }
+            let l = length(hub - vec2<f32>(0.0, 0.03)) / w;
+            lamps += vec3<f32>(1.0, 0.12, 0.06) * exp(-l * l * 0.5) * smoothstep(-0.2, 0.6, sin(s.b.z * 2.0)) * (0.5 + 0.5 * f) * night;
+        }
+        return vec4<f32>(select(vec3<f32>(0.0), colour, top > 0.0) + lamps, step(1e-5, top));
+    } else if (kind == 12) {
+        // A castle on its headland, half a ruin: a keep, a round tower with
+        // its roof still on, a broken wall between.
+        let way = select(-1.0, 1.0, fract(n * 3.3) > 0.5);
+        let q = x * way;
+        let head = smoothstep(0.62, 0.42, q + 0.05 * (rough.w - 0.5));
+        let hill = tall * (0.10 + (0.26 + 0.14 * smoothstep(-0.9, 0.35, q)) * head) * smoothstep(1.0, 0.75, abs(x)) * (0.86 + 0.28 * rough.w);
+        top = hill;
+        let face = wave_tile(vec2<f32>(o * 13.0, e * 7.0 + n));
+        let facing = clamp(0.32 + 0.45 * front + 1.6 * face.x * side, 0.06, 1.0);
+        let sheer = smoothstep(0.30, 0.42, q) * smoothstep(0.0, 0.08 * tall, hill - e);
+        colour = mix(vec3<f32>(0.22, 0.31, 0.13), vec3<f32>(0.36, 0.33, 0.30), max(sheer, smoothstep(0.56, 0.7, face.w)))
+            * (shade * 0.6 + lit * 0.75 * facing);
+        // In its own heights, from the crown of the headland.
+        let unit = 0.60 * tall;
+        let m = vec2<f32>((o * way - 0.10 * s.a.y) / unit, (e - 0.40 * tall) / unit);
+        let w = pixel / unit;
+        let teeth = 0.045 * step(0.5, fract(m.x / 0.09));
+        let keep = max(abs(m.x + 0.12) - 0.20, max(-m.y - 0.3, m.y - 0.70 - teeth));
+        let turret = max(abs(m.x + 0.29) - 0.055, max(-m.y - 0.3, m.y - 0.84 - teeth));
+        let round_ = max(abs(m.x - 0.62) - 0.115, max(-m.y - 0.3, m.y - 0.60));
+        let roof = max(abs(m.x - 0.62) - 0.155 * (0.98 - m.y) / 0.38, max(0.60 - m.y, m.y - 0.98));
+        let broken = 0.26 + 0.12 * wave_tile(vec2<f32>(o * 20.0, n + 0.6)).w - 0.16 * smoothstep(-0.4, -0.95, m.x);
+        let wall = max(abs(m.x + 0.12) - 0.86, max(-m.y - 0.3, m.y - broken - teeth * step(0.0, m.x)));
+        let stone = min(min(keep, turret), min(round_, wall));
+        // The crown of the hill in front of its foot.
+        let shown = cover(min(stone, roof), w) * smoothstep(hill - 3.0 * pixel, hill - pixel, e);
+        if (shown > 0.05) {
+            // Their round sides turn from the light; the keep's one face.
+            let turn = select(0.0, (m.x - 0.62) / 0.115, round_ <= stone || roof < stone) * way * side;
+            let course = 0.9 + 0.2 * wave_tile(vec2<f32>(o * 40.0, e * 60.0 + n)).w;
+            var body = select(vec3<f32>(0.50, 0.46, 0.40), vec3<f32>(0.30, 0.20, 0.17), roof < stone) * course;
+            body *= select(1.0, 0.8, wall <= stone);
+            let slit = max(abs(abs(m.x + 0.12) - 0.09) - 0.014, abs(fract(m.y / 0.24) - 0.5) * 0.24 - 0.035);
+            body *= 1.0 - 0.6 * cover(slit, w) * step(keep, 0.0) * step(m.y, 0.62);
+            colour = mix(select(colour, u.horizon.rgb, e > top), body * (shade * 0.6 + lit * clamp(0.42 + 0.3 * front + 0.35 * turn, 0.1, 1.0)), shown);
+            top = max(top, select(0.0, e + pixel, shown > 0.3));
+        }
+        // Someone is in: a light in the keep, one up the tower.
+        let a = length(m - vec2<f32>(-0.03, 0.36)) / w;
+        let b = length(m - vec2<f32>(0.62, 0.42)) / w;
+        lamps = vec3<f32>(1.0, 0.66, 0.30) * (exp(-a * a * 0.4) + 0.8 * exp(-b * b * 0.4)) * night;
     } else {
         // A low shore: dunes, a line of trees, a village and its church,
         // windmills turning.
@@ -466,7 +797,7 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         let g = o / 0.006;
         let k = hash22(vec2<f32>(floor(g), 5.0 + floor(n * 100.0)));
         let at = vec2<f32>(fract(g) - 0.5, (e - pixel * (1.5 + 3.0 * k.y)) / 0.006);
-        lamps += vec3<f32>(1.0, 0.72, 0.38) * exp(-dot(at, at) * 14.0) * step(0.62, k.x) * night * ends;
+        lamps += vec3<f32>(1.0, 0.72, 0.38) * exp(-dot(at, at) * 10.0) * 0.7 * step(0.82, k.x) * night * ends;
     }
     let shown = smoothstep(top + 0.7 * pixel, top - 0.7 * pixel, e) * step(1e-5, top);
     // Surf along its foot; and the haze, thicker low down.
@@ -508,6 +839,46 @@ fn fs_islands(in: Varying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_lowland(in: Varying) -> @location(0) vec4<f32> {
     return coast_ahead(in, 4);
+}
+
+@fragment
+fn fs_fjord(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 5);
+}
+
+@fragment
+fn fs_glacier(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 6);
+}
+
+@fragment
+fn fs_stacks(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 7);
+}
+
+@fragment
+fn fs_palms(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 8);
+}
+
+@fragment
+fn fs_desert(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 9);
+}
+
+@fragment
+fn fs_village(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 10);
+}
+
+@fragment
+fn fs_turbines(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 11);
+}
+
+@fragment
+fn fs_castle(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 12);
 }
 
 // The coast at a pixel, or its image in the sea: broken into bands and drawn
@@ -1611,13 +1982,12 @@ fn fs_sight_town(in: SightVarying) -> @location(0) vec4<f32> {
         let swell = wave_tile(vec2<f32>(p.x * 2.0, p.y * 9.0) + u.wave_shift.zw);
         drawn = smoothstep(0.35, 0.7, swell.w) * exp(p.y * 16.0);
     }
-    let grid = vec2<f32>(p.x * 95.0, select(y * 130.0, 0.5, below));
+    let grid = vec2<f32>(p.x * 62.0, select(y * 84.0, 0.5, below));
     let cell = floor(grid);
     let h = hash22(cell + floor(s.b.x));
     let off = (fract(grid) - 0.3 - 0.4 * h) * vec2<f32>(1.0, select(1.0, 0.0, below));
-    let there = step(0.42, h.x) * step((cell.y + 0.8) / 130.0, hill);
-    let blink = 0.8 + 0.2 * sin(s.a.w * (1.0 + 3.0 * h.y) + h.x * 40.0);
-    let light = there * exp(-dot(off, off) * 22.0) * blink * (0.35 + h.y);
+    let there = smoothstep(0.62, 0.95, h.x) * step((cell.y + 0.8) / 84.0, hill);
+    let light = there * exp(-dot(off, off) * 14.0) * (0.35 + 0.5 * h.y);
     let tint = mix(vec3<f32>(1.0, 0.62, 0.25), vec3<f32>(1.0, 0.92, 0.78), h.x);
     let haze = exp(-abs(p.y) / 0.03) * ends * 0.10;
     let body = cover(p.y - hill, 0.004) * select(1.0, 0.0, below) * 0.7 * s.a.z;

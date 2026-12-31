@@ -120,7 +120,7 @@ component SceneLine inherits Rectangle {
     private property <bool> few: root.count <= 4;
     private property <int> across: root.count <= 5 ? root.count : 4;
     private property <length> each: root.few ? 84px : 620px / max(1, root.across);
-    private property <length> pitch: 42px;
+    private property <length> pitch: 39px;
     private property <int> down: Math.ceil(root.count / max(1, root.across));
 
     width: 700px;

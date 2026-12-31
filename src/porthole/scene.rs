@@ -118,7 +118,7 @@ const TIMES: [Option<Time>; 5] = [
     Some(Time::Evening),
     Some(Time::Night),
 ];
-const LANDS: [Land; 7] = [
+const LANDS: [Land; 15] = [
     Land::Saved,
     Land::Open,
     Land::Coast(Coast::Cliffs),
@@ -126,6 +126,14 @@ const LANDS: [Land; 7] = [
     Land::Coast(Coast::Mountains),
     Land::Coast(Coast::Islands),
     Land::Coast(Coast::Lowland),
+    Land::Coast(Coast::Fjord),
+    Land::Coast(Coast::Glacier),
+    Land::Coast(Coast::Stacks),
+    Land::Coast(Coast::Palms),
+    Land::Coast(Coast::Desert),
+    Land::Coast(Coast::Village),
+    Land::Coast(Coast::Turbines),
+    Land::Coast(Coast::Castle),
 ];
 const EVENTS: [Events; 3] = [Events::None, Events::Mild, Events::All];
 const PACES: [Pace; 4] = [Pace::Fewer, Pace::Saved, Pace::More, Pace::Many];
@@ -175,6 +183,14 @@ impl Scene {
                     "Mountains",
                     "Islands",
                     "Low coast",
+                    "Fjord",
+                    "Glacier",
+                    "Sea stacks",
+                    "Palm beach",
+                    "Desert",
+                    "Hill village",
+                    "Wind farm",
+                    "Castle",
                 ],
                 LANDS.iter().position(|&l| l == self.cast.land),
             ),
