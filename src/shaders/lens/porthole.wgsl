@@ -98,9 +98,9 @@ struct Params {
     // phase at the ship and its height; the eye's height over them, and how
     // high they stand against the sky (height over distance) at the left of
     // the view, its middle and its right.
-    swell: array<vec4<f32>, 4>,
+    swell: array<vec4<f32>, 6>,
     // Which of their sheet's quads nearer ones hide, a bit each.
-    hidden: array<vec4<u32>, 14>,
+    hidden: array<vec4<u32>, 21>,
     // The shapes drawn into the sight layer (`porthole_sights.wgsl`).
     shapes: array<Shape, SHAPES>,
 };
@@ -1066,7 +1066,7 @@ struct Swell {
     @location(1) lean: vec3<f32>,
 };
 
-const SWELL_ROWS: u32 = 64u;
+const SWELL_ROWS: u32 = 96u;
 const SWELL_COLUMNS: u32 = 28u;
 
 @vertex
@@ -1074,35 +1074,38 @@ fn vs_swell(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) 
     let side = quad_corner(index);
     let row = f32(SWELL_ROWS - i / SWELL_COLUMNS) - side.y;
     let across = (f32(i % SWELL_COLUMNS) + side.x) / f32(SWELL_COLUMNS) * 2.0 - 1.0;
-    // Each row an eighth further than the last, to 6 km; the first at the
+    // Each row a twelfth further than the last, to 6 km; the first at the
     // hull, for when she leans over it.
-    let z = select(2.0 * exp(row * 0.125), 0.2, row < 0.5);
+    let z = select(2.0 * exp(row / 12.0), 0.2, row < 0.5);
     let x = across * (z * 0.78 + 2.5);
     var height = 0.0;
     var highest = 0.0;
     var lean = vec2<f32>(0.0);
-    // Far off they are too small to tell from the line.
-    let there = exp(-z * z / 1.6e6);
-    for (var k = 0; k < 3; k++) {
+    for (var k = 0; k < 5; k++) {
         let s = u.swell[k];
         let phase = s.x * x + s.y * z + s.z;
         let w = 2.2 * exp(sin(phase) - 1.0);
-        height += s.w * (w - 1.025);
-        lean += s.xy * (s.w * w * cos(phase));
-        highest += s.w * 1.175;
+        // Each fades out where the rows are too far apart for it, some four
+        // of its lengths off.
+        let there = s.w * exp(-z * z * dot(s.xy, s.xy) / 570.0);
+        height += there * (w - 1.025);
+        lean += s.xy * (there * w * cos(phase));
+        highest += s.w;
     }
-    var at = vec3<f32>(x, height * there - u.swell[3].x, z);
+    var at = vec3<f32>(x, height - u.swell[5].x, z);
     if (row > f32(SWELL_ROWS) - 0.5) {
         // Up to the horizon, a little under the sky's edge.
         at.y = z * 0.003;
     }
     var out: Swell;
     out.at = at;
-    out.lean = vec3<f32>(lean * there, clamp(0.5 + 0.62 * height / highest, 0.0, 1.0) * there);
+    out.lean = vec3<f32>(lean, clamp(0.5 + 0.83 * height / highest, 0.0, 1.0));
     let ahead = at.y * u.view.w + at.z * u.view.z;
     var p = vec2<f32>(at.x, at.y * u.view.z - at.z * u.view.w) / u.optics.x;
     // None under a wave, where its water lets nothing through.
-    p.y = max(p.y, (u.green.x - 0.75) * ahead);
+    if (ahead > 0.0) {
+        p.y = max(p.y, (u.green.x - 0.75) * ahead);
+    }
     let q = vec2<f32>(u.view.x * p.x - u.view.y * p.y, u.view.y * p.x + u.view.x * p.y);
     let hidden = (u.hidden[i / 128u][(i / 32u) % 4u] >> (i % 32u)) & 1u;
     out.position = select(vec4<f32>(q * u.frame.z / u.frame.xy, 0.0, ahead), vec4<f32>(0.0), hidden == 1u);
@@ -1118,6 +1121,10 @@ fn fs_swell(in: Swell) -> @location(0) vec4<f32> {
     let reach = length(in.at.xz);
     let water = water_at(normalize(in.at), in.at.xz, reach, in.lean.xy, in.lean.z);
     var col = sea_over(water, sky(water.reflects, false, p));
+    // The sides turned from the light, those towards the ship and to the
+    // left, darker than the backs, but for the haze before them.
+    let side = clamp(1.0 - 0.75 * in.lean.y - 0.45 * in.lean.x, 0.45, 1.5);
+    col *= mix(side, 1.0, water.haze);
     // The wet glass dulls what is behind it.
     col = mix(col, u.horizon.rgb, 0.12 * u.rain.x);
     return encode(col);
@@ -1270,7 +1277,7 @@ fn view_at(bent: vec2<f32>, which: i32) -> vec3<f32> {
     if (towering() && which == EITHER) {
         // A drop: the great seas as one slope up to where they end.
         let across = clamp(d.x / (0.78 * d.z), -1.0, 1.0);
-        let line = mix(u.swell[3].z, select(u.swell[3].w, u.swell[3].y, across < 0.0), abs(across)) * d.z;
+        let line = mix(u.swell[5].z, select(u.swell[5].w, u.swell[5].y, across < 0.0), abs(across)) * d.z;
         if (d.y >= line) {
             return sky(d, true, bent);
         }

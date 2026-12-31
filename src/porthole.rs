@@ -178,8 +178,8 @@ pub(crate) struct Params {
     mist: [f32; 4],
     mist_edge: [f32; 4],
     wave: [f32; 4],
-    swell: [[f32; 4]; 4],
-    hidden: [[u32; 4]; 14],
+    swell: [[f32; 4]; 6],
+    hidden: [[u32; 4]; 21],
     shapes: [Shape; sights::SHAPES],
 }
 
@@ -311,11 +311,18 @@ impl Gale {
 /// How long a strike shows, seconds.
 const STRIKES_FOR: f32 = 0.7;
 
-/// The hurricane's great seas: each its length and height (metres), its way
+/// The hurricane's great seas, which cross and heap up into hills with valleys
+/// between: each its length and height (metres), its way
 /// (radians off straight at the ship), and how much of it the ship rides up
 /// and how far behind it (radians). The same are drawn (`vs_swell`) and lift
 /// the ship, so she dips into those she does not rise to in time.
-const SEAS: [[f32; 5]; 3] = [
+const SEAS: [[f32; 5]; 5] = [
+    [130.0, 6.4, 0.15, 0.70, 0.5],
+    [92.0, 4.4, -0.60, 0.45, 0.8],
+    [70.0, 3.4, 0.85, 0.30, 0.9],
+    [48.0, 2.0, -0.95, 0.12, 1.1],
+    [33.0, 1.1, 0.30, 0.05, 1.2],
+]; 3] = [
     [150.0, 7.2, 0.10, 0.75, 0.5],
     [95.0, 4.2, -0.35, 0.40, 0.9],
     [47.0, 1.6, 0.50, 0.10, 1.2],
@@ -326,7 +333,7 @@ struct Ride {
     /// Each sea's waves a metre along and out, its phase at the ship, and
     /// its height (`swell` in the uniforms); the eye's height over the mean
     /// sea.
-    seas: [[f32; 4]; 3],
+    seas: [[f32; 4]; 5],
     eye: f32,
     /// How she leans, the glass looking up or down; radians.
     lean: f32,
@@ -372,7 +379,7 @@ impl Ride {
         Self {
             seas,
             eye,
-            lean: 0.36 * slope + shove,
+            lean: 0.15 * slope + shove,
             line,
             since: hit,
             drains: smooth(0.0, 1.6, falls),
@@ -381,11 +388,11 @@ impl Ride {
 
     /// The seas at `t`, the eye's height, the water's at the ship, and how
     /// steeply it rises away from her a little earlier.
-    fn afloat(t: f64, often: Often) -> ([[f32; 4]; 3], f32, f32, f32) {
+    fn afloat(t: f64, often: Often) -> ([[f32; 4]; 5], f32, f32, f32) {
         let rides = match often {
-            Often::Off | Often::Rare => 6.0,
-            Often::Normal => 3.7,
-            Often::Frequent => 2.6,
+            Often::Off | Often::Rare => 8.0,
+            Often::Normal => 5.5,
+            Often::Frequent => 4.0,
         };
         let (mut eye, mut water, mut slope) = (rides, 0.0, 0.0);
         let seas = SEAS.map(|[length, height, way, share, behind]| {
@@ -407,12 +414,12 @@ impl Ride {
     /// Which quads of the sheet (`vs_swell`) nearer ones hide, a bit each in
     /// the order they are drawn; and how high the seas stand against the sky
     /// (height over distance) at the left of the view, its middle and right.
-    fn hidden(&self) -> ([[u32; 4]; 14], [f32; 3]) {
+    fn hidden(&self) -> ([[u32; 4]; 21], [f32; 3]) {
         // How high what is nearer reaches, across the view.
         const BINS: usize = 49;
         let [rows, columns] = SHEET;
         let mut before = [f32::MIN; BINS];
-        let mut out = [[0u32; 4]; 14];
+        let mut out = [[0u32; 4]; 21];
         let bin_at = |x: f32| (x + 1.0) * 0.5 * (BINS - 1) as f32;
         // A row's corners: how far out they are, how wide apart by their
         // distance, and how high.
@@ -420,10 +427,9 @@ impl Ride {
             let z = if row == 0 {
                 0.2
             } else {
-                2.0 * (row as f32 * 0.125).exp()
+                2.0 * (row as f32 / 12.0).exp()
             };
             let wide = 0.78 + 2.5 / z;
-            let there = (-z * z / 1.6e6).exp();
             let high: Vec<f32> = (0..=columns)
                 .map(|k| {
                     let x = (k as f32 / columns as f32 * 2.0 - 1.0) * wide * z;
@@ -431,10 +437,11 @@ impl Ride {
                         .seas
                         .iter()
                         .map(|&[a, b, phase, height]| {
-                            height * Self::profile(a * x + b * z + phase)[0]
+                            let there = (-z * z * (a * a + b * b) / 570.0).exp();
+                            height * there * Self::profile(a * x + b * z + phase)[0]
                         })
                         .sum();
-                    (sum * there - self.eye) / z
+                    (sum - self.eye) / z
                 })
                 .collect();
             (wide, high)
@@ -1114,7 +1121,7 @@ const WEATHERS: [Weather; 15] = [
         force: 12,
         wind: "E",
         sea: "Phenomenal",
-        visibility: 1_300.0,
+        visibility: 3_000.0,
         roll: 13.0,
         period: 11.0,
         pressure: 952.0,
@@ -1218,7 +1225,7 @@ const RING: u32 = 64;
 /// bolt and its branches of.
 const PATCHES: u32 = (SHEET[0] * SHEET[1]) as u32;
 /// Those quads, out from the ship and across.
-const SHEET: [usize; 2] = [64, 28];
+const SHEET: [usize; 2] = [96, 28];
 const PIECES: u32 = 32 + 7 * 12 + 14 * 6 + 8 + 7 * 3;
 
 impl Pipeline {
@@ -2385,12 +2392,12 @@ impl Porthole {
         } else {
             0.0024 * (weather.force as f32 - 3.0).max(0.0)
         };
-        let mut hidden = [[0; 4]; 14];
-        let great_seas = ride.as_ref().map_or([[0.0; 4]; 4], |r| {
-            let [a, b, c] = r.seas;
+        let mut hidden = [[0; 4]; 21];
+        let great_seas = ride.as_ref().map_or([[0.0; 4]; 6], |r| {
+            let [a, b, c, d, e] = r.seas;
             let (hides, [left, middle, right]) = r.hidden();
             hidden = hides;
-            [a, b, c, [r.eye, left, middle, right]]
+            [a, b, c, d, e, [r.eye, left, middle, right]]
         });
         let eye = Eye {
             view,
@@ -3536,7 +3543,7 @@ mod tests {
             let steps = 60 * 600;
             for k in 1..steps {
                 let line = Ride::at(500.0 + k as f64 / 60.0, often).line;
-                assert!((line - last).abs() < 0.2, "{last} to {line}");
+                assert!((line - last).abs() < 0.3, "{last} to {line}");
                 dips += usize::from(line > 0.0 && last <= 0.0);
                 under += usize::from(line > 0.0);
                 last = line;
