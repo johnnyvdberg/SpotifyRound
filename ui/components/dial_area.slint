@@ -1,0 +1,85 @@
+import { Pointer } from "../theme.slint";
+
+// The touch area of a dial with `count` marks round it: a finger taken round
+// its middle turns it, and it clicks to the nearest mark once it lets go. It
+// covers the screen, for the taps outside the dial too.
+export component DialArea inherits TouchArea {
+    in property <length> cx: 540px;
+    in property <length> cy: 540px;
+    in property <int> count;
+    // Whether it turns; taps come through either way.
+    in property <bool> turns: true;
+
+    // The mark at the top, counted on round the dial without wrapping, so it
+    // turns the short way past the last; and which of them that is.
+    in-out property <int> pick: 0;
+    out property <int> shown: Math.mod(Math.mod(root.pick, max(1, root.count)) + root.count, max(1, root.count));
+    // How far the dial is turned, in marks: with the finger while it is down.
+    out property <float> turn: root.pick - root.turned * root.count / 360;
+    animate turn { duration: root.tracking ? 0ms : 220ms; easing: ease-out; }
+
+    // A tap, on the dial or off it.
+    callback tapped(x: length, y: length);
+
+    // How far round the finger has taken it, degrees clockwise, and where the
+    // finger was last.
+    private property <float> turned: 0;
+    private property <float> last-angle: 0;
+    private property <length> start-x: 0;
+    private property <length> start-y: 0;
+    private property <bool> tracking: false;
+    private property <bool> dragged: false;
+    private property <length> slop: 14px;
+
+    // Whether a point is within `radius` of the dial's middle.
+    public pure function within(x: length, y: length, radius: length) -> bool {
+        return Math.pow((x - root.cx) / 1px, 2) + Math.pow((y - root.cy) / 1px, 2) < Math.pow(radius / 1px, 2);
+    }
+
+    // The angle of a point round the middle, degrees.
+    pure function angle-of(x: length, y: length) -> float {
+        return Math.atan2((y - root.cy) / 1px, (x - root.cx) / 1px) / 1deg;
+    }
+
+    // Back to mark `mark` at the top, without a finger on it.
+    public function show(mark: int) {
+        root.pick = mark;
+        root.turned = 0;
+    }
+
+    mouse-cursor: Pointer.plain;
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down) {
+            if (event.button != PointerEventButton.left) { return; }
+            root.start-x = self.mouse-x;
+            root.start-y = self.mouse-y;
+            root.last-angle = root.angle-of(self.mouse-x, self.mouse-y);
+            root.turned = 0;
+            root.dragged = false;
+            root.tracking = true;
+        } else if (event.kind == PointerEventKind.up) {
+            if (!root.tracking) { return; }
+            root.tracking = false;
+            root.show(root.pick - Math.round(root.turned * root.count / 360));
+            if (!root.dragged) {
+                root.tapped(self.mouse-x, self.mouse-y);
+            }
+        } else if (event.kind == PointerEventKind.cancel) {
+            root.tracking = false;
+            root.turned = 0;
+        }
+    }
+    moved => {
+        if (!root.tracking) { return; }
+        if (Math.abs(self.mouse-x - root.start-x) > root.slop || Math.abs(self.mouse-y - root.start-y) > root.slop) {
+            root.dragged = true;
+        }
+        let at = root.angle-of(self.mouse-x, self.mouse-y);
+        // Not close by the middle, where a finger's breadth is half a turn.
+        if (root.turns && root.dragged && !root.within(self.mouse-x, self.mouse-y, 80px)) {
+            // The short way round from where it was.
+            root.turned += Math.mod(at - root.last-angle + 540, 360) - 180;
+        }
+        root.last-angle = at;
+    }
+}
