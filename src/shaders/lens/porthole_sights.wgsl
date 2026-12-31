@@ -210,10 +210,10 @@ fn landmark(s: vec4<f32>, i: f32, az: f32, e: f32) -> vec4<f32> {
         // waterline.
         let peak = mix(1.0, 1.0 - abs(x), s.w - 1.0);
         let lean = 0.4 * sin(i * 2.7 + 1.0);
-        h = s.z * smoothstep(1.0, 0.75, abs(x)) * peak * (0.68 + 0.32 * rough) * (1.0 + 0.3 * lean * x);
+        h = s.z * smoothstep(1.0, 0.75, abs(x)) * peak * (0.86 + 0.14 * rough) * (1.0 + 0.3 * lean * x);
         // The edge between the two runs down it slantwise, notched.
-        let edge = x - lean + 0.5 * (up - 0.5) * sign(lean) + 0.8 * (face.w - 0.5) + 0.35 * (rough - 0.5);
-        let lit = clamp(mix(0.3, 0.95, smoothstep(-0.12, 0.12, edge * side)) - 0.3 * crag, 0.0, 1.0);
+        let edge = x - lean + 0.5 * (up - 0.5) * sign(lean) + 0.35 * (face.w - 0.5) + 0.3 * (rough - 0.5);
+        let lit = clamp(mix(0.42, 0.92, smoothstep(-0.28, 0.28, edge * side)) - 0.12 * crag, 0.0, 1.0);
         colour = mix(vec3<f32>(0.3, 0.48, 0.6) * u.cloud_lit.rgb, u.cloud_lit.rgb * 1.1, lit * (0.75 + 0.25 * up));
     } else {
         // A ship hull down: a low hull and a block amidships; her lamps
@@ -284,10 +284,10 @@ fn rock(p: vec2<f32>, w: f32, side: f32, front: f32) -> vec3<f32> {
     let small = facet(vec2<f32>(0.94 * q.x + 0.34 * q.y, 0.94 * q.y - 0.34 * q.x) * 3.7 + 5.0);
     let fine = facet(vec2<f32>(0.9 * q.x - 0.43 * q.y, 0.9 * q.y + 0.43 * q.x) * 8.3 + 9.0);
     // The finest only as far as there are pixels for it.
-    let seen_ = smoothstep(0.16, 0.05, w);
+    let seen_ = 0.6 * smoothstep(0.14, 0.04, w);
     let turned = 0.55 * large.xy + 0.42 * small.xy + 0.26 * seen_ * fine.xy;
     let bulk = noise(p * 0.7 + vec2<f32>(0.3 * side, 0.12)) - noise(p * 0.7);
-    let light = 0.33 + 0.42 * front + 1.05 * turned.x * side + 0.45 * turned.y - 1.1 * bulk;
+    let light = 0.33 + 0.42 * front + 0.85 * turned.x * side + 0.36 * turned.y - 1.1 * bulk;
     // Cracked open here and there, not all round every block.
     let split = smoothstep(0.42, 0.68, noise(p * 1.3 + 21.0));
     let open_ = (1.0 - 0.75 * split * smoothstep(0.13, 0.0, large.z)) * (1.0 - 0.3 * split * smoothstep(0.16, 0.0, small.z))
@@ -493,10 +493,13 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         var way = 1.0;
         for (var k = 0; k < 5; k++) {
             let f = f32(k);
-            // Its own skyline: peaks and shoulders, broken finer and finer.
+            // Its own skyline: peaks and shoulders; what is finer than that is
+            // lost at such a distance.
             let at = o * 6.5 + 13.7 * f + 40.0 * n;
-            let peaks = 0.52 * (1.0 - abs(2.0 * noise(vec2<f32>(at, f)) - 1.0)) + 0.26 * (1.0 - abs(2.0 * noise(vec2<f32>(at * 2.3, f + 5.0)) - 1.0))
-                + 0.15 * noise(vec2<f32>(at * 5.9, f + 9.0)) + 0.07 * noise(vec2<f32>(at * 14.0, f + 14.0));
+            let folds = vec2<f32>(2.0 * noise(vec2<f32>(at, f)) - 1.0, 2.0 * noise(vec2<f32>(at * 2.1, f + 5.0)) - 1.0);
+            // Ridges, their crests worn round.
+            let crests = 1.0 - sqrt(folds * folds + vec2<f32>(0.012, 0.03));
+            let peaks = 0.66 * crests.x + 0.24 * crests.y + 0.10 * noise(vec2<f32>(at * 4.3, f + 9.0));
             var high = tall * (0.34 + 0.62 * peaks);
             let from_ = select(-1.0, 1.0, k % 2 == 1);
             if (k > 0) {
@@ -523,7 +526,8 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         let size = 0.26 * tall;
         // Its gullies run down with the flank.
         let p = vec2<f32>(o + way * e * (0.12 + 0.5 * noise(vec2<f32>(o * 15.0, g))), 0.6 * e) / size + vec2<f32>(9.0 * g, 40.0 * n);
-        let face = rock(p, pixel / size, side, front);
+        var face = rock(p, 1.0, side, front);
+        face = vec3<f32>(mix(0.33 + 0.42 * front, face.x, 0.55), mix(1.0, face.y, 0.6), face.z);
         let gully = noise(p * vec2<f32>(0.6, 0.35) + 5.0);
         let green = clamp(smoothstep(0.55, 0.15, up + 0.7 * (gully - 0.5)) * (0.6 + face.z), 0.0, 0.9);
         var ground = mix(vec3<f32>(0.25, 0.25, 0.26), vec3<f32>(0.44, 0.41, 0.38), noise(p * 1.9)) * (0.5 + 0.5 * face.y);
@@ -532,18 +536,20 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         let snow = smoothstep(0.66, 0.86, e / tall + 0.35 * (noise(p * 1.2 + 2.0) - 0.5) + 0.22 * s.b.w + 0.12 * face.z);
         ground = mix(ground, vec3<f32>(0.9, 0.94, 1.0), snow * (0.55 + 0.45 * face.y));
         colour = ground * (shade * 0.6 + lit * 0.85 * face.x);
-        // The falls: a thread from under the brink, finding its way down from
-        // ledge to ledge, lost here and there, wider at its foot.
+        // The falls: a thread from under the brink, finding its way down,
+        // fainter here and there, wider at its foot.
         let stretch = 0.17;
         let c = floor(o / stretch);
         let h = hash22(vec2<f32>(c, floor(n * 100.0) + g));
-        let ledge = up * (3.0 + 2.0 * h.x);
-        let wander = 0.010 * (noise(vec2<f32>(floor(ledge) + smoothstep(0.7, 1.0, fract(ledge)), 9.0 * h.y)) - 0.5) + 0.22 * way * (0.8 * wall - e);
-        let thread = abs(o - (c + 0.25 + 0.5 * h.x) * stretch - wander) / (pixel * (0.65 + 0.75 * (1.0 - up)));
-        let fall = exp(-thread * thread) * step(0.5, h.y) * step(0.42 * tall, wall) * step(1.5, g) * smoothstep(0.82, 0.72, up)
-            * smoothstep(0.22, 0.5, noise(vec2<f32>(e / pixel * 0.35, 5.0 * h.x)));
-        colour = mix(colour, shade * 0.6 + lit * 0.6, 0.7 * fall);
-        haze = mix(haze, 1.0, 0.56 - 0.13 * g);
+        let wander = 0.009 * (noise(vec2<f32>(up * (2.2 + h.x), 9.0 * h.y)) - 0.5) + 0.16 * way * (0.8 * wall - e);
+        let thread = abs(o - (c + 0.25 + 0.5 * h.x) * stretch - wander) / (pixel * (0.9 + 0.9 * (1.0 - up)));
+        let fall = exp(-thread * thread) * step(0.5, h.y) * step(0.42 * tall, wall) * step(1.5, g) * smoothstep(0.84, 0.60, up)
+            * mix(0.55, 1.0, noise(vec2<f32>(e / pixel * 0.16, 5.0 * h.x)));
+        colour = mix(colour, shade * 0.6 + lit * 0.6, 0.42 * fall);
+        // Paler where it meets the sky or the next behind: no hard edge so
+        // far off.
+        haze = mix(haze, 1.0, 0.56 - 0.12 * g);
+        haze = mix(haze, 1.0, 0.30 * smoothstep(3.0 * pixel, 0.0, wall - e));
         let a = vec2<f32>(fract(o / 0.09) - 0.5, (e - 2.0 * pixel) / 0.09);
         let k = hash22(vec2<f32>(floor(o / 0.09), 3.0 + floor(n * 100.0)));
         lamps = vec3<f32>(1.0, 0.74, 0.42) * exp(-dot(a, a) * 0.0081 / (pixel * pixel) * 0.6) * step(0.5, k.x) * night * 0.7;
@@ -551,11 +557,12 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         // A glacier's front: a wall of ice, cracked down its face, blue in
         // its cracks; the ice behind it rising to white peaks.
         let ends = smoothstep(1.0, 0.85, abs(x));
-        let block = wave_tile(vec2<f32>(o * 3.3, n + 0.8)).w;
-        let tooth = wave_tile(vec2<f32>(o * (9.0 + 7.0 * step(0.5, block)), n + 0.3)).w;
-        let front_ = tall * ends * (0.24 + 0.22 * broad.w + 0.26 * block + 0.12 * tooth);
-        let peaks = wave_tile(vec2<f32>(o * 1.9, n + 0.6)).w;
-        let field = tall * ends * (0.50 + 0.80 * smoothstep(0.30, 0.72, peaks) + 0.10 * rough.w);
+        let block = noise(vec2<f32>(o * 21.0, 9.0 * n));
+        let front_ = tall * ends * (0.34 + 0.20 * noise(vec2<f32>(o * 6.0, 5.0 * n)) + 0.10 * block);
+        // Long snowfields and worn crests.
+        let crest = vec2<f32>(2.0 * noise(vec2<f32>(o * 9.0, 17.0 * n)) - 1.0, 2.0 * noise(vec2<f32>(o * 21.0, 29.0 * n)) - 1.0);
+        let worn = 1.0 - sqrt(crest * crest + vec2<f32>(0.008, 0.03));
+        let field = tall * ends * (0.36 + smoothstep(0.30, 0.75, noise(vec2<f32>(o * 5.0, 23.0 * n))) * (0.62 * worn.x + 0.20 * worn.y) + 0.10 * worn.x);
         top = max(front_, min(field, 1.2 * tall));
         if (e > top + pixel) {
             return vec4<f32>(0.0);
@@ -563,19 +570,22 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         let snow = vec3<f32>(0.90, 0.95, 1.0);
         if (e < front_) {
             let up = e / max(front_, 1e-4);
-            let crack = wave_tile(vec2<f32>(o * (7.0 + 5.0 * step(0.5, block)), e * 2.2 + n));
-            let deep = smoothstep(0.52, 0.3, crack.w);
-            let facing = clamp(0.45 + 0.45 * front + 1.7 * crack.x * side, 0.1, 1.0);
-            let ice = mix(mix(vec3<f32>(0.62, 0.80, 0.90), snow, smoothstep(0.35, 1.0, up)), vec3<f32>(0.16, 0.44, 0.62), 0.75 * deep);
+            // Its cracks, uneven in width and depth, run together so far off.
+            let c = vec2<f32>(o * 95.0 + 0.35 * noise(vec2<f32>(o * 30.0, e / tall * 5.0)), e / tall * 0.9);
+            let crack = 0.65 * noise(c) + 0.35 * noise(c * vec2<f32>(2.3, 1.7) + 7.0);
+            let deep = smoothstep(0.60, 0.26, crack) * (0.5 + 0.5 * block);
+            let facing = clamp(0.45 + 0.45 * front + 0.5 * (crack - 0.5), 0.1, 1.0);
+            let ice = mix(mix(vec3<f32>(0.62, 0.80, 0.90), snow, smoothstep(0.35, 1.0, up)), vec3<f32>(0.24, 0.52, 0.68), 0.5 * deep);
             colour = ice * (shade * 0.75 + lit * 0.6 * facing);
             // Undercut and dark at the water.
             colour *= 0.55 + 0.45 * smoothstep(0.0, 4.0 * pixel, e);
         } else {
-            let slope = wave_tile(vec2<f32>(o * 5.0 + e * 4.0, e * 9.0 + n));
-            let facing = clamp(0.45 + 0.4 * front + 1.8 * slope.x * side, 0.1, 1.0);
-            let bare = smoothstep(0.60, 0.72, slope.w + 0.25 * (e / tall - 0.8));
-            colour = mix(snow, vec3<f32>(0.34, 0.35, 0.40), 0.7 * bare) * (shade * 0.7 + lit * 0.6 * facing);
-            haze = mix(haze, 1.0, 0.35);
+            let c = vec2<f32>(o * 34.0 + 1.6 * e / tall * side, e / tall * 2.6 + 11.0 * n);
+            let slope = noise(c);
+            let facing = clamp(0.45 + 0.4 * front + 1.3 * (slope - noise(c + vec2<f32>(0.35 * side, 0.15))), 0.1, 1.0);
+            let bare = smoothstep(0.60, 0.85, slope + 0.25 * (e / tall - 0.8));
+            colour = mix(snow, vec3<f32>(0.42, 0.45, 0.52), 0.5 * bare) * (shade * 0.7 + lit * 0.6 * facing);
+            haze = mix(haze, 1.0, 0.26 + 0.25 * smoothstep(3.0 * pixel, 0.0, top - e));
         }
     } else if (kind == 7) {
         // Sea stacks: a headland falling away to low land, an arch worn
@@ -583,7 +593,7 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         let way = select(-1.0, 1.0, fract(n * 5.7) > 0.5);
         let q = x * way;
         let r = o / (0.30 * tall);
-        let jag = noise(vec2<f32>(r * 1.6, 5.0 * n)) - 0.5 + 0.5 * (noise(vec2<f32>(r * 4.3, 9.0 * n)) - 0.5);
+        let jag = noise(vec2<f32>(r * 1.6, 5.0 * n)) - 0.5 + 0.22 * (noise(vec2<f32>(r * 3.4, 9.0 * n)) - 0.5);
         // Its brow, highest near the nose; the nose itself sheer and broken.
         let nose = -0.10 + 0.035 * (noise(vec2<f32>(e / tall * 5.0, 7.0 * n)) - 0.5) - 0.045 * e / tall;
         let brow = 0.34 + 0.52 * smoothstep(-0.95, -0.32, q) - 0.16 * smoothstep(-0.30, -0.08, q);
@@ -741,7 +751,7 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         let ends = smoothstep(1.0, 0.72, abs(x));
         let roll = noise(vec2<f32>(o * 11.0, 13.0 * n)) - 0.5;
         let spur = 0.55 * exp(-pow((middle + 0.10) * 2.1, 2.0)) + 0.34 * exp(-pow((middle - 0.42) * 3.2, 2.0)) + 0.24 * exp(-pow((middle + 0.62) * 3.6, 2.0));
-        let trees = 0.035 * noise(vec2<f32>(o / pixel * 0.33, 3.0)) + 0.02 * noise(vec2<f32>(o / pixel * 0.8, 8.0));
+        let trees = 0.026 * noise(vec2<f32>(o / pixel * 0.25, 3.0));
         let hill = tall * ends * (0.10 + spur * (1.0 + 0.35 * roll) + 0.08 * roll + trees);
         let far = tall * ends * (0.16 + 0.75 * hinterland(o * 0.8, n + 0.4));
         top = max(hill, far);
@@ -893,7 +903,7 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         let way = select(-1.0, 1.0, fract(n * 3.3) > 0.5);
         let q = x * way;
         let r = o / (0.26 * tall);
-        let jag = noise(vec2<f32>(r * 1.3, 5.0 * n)) - 0.5 + 0.5 * (noise(vec2<f32>(r * 3.7, 9.0 * n)) - 0.5);
+        let jag = noise(vec2<f32>(r * 1.3, 5.0 * n)) - 0.5 + 0.22 * (noise(vec2<f32>(r * 3.1, 9.0 * n)) - 0.5);
         let unit = 0.50 * tall;
         let m = vec2<f32>((o * way - 0.10 * s.a.y) / unit, (e - 0.43 * tall) / unit);
         // Long and easy up from the land, a knoll, then down in steps.
