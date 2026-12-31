@@ -631,7 +631,8 @@ fn sea(towards: vec3<f32>) -> Sea {
     }
     let down = -d.y;
     let reach = u.optics.y / max(down, 1e-4);
-    return water_at(d, d.xz * reach, reach, vec2<f32>(0.0), 0.0);
+    // Of the great seas, as in a drop, halfway up one.
+    return water_at(d, d.xz * reach, reach, vec2<f32>(0.0), select(0.0, 0.5, towering()));
 }
 
 // The water met along `d`, `at` metres along and out from the ship, `reach`
@@ -1073,8 +1074,9 @@ fn vs_swell(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) 
     let side = quad_corner(index);
     let row = f32(SWELL_ROWS - i / SWELL_COLUMNS) - side.y;
     let across = (f32(i % SWELL_COLUMNS) + side.x) / f32(SWELL_COLUMNS) * 2.0 - 1.0;
-    // Each row an eighth further than the last, from the hull to 6 km.
-    let z = 2.0 * exp(row * 0.125);
+    // Each row an eighth further than the last, to 6 km; the first at the
+    // hull, for when she leans over it.
+    let z = select(2.0 * exp(row * 0.125), 0.2, row < 0.5);
     let x = across * (z * 0.78 + 2.5);
     var height = 0.0;
     var highest = 0.0;

@@ -417,7 +417,11 @@ impl Ride {
         // A row's corners: how far out they are, how wide apart by their
         // distance, and how high.
         let corners = |row: usize| {
-            let z = 2.0 * (row as f32 * 0.125).exp();
+            let z = if row == 0 {
+                0.2
+            } else {
+                2.0 * (row as f32 * 0.125).exp()
+            };
             let wide = 0.78 + 2.5 / z;
             let there = (-z * z / 1.6e6).exp();
             let high: Vec<f32> = (0..=columns)
@@ -1562,7 +1566,7 @@ impl Light {
         let o = overcast;
         let night = 1.0 - day;
         if o > 0.0 {
-            let dims = |by: f32| by + (1.0 - by) * 0.6 * night;
+            let dims = |by: f32| by + (1.0 - by) * 0.8 * night;
             zenith = mix3(zenith, scale3(grey(horizon), dims(0.75)), o);
             horizon = mix3(horizon, scale3(grey(horizon), dims(0.8)), o);
             glow = scale3(glow, 1.0 - 0.85 * o);
@@ -1570,7 +1574,7 @@ impl Light {
             cloud_shade = mix3(cloud_shade, scale3(grey(cloud_shade), dims(0.55)), o);
         }
         horizon = [0, 1, 2]
-            .map(|i| horizon[i] * (weather.haze[i] + (1.0 - weather.haze[i]) * 0.5 * night));
+            .map(|i| horizon[i] * (weather.haze[i] + (1.0 - weather.haze[i]) * 0.75 * night));
         Self {
             zenith,
             horizon,
