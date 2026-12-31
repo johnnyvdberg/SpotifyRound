@@ -31,10 +31,11 @@ twice running:
 | Snow showers | morning to afternoon | grey, low | snow falling over the sea, large close by and small far off; icebergs |
 | Thunderhead | afternoon, dusk, night | a storm towering far off, its anvil drawn out; lightning in it at night | slight |
 | Thunderstorm | afternoon, dusk, night | black overhead | rough; rain in sheets, lightning |
+| Lightning storm | afternoon, dusk, night | bolt upon bolt, forking down to the sea and crawling along the cloud | rough; rain |
 | Hurricane | midday, afternoon, night | dark, torn | white with foam, a steep roll, driving rain, green water, lightning |
 
 The storms come in grades: a thunderhead far off, a squall passing, a thunderstorm overhead, a
-gale, and a hurricane.
+lightning storm, a gale, and a hurricane.
 
 Between stops something hides the view for a moment and the next is there when it goes: a sea slams
 over the glass in a gale, a slow swell rises past it in fair weather, and fog, rain and snow close

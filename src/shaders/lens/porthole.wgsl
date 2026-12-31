@@ -69,14 +69,15 @@ struct Params {
     // it, field units.
     drops: array<vec4<f32>, 64>,
     // A wave over the glass: its line's height (field units), how
-    // long since it came (seconds), seconds (wrapping), and the bolt's
-    // segments; the lightning:
-    // the bolt's brightness, the flash's, and the bolt's bearing span.
+    // long since it came (seconds), seconds (wrapping); the lightning: the
+    // brightest bolt's light, the clouds' flash, and that bolt's bearing at
+    // the sea and the sine of its top's elevation.
     green: vec4<f32>,
     flash: vec4<f32>,
-    // The bolt: points along it, bearing and sine of elevation, two each,
-    // from the cloud base down to the sea.
-    bolt: array<vec4<f32>, 8>,
+    // The bolts, two each: where it leaves the cloud and where it ends, on
+    // the level glass; a seed, how bright it is and its branches, and how
+    // high the sea is there.
+    bolts: array<vec4<f32>, 8>,
     // A lighthouse on the horizon (in fog): its bearing, how far across the
     // view its beam points, how bright it shows, and how far at the ship.
     beacon: vec4<f32>,
@@ -149,8 +150,8 @@ const MOON_AT: vec2<f32> = vec2<f32>(256.0, 512.0);
 const MOON_SIDE: f32 = 128.0;
 
 fn rain_shown() -> bool {
-    // The squall, the gale, the thunderstorm and the hurricane.
-    return CONDITION == 2 || CONDITION == 3 || CONDITION == 12 || CONDITION == 13;
+    // The squall, the gale, the thunderstorms and the hurricane.
+    return CONDITION == 2 || CONDITION == 3 || CONDITION == 12 || CONDITION == 13 || CONDITION == 14;
 }
 
 fn fog() -> bool {
@@ -165,7 +166,7 @@ fn sunless() -> bool {
 }
 
 fn pathless() -> bool {
-    return CONDITION == 12 || CONDITION == 13;
+    return CONDITION == 12 || CONDITION == 13 || CONDITION == 14;
 }
 
 fn moonlit() -> bool {
@@ -185,9 +186,9 @@ fn gale() -> bool {
     return CONDITION == 3 || CONDITION == 13;
 }
 
-// A gale, a hurricane or a thunderstorm.
+// A gale, a hurricane, a thunderstorm or a lightning storm.
 fn lightning_shown() -> bool {
-    return gale() || CONDITION == 12;
+    return gale() || CONDITION == 12 || CONDITION == 14;
 }
 
 fn milky_way() -> bool {
@@ -210,7 +211,7 @@ fn calm() -> bool {
 // of force 4 and up.
 fn heaving() -> bool {
     return CONDITION == 1 || CONDITION == 2 || CONDITION == 3 || CONDITION == 6
-        || CONDITION == 10 || CONDITION == 12 || CONDITION == 13;
+        || CONDITION == 10 || CONDITION == 12 || CONDITION == 13 || CONDITION == 14;
 }
 
 fn snow() -> bool {
@@ -548,42 +549,16 @@ fn beacon_on_sea(reflects: vec3<f32>, down: f32) -> vec3<f32> {
     return vec3<f32>(1.0, 0.88, 0.66) * (path + sheen) * u.beacon.z;
 }
 
-// The lightning at bearing `az` and elevation (its sine) `e`: the bolt,
-// and the flash lighting the cloud round it, but for how much of it there is.
-// Its jags are lost in the sea's waves: there (`traced` false) it is a line
-// from its top to its foot.
-fn lightning(az: f32, e: f32, traced: bool) -> vec3<f32> {
-    let towards = exp(-abs(az - 0.5 * (u.flash.z + u.flash.w)) * 3.0);
-    var light = u.flash.y * towards;
-    if (!traced && az > u.flash.z - 0.06 && az < u.flash.w + 0.06) {
-        // The last point holds its foot, however few it has.
-        let foot = u.bolt[7].zw;
-        let top = u.bolt[0].xy;
-        let k = clamp((top.y - e) / max(top.y - foot.y, 1e-4), 0.0, 1.0);
-        let near = abs(az - mix(top.x, foot.x, k));
-        light += u.flash.x * (exp(-near / 0.0022) * 3.0 + exp(-near / 0.012) * 0.4);
-    }
-    if (traced && az > u.flash.z - 0.03 && az < u.flash.w + 0.03) {
-        var near = 1e3;
-        let at = vec2<f32>(az, e);
-        // Its points are evenly spaced down to the sea: only the segments
-        // about this height, and as many as the uniforms say, so the loop
-        // stays a loop.
-        let first = u.bolt[0].y;
-        let last = u32(u.green.w);
-        let k = clamp((first - e) / max(first - u.bolt[7].w, 1e-4), 0.0, 1.0) * u.green.w;
-        let from_k = u32(max(k - 1.0, 0.0));
-        for (var i = from_k; i < min(from_k + 3u, last); i++) {
-            let pair = u.bolt[i / 2u];
-            let next = u.bolt[(i + 1u) / 2u];
-            let a = select(pair.xy, pair.zw, (i & 1u) == 1u);
-            let b = select(next.xy, next.zw, (i & 1u) == 0u);
-            let ab = b - a;
-            let h = clamp(dot(at - a, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
-            near = min(near, length(at - a - ab * h));
-        }
-        let pixel = u.frame.w * u.optics.x;
-        light += u.flash.x * (smoothstep(1.6 * pixel, 0.4 * pixel, near) * 4.0 + exp(-near / 0.006) * 0.5);
+// The lightning at bearing `az` and elevation (its sine) `e`: the flash
+// lighting the cloud, and for the sea to throw back the brightest bolt, a
+// line whose jags are lost in the waves. In the sky the bolts are laid over
+// it (`vs_bolt`).
+fn lightning(az: f32, e: f32, lit: bool) -> vec3<f32> {
+    let off = abs(az - u.flash.z);
+    var light = u.flash.y * exp(-off * 2.4);
+    if (!lit && off < 0.06) {
+        let down = smoothstep(u.flash.w, u.flash.w * 0.8, e);
+        light += u.flash.x * down * (exp(-off / 0.0022) * 3.0 + exp(-off / 0.012) * 0.4);
     }
     return vec3<f32>(0.75, 0.8, 1.0) * light;
 }
@@ -1044,6 +1019,142 @@ fn vs_rain(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
 fn fs_rain(in: Streak) -> @location(0) vec4<f32> {
     let across = 1.0 - abs(in.across);
     return vec4<f32>(encode(u.cloud_lit.rgb * 1.3).rgb, 0.2 * across * across * inside(in.position.xy));
+}
+
+// A bolt of lightning over the sky (`porthole::PIECES` quads each): a
+// channel from the cloud to the sea, branches off it and twigs off those,
+// each a strip of short pieces, and a glow along all but the twigs.
+struct Channel {
+    @builtin(position) position: vec4<f32>,
+    // Across it, pixels, in the glow -1 to 1.
+    @location(0) across: f32,
+    // Half its width, pixels, 0 for the glow; how bright it is there.
+    @location(1) @interpolate(flat) half_width: f32,
+    @location(2) bright: f32,
+};
+
+const LIMBS: u32 = 7u;
+const TRUNK_PIECES: u32 = 32u;
+const LIMB_PIECES: u32 = 12u;
+const TWIG_PIECES: u32 = 6u;
+
+// The point `t` of the way (0 to 1) along a jagged channel along `line` (its
+// start and end): midpoints pushed aside, and theirs, and so on down to its
+// `pieces`.
+fn along_channel(line: vec4<f32>, seed: f32, pieces: f32, t: f32) -> vec2<f32> {
+    let along = line.zw - line.xy;
+    var off = 0.0;
+    var size = 0.17;
+    var each = pieces / 8.0;
+    for (var k = 0; k < 4; k++) {
+        let x = t * each;
+        let i = floor(x);
+        let row = seed + f32(k) * 13.0;
+        off += (mix(hash21(vec2<f32>(i, row)), hash21(vec2<f32>(i + 1.0, row)), x - i) - 0.5) * size;
+        size *= 0.55;
+        each *= 2.0;
+    }
+    return line.xy + along * t + vec2<f32>(-along.y, along.x) * off * min(t * 5.0, 1.0);
+}
+
+// The channel that leaves one along `line` at `from`, turned off it by the
+// `h` that is its own, `size` of its length.
+fn branching(line: vec4<f32>, start: vec2<f32>, h: vec2<f32>, size: f32, floor_: f32) -> vec4<f32> {
+    let along = line.zw - line.xy;
+    let turn = select(-1.0, 1.0, h.x > 0.5) * (0.45 + 0.65 * h.y);
+    let c = cos(turn);
+    let s = sin(turn);
+    let end = start + vec2<f32>(c * along.x - s * along.y, s * along.x + c * along.y) * size;
+    return vec4<f32>(start, end.x, max(end.y, floor_));
+}
+
+@vertex
+fn vs_bolt(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> Channel {
+    const CORES: u32 = TRUNK_PIECES + LIMBS * (LIMB_PIECES + 2u * TWIG_PIECES);
+    const EACH: u32 = CORES + TRUNK_PIECES / 4u + LIMBS * LIMB_PIECES / 4u;
+    let which = instance / EACH;
+    var piece = instance % EACH;
+    let bolt = u.bolts[2u * which + 1u];
+    var line = u.bolts[2u * which];
+    var seed = bolt.x;
+    // Which strip it is of, the glow's of four pieces to one.
+    let glows = piece >= CORES;
+    var step_ = 1u;
+    if (glows) {
+        piece = (piece - CORES) * 4u;
+        step_ = 4u;
+    }
+    var pieces = TRUNK_PIECES;
+    var width = 1.5;
+    var bright = bolt.y;
+    var tapers = 0.35;
+    if (piece >= TRUNK_PIECES) {
+        piece -= TRUNK_PIECES;
+        let twig = piece >= LIMBS * LIMB_PIECES;
+        if (twig) {
+            piece -= LIMBS * LIMB_PIECES;
+        }
+        let each = select(LIMB_PIECES, 2u * TWIG_PIECES, twig);
+        let limb = piece / each;
+        piece = piece % each;
+        // Off the trunk, further apart lower down, and shorter.
+        let h = hash22(vec2<f32>(f32(limb) + 3.0, seed));
+        let g = hash22(vec2<f32>(f32(limb) + 31.0, seed));
+        let from_ = 0.06 + 0.80 * (f32(limb) + g.x) / f32(LIMBS);
+        let start = along_channel(line, seed, f32(TRUNK_PIECES), from_);
+        line = branching(line, start, h, (0.12 + 0.42 * (1.0 - from_)) * (0.5 + 0.8 * g.y), bolt.w);
+        seed += 20.0 + f32(limb) * 3.0;
+        pieces = LIMB_PIECES;
+        width = 0.85;
+        bright = bolt.z * (0.45 + 0.4 * g.y);
+        tapers = 1.0;
+        if (twig) {
+            let second = piece / TWIG_PIECES;
+            piece = piece % TWIG_PIECES;
+            let k = hash22(vec2<f32>(f32(second) + 57.0, seed));
+            let off = along_channel(line, seed, f32(LIMB_PIECES), 0.25 + 0.4 * f32(second) + 0.2 * k.y);
+            line = branching(line, off, k, 0.30 + 0.25 * k.y, bolt.w);
+            seed += 40.0 + f32(second);
+            pieces = TWIG_PIECES;
+            width = 0.55;
+            bright *= 0.6;
+        }
+    }
+    let side = quad_corner(index);
+    let here = piece + u32(side.x) * step_;
+    let whole = f32(pieces);
+    let stride = f32(step_);
+    let before = along_channel(line, seed, whole, max(f32(here) - stride, 0.0) / whole);
+    let at = along_channel(line, seed, whole, f32(here) / whole);
+    let after = along_channel(line, seed, whole, min(f32(here) + stride, whole) / whole);
+    let way = after - before;
+    let normal = vec2<f32>(-way.y, way.x) / max(length(way), 1e-5);
+    let t = f32(here) / whole;
+    var half_width = width + 1.0;
+    if (glows) {
+        half_width = select(17.0, 34.0, pieces == TRUNK_PIECES);
+    }
+    let p = at + normal * (side.y * 2.0 - 1.0) * half_width * u.frame.w;
+    var out: Channel;
+    out.across = (side.y * 2.0 - 1.0) * select(half_width, 1.0, glows);
+    out.half_width = select(width, 0.0, glows);
+    // The trunk comes out of the cloud; the branches run out in the air.
+    let rises = select(1.0, smoothstep(0.0, 0.16, t), pieces == TRUNK_PIECES);
+    out.bright = bright * rises * (1.0 - tapers * t * t);
+    let rolled = vec2<f32>(u.view.x * p.x - u.view.y * p.y, u.view.y * p.x + u.view.x * p.y);
+    out.position = select(vec4<f32>(0.0), round_glass(rolled), bright > 0.004);
+    return out;
+}
+
+@fragment
+fn fs_bolt(in: Channel) -> @location(0) vec4<f32> {
+    let shown = clamp(in.bright, 0.0, 1.0) * inside(in.position.xy);
+    if (in.half_width == 0.0) {
+        let near = 1.0 - in.across * in.across;
+        return vec4<f32>(0.62, 0.68, 1.0, 0.30 * near * near * near * shown);
+    }
+    let cover = clamp(in.half_width + 0.5 - abs(in.across), 0.0, 1.0);
+    return vec4<f32>(0.95, 0.96, 1.0, cover * shown);
 }
 
 // The sea and the sky as field point `bent` shows them, in linear light:
