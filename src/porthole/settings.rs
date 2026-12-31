@@ -7,8 +7,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::scene::{Cast, Land, Pace};
 use super::sights::Sight;
-use super::{DAY, HOLD, SUNRISE, SUNSET, ship_time};
+use super::{Condition, DAY, HOLD, SUNRISE, SUNSET, middle_of, part_of_day, ship_time};
 
 /// The settings' file, in the configuration directory.
 const FILE: &str = "porthole.toml";
@@ -238,38 +239,55 @@ const SIGHTS: [(Sight, &str, &str, &str); 40] = [
 ];
 
 /// How often each thing shows, by its name in [`SIGHTS`] and [`OTHERS`]:
-/// only those not left as they come.
+/// only those not left as they come; and what a scene makes of them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct Showings(BTreeMap<String, Often>);
+pub struct Showings {
+    set: BTreeMap<String, Often>,
+    #[serde(skip)]
+    pub cast: Cast,
+}
 
 impl Showings {
     fn of(&self, name: &str) -> Often {
-        self.0.get(name).copied().unwrap_or_default()
+        self.set.get(name).copied().unwrap_or_default()
     }
 
     pub fn sight(&self, sight: Sight) -> Often {
+        if !self.cast.has(sight) {
+            return Often::Off;
+        }
         let row = SIGHTS.iter().find(|s| s.0 == sight);
         row.map_or(Often::Normal, |s| self.of(s.1))
     }
 
     pub fn coasts(&self) -> Often {
-        self.of(COASTS)
+        self.cast.pace.step(self.of(COASTS))
+    }
+
+    /// What is to lie on the horizon.
+    pub fn land(&self) -> Land {
+        self.cast.land
+    }
+
+    /// How much is to happen.
+    pub fn pace(&self) -> Pace {
+        self.cast.pace
     }
 
     pub fn seas(&self) -> Often {
-        self.of(SEAS)
+        self.cast.pace.step(self.of(SEAS))
     }
 
     pub fn strikes(&self) -> Often {
-        self.of(STRIKES)
+        self.cast.pace.step(self.of(STRIKES))
     }
 
     fn set(&mut self, name: &str, often: Often) {
         if often == Often::Normal {
-            self.0.remove(name);
+            self.set.remove(name);
         } else {
-            self.0.insert(name.to_string(), often);
+            self.set.insert(name.to_string(), often);
         }
     }
 }
@@ -280,6 +298,12 @@ pub struct Settings {
     pub details: Detail,
     pub time: Time,
     pub showings: Showings,
+    /// The one weather of the scene shown, and which showing of a scene it
+    /// is: another begins at a new stop. Not saved.
+    #[serde(skip)]
+    pub(super) weather: Option<Condition>,
+    #[serde(skip)]
+    pub(super) take: u32,
 }
 
 /// A row of the settings page: what it sets, a word on it, what it can be
@@ -288,7 +312,7 @@ pub struct Settings {
 pub struct Row {
     pub label: &'static str,
     pub hint: &'static str,
-    pub options: &'static [&'static str],
+    pub options: Vec<&'static str>,
     pub choice: usize,
 }
 
@@ -328,6 +352,15 @@ fn place<T: PartialEq>(all: &[T], it: &T) -> usize {
 }
 
 impl Settings {
+    /// The hours the stops have by them, and what those go by.
+    pub(super) fn hours(&self) -> Hours {
+        Hours::new(self.time).under(self.weather)
+    }
+
+    pub(super) fn hours_by(&self) -> (Time, Option<Condition>) {
+        (self.time, self.weather)
+    }
+
     /// Those saved in `dir`; as they come where there are none, or none that
     /// can be read.
     pub fn load(dir: &Path) -> Self {
@@ -370,7 +403,7 @@ impl Settings {
                 Row {
                     label,
                     hint,
-                    options,
+                    options: options.to_vec(),
                     choice,
                 }
             })
@@ -396,7 +429,8 @@ impl Settings {
 
 /// Which stretch of the day each stop has. On the voyage's own time the day's
 /// stops one after another; else the same one over and over, its hundred
-/// seconds played again behind each change of stop.
+/// seconds played again behind each change of stop. Under one weather for all
+/// of them, only those it comes in.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Hours {
     time: Time,
@@ -404,6 +438,7 @@ pub struct Hours {
     was: i64,
     now: i64,
     from: i64,
+    weather: Option<Condition>,
 }
 
 impl Hours {
@@ -422,12 +457,22 @@ impl Hours {
             was: now,
             now,
             from: i64::MIN,
+            weather: None,
         }
     }
 
-    /// Whether every stop has the same hour.
+    /// Those hours with `weather` at every stop, if there is one.
+    pub(super) fn under(self, weather: Option<Condition>) -> Self {
+        Self { weather, ..self }
+    }
+
+    pub(super) fn weather(self) -> Option<Condition> {
+        self.weather
+    }
+
+    /// Whether the stops have other hours than the voyage's own.
     pub fn stands(self) -> bool {
-        self.time != Time::Auto
+        self.time != Time::Auto || self.weather.is_some()
     }
 
     /// Keep up with the clock on the wall, at stop `stop`: from the stop
@@ -443,11 +488,28 @@ impl Hours {
 
     /// The stop of the voyage's own day whose hour stop `stop` has.
     pub fn of(self, stop: i64) -> i64 {
-        match self.time {
+        let set = match self.time {
             Time::Auto => stop,
             _ if stop < self.from => self.was,
             _ => self.now,
+        };
+        let Some(weather) = self.weather else {
+            return set;
+        };
+        let stops = (DAY / HOLD) as i64;
+        let when = weather.weather().when;
+        let mut suits = (0..stops).filter(|&k| when & part_of_day(middle_of(k)) != 0);
+        if self.time == Time::Auto {
+            // Those one after another.
+            let n = suits.clone().count() as i64;
+            return suits.nth(set.rem_euclid(n.max(1)) as usize).unwrap_or(set);
         }
+        // The nearest to the hour set, before it or after.
+        let off = |k: i64| {
+            let on = (k - set).rem_euclid(stops);
+            on.min(stops - on)
+        };
+        suits.min_by_key(|&k| off(k)).unwrap_or(set)
     }
 
     /// How far through the day the voyage's `clock` is, 0 to 1.
@@ -527,7 +589,7 @@ fn stretch(wall: Wall) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DUSK, MIDDAY, NIGHT, middle_of, part_of_day, sun_at};
+    use super::super::{DUSK, MIDDAY, NIGHT, sun_at};
     use super::*;
 
     #[test]

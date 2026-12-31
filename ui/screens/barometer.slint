@@ -104,13 +104,107 @@ component SettingLine inherits Rectangle {
     }
 }
 
-// The porthole's barometer, logbook and settings, which a long press on the
+// A row of the scene creator: its name, a word on it, and its options: beside
+// the name where they are few, else under it, in rows of four or five.
+component SceneLine inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <[string]> options;
+    in property <int> choice;
+    callback chosen(int);
+
+    private property <color> ink: #2b2116;
+    private property <color> ink-soft: #6e5a40;
+    private property <color> brass-dark: #6b4a1c;
+    private property <int> count: root.options.length;
+    private property <bool> few: root.count <= 4;
+    private property <int> across: root.count <= 5 ? root.count : 4;
+    private property <length> each: root.few ? 84px : 620px / max(1, root.across);
+    private property <length> pitch: 42px;
+    private property <int> down: Math.ceil(root.count / max(1, root.across));
+
+    width: 700px;
+    height: root.few ? 60px : 38px + root.down * root.pitch + 8px;
+
+    Text {
+        x: 40px;
+        y: root.few ? 6px : 5px;
+        width: 200px;
+        height: 28px;
+        text: root.label;
+        color: root.ink;
+        font-family: Theme.font;
+        font-size: 20px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+
+    Text {
+        x: root.few ? 40px : 200px;
+        y: root.few ? 32px : 5px;
+        width: root.few ? 270px : 460px;
+        height: root.few ? 20px : 28px;
+        text: root.hint;
+        color: root.ink-soft;
+        font-family: Theme.font;
+        font-size: 15px;
+        horizontal-alignment: root.few ? left : right;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: 660px - self.width;
+        y: root.few ? 8px : 36px;
+        width: root.across * root.each;
+        height: root.down * root.pitch;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: root.brass-dark.with-alpha(0.6);
+        background: #fff8e480;
+
+        for option[k] in root.options : Rectangle {
+            x: Math.mod(k, max(1, root.across)) * root.each;
+            y: Math.floor(k / max(1, root.across)) * root.pitch;
+            width: root.each;
+            height: root.pitch;
+
+            Rectangle {
+                x: 3px;
+                y: 3px;
+                width: parent.width - 6px;
+                height: parent.height - 6px;
+                border-radius: 6px;
+                background: k == root.choice ? root.brass-dark : transparent;
+            }
+
+            Text {
+                width: 100%;
+                height: 100%;
+                text: option;
+                color: k == root.choice ? #f7e9c6 : root.ink-soft;
+                font-family: Theme.font;
+                font-size: 17px;
+                font-weight: k == root.choice ? 700 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            TapArea {
+                tapped => { root.chosen(k); }
+            }
+        }
+    }
+}
+
+// The porthole's barometer, logbook, settings and scene creator, which a long press on the
 // porthole opens. The barometer: a brass dial with a cream face, the
 // weathers round it and its needle on the one the ship is in. The dial turns with a finger
 // taken round it, and clicks to the nearest weather; a tap on the face sails into the weather at the top,
 // on to the next stop that has it. The logbook: the ship's stops and the
 // sights seen, the latest at the foot of the page. The settings: a list,
-// each row set by a tap on one of its options. The tabs under the dial
+// each row set by a tap on one of its options. The scene creator: likewise,
+// with buttons to show the scene and to end it. The tabs under the dial
 // change page; a tap outside the dial closes it.
 export component Barometer inherits Rectangle {
     width: 1080px;
@@ -463,23 +557,23 @@ export component Barometer inherits Rectangle {
     }
 
     // The tabs.
-    for name[i] in ["BAROMETER", "LOGBOOK", "SETTINGS"] : Text {
-        x: root.cx - 300px + i * 200px;
+    for name[i] in ["BAROMETER", "LOGBOOK", "SETTINGS", "SCENE"] : Text {
+        x: root.cx - 300px + i * 150px;
         y: root.tabs-y;
-        width: 200px;
+        width: 150px;
         height: 40px;
         text: name;
         color: Idle.barometer-page == i ? root.brass-light : root.brass.with-alpha(0.5);
         font-family: Theme.font;
-        font-size: 18px;
+        font-size: 17px;
         font-weight: 600;
-        letter-spacing: 3px;
+        letter-spacing: 2px;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
 
-    for i in 2 : Rectangle {
-        x: root.cx - 103px + i * 200px;
+    for i in 3 : Rectangle {
+        x: root.cx - 153px + i * 150px;
         y: root.tabs-y + 17px;
         width: 6px;
         height: 6px;
@@ -496,11 +590,11 @@ export component Barometer inherits Rectangle {
         turns: Idle.barometer-page == 0;
         tapped(x, y) => {
             if (y > root.tabs-y - 20px && y < root.tabs-y + 60px && Math.abs(x - root.cx) < 300px) {
-                Idle.barometer-page = x < root.cx - 100px ? 0 : (x < root.cx + 100px ? 1 : 2);
+                Idle.barometer-page = clamp(Math.floor((x - root.cx + 300px) / 150px), 0, 3);
                 return;
             }
             if (Idle.barometer-page >= 1) {
-                if (x > 190px && x < 890px && y > 150px && y < 870px) { return; }
+                if (x > 190px && x < 890px && y > (Idle.barometer-page == 3 ? 130px : 150px) && y < (Idle.barometer-page == 3 ? 890px : 870px)) { return; }
             } else if (self.within(x, y, root.face-r)) {
                 if (root.ahead <= 0) { return; }
                 Idle.order(0, root.shown);
@@ -573,6 +667,84 @@ export component Barometer inherits Rectangle {
             height: 90px;
             border-radius: 2px;
             background: root.brass-dark.with-alpha(0.5);
+        }
+    }
+
+    // ---- the scene creator ----
+    if Idle.barometer-page == 3 : Rectangle {
+        x: 190px;
+        y: 130px;
+        width: 700px;
+        height: 760px;
+        border-radius: 6px;
+        background: root.paper;
+
+        Text {
+            y: 16px;
+            width: 100%;
+            height: 36px;
+            text: "CREATE A SCENE";
+            color: root.ink;
+            font-family: Theme.font;
+            font-size: 24px;
+            font-weight: 600;
+            letter-spacing: 8px;
+            horizontal-alignment: center;
+        }
+
+        Rectangle {
+            x: 40px;
+            y: 58px;
+            width: parent.width - 80px;
+            height: 2px;
+            background: root.ink.with-alpha(0.6);
+        }
+
+        VerticalLayout {
+            y: 64px;
+            width: 700px;
+            height: self.preferred-height;
+
+            for line[i] in Idle.scene-rows : SceneLine {
+                label: line.label;
+                hint: line.hint;
+                options: line.options;
+                choice: line.choice;
+                chosen(k) => { Idle.choose-scene(i, k); }
+            }
+        }
+
+        // The buttons.
+        for name[k] in ["Back to the voyage", "Show scene"] : Rectangle {
+            visible: k == 1 || Idle.scene-showing;
+            x: k == 0 ? 40px : (Idle.scene-showing ? 360px : 200px);
+            y: 686px;
+            width: 300px;
+            height: 58px;
+            border-radius: 29px;
+            border-width: 2px;
+            border-color: root.brass-dark;
+            background: k == 1 ? root.brass-dark : transparent;
+
+            Text {
+                width: 100%;
+                height: 100%;
+                text: name;
+                color: k == 1 ? #f7e9c6 : root.brass-dark;
+                font-family: Theme.font;
+                font-size: 21px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            TapArea {
+                enabled: k == 1 || Idle.scene-showing;
+                tapped => {
+                    Idle.show-scene(k == 1);
+                    Idle.charting = false;
+                }
+            }
         }
     }
 }

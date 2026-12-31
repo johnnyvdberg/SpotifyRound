@@ -91,6 +91,24 @@ The barometer's third page. Each choice is taken up at once and kept in `porthol
 At an hour that is set, each stop plays the same hundred seconds of the day again
 (`porthole::settings::Hours`), under each weather that suits the hour in turn.
 
+## The scene creator
+
+The barometer's fourth page makes a scene to order. It is laid over the settings, which are not
+changed by it (`porthole::scene`), and lasts until *Back to the voyage* is tapped or the app starts
+again.
+
+| Choice | Options |
+| --- | --- |
+| Time | as saved, dawn, noon, evening, night |
+| Weather | any that comes, or one for every stop, at the hours it comes in |
+| Landscape | as saved, open sea, or one of the five coasts, in any weather |
+| Events | none; mild: birds, sea life, ships, lighthouses and plays of light; all |
+| How often | against the settings: fewer, as saved, more, many; what is set to `off` stays off |
+
+A weather that does not come at the time picked moves the time, and the other way round leaves the
+weather open. A scene begins at a new stop, out of the mist. *Events* are the sights: a storm's own
+lightning and seas belong to its weather.
+
 ## How it is drawn
 
 - **The heavens.** The gradient, the sun's glow, the clouds and the aurora change too slowly to

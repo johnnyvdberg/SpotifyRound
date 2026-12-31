@@ -253,12 +253,19 @@ export global Idle {
     in-out property <[WeatherMark]> weathers;
     in-out property <int> weather: 0;
     in-out property <[HudLine]> logbook;
-    // Which of them shows: 0 the barometer, 1 the logbook, 2 the settings.
+    // Which of them shows: 0 the barometer, 1 the logbook, 2 the settings,
+    // 3 the scene creator.
     in-out property <int> barometer-page: 0;
     // The porthole's settings, from the top; `choose-setting(row, option)` when one is
     // chosen.
     in-out property <[SettingRow]> settings;
     callback choose-setting(int, int);
+    // Its scene creator, likewise, and whether a scene is on; `show-scene`
+    // shows it as picked, or goes back to the voyage.
+    in-out property <[SettingRow]> scene-rows;
+    in-out property <bool> scene-showing: false;
+    callback choose-scene(int, int);
+    callback show-scene(bool);
 
     // The solar tour's ship terminal, which a long press opens
     // (`console-open`) once the tour has filled it in (`console-ready`):

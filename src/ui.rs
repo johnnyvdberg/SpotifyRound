@@ -245,6 +245,8 @@ pub trait WindowExt: Sized {
     /// The porthole's barometer and logbook; none for other scenes.
     fn set_barometer(&self, barometer: Option<&crate::visuals::Barometer>);
     fn set_porthole_settings(&self, rows: &[crate::porthole::settings::Row]);
+    /// The porthole's scene creator: its rows, and whether a scene is on.
+    fn set_porthole_scene(&self, rows: &[crate::porthole::settings::Row], showing: bool);
     /// Open or close what a long press on the scene opens (the benchmark).
     fn set_charting(&self, open: bool);
     /// Whether the porthole's barometer is open, its dimness hiding all but a
@@ -273,6 +275,24 @@ pub trait WindowExt: Sized {
     fn set_queue_cover(&self, index: usize, uri: &str, art: &Art);
     fn set_queue_loading(&self, loading: bool);
     fn set_queue_error(&self, message: &str);
+}
+
+/// The rows of one of the porthole's pages, for the UI.
+fn setting_rows(rows: &[crate::porthole::settings::Row]) -> ModelRc<SettingRow> {
+    let rows: Vec<SettingRow> = rows
+        .iter()
+        .map(|row| {
+            let options: Vec<slint::SharedString> =
+                row.options.iter().map(|&option| option.into()).collect();
+            SettingRow {
+                label: row.label.into(),
+                hint: row.hint.into(),
+                options: ModelRc::from(Rc::new(VecModel::from(options))),
+                choice: row.choice as i32,
+            }
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(rows)))
 }
 
 impl WindowExt for AppWindow {
@@ -462,21 +482,27 @@ impl WindowExt for AppWindow {
     }
 
     fn set_porthole_settings(&self, rows: &[crate::porthole::settings::Row]) {
-        let rows: Vec<SettingRow> = rows
-            .iter()
-            .map(|row| {
-                let options: Vec<slint::SharedString> =
-                    row.options.iter().map(|&option| option.into()).collect();
-                SettingRow {
-                    label: row.label.into(),
-                    hint: row.hint.into(),
-                    options: ModelRc::from(Rc::new(VecModel::from(options))),
-                    choice: row.choice as i32,
-                }
-            })
-            .collect();
+        self.global::<Idle>().set_settings(setting_rows(rows));
+    }
+
+    fn set_porthole_scene(&self, rows: &[crate::porthole::settings::Row], showing: bool) {
         let idle = self.global::<Idle>();
-        idle.set_settings(ModelRc::from(Rc::new(VecModel::from(rows))));
+        idle.set_scene_showing(showing);
+        // Only what else is chosen, if the rows are there: one of them may be
+        // under the finger.
+        let shown = idle.get_scene_rows();
+        if shown.row_count() != rows.len() {
+            idle.set_scene_rows(setting_rows(rows));
+            return;
+        }
+        for (i, row) in rows.iter().enumerate() {
+            if let Some(mut was) = shown.row_data(i)
+                && was.choice != row.choice as i32
+            {
+                was.choice = row.choice as i32;
+                shown.set_row_data(i, was);
+            }
+        }
     }
 
     fn set_charting(&self, open: bool) {
@@ -1266,6 +1292,15 @@ mod preview {
         window.set_porthole_settings(&crate::porthole::settings::Settings::default().rows());
         window.global::<Idle>().set_barometer_page(2);
         save(&window, &soft, "13-porthole-settings");
+        let mut scene = crate::porthole::scene::Scene::default();
+        scene.choose(1, 14);
+        scene.choose(2, 2);
+        scene.choose(3, 1);
+        window.set_porthole_scene(&scene.rows(), false);
+        window.global::<Idle>().set_barometer_page(3);
+        save(&window, &soft, "13-porthole-scene");
+        window.set_porthole_scene(&scene.rows(), true);
+        save(&window, &soft, "13-porthole-scene-showing");
         window.global::<Idle>().set_barometer_page(0);
         window.global::<Idle>().set_charting(false);
         window.set_barometer(None);

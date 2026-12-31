@@ -11,6 +11,7 @@
 use super::{
     Condition, DAWN, DUSK, EYE, HOLD, LENS, MIDDAY, MIST_IN, MIST_OUT, MORNING, NIGHT, SLIDES,
     SUN_RADIUS, WAY, direction, on_level, rolled, scale3,
+    scene::Land,
     settings::{Often, Showings},
 };
 use crate::lens::{Dice, smooth};
@@ -771,6 +772,7 @@ pub fn plan(
     sun: f32,
     showings: &Showings,
 ) -> Vec<Planned> {
+    let pace = showings.pace().times();
     let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f));
     let suits = |a: &&About| a.conditions & (1 << condition as u16) != 0 && a.when & part != 0;
     let mut out = Vec::new();
@@ -778,7 +780,7 @@ pub fn plan(
     let mut filled = false;
     for about in ABOUT.iter().filter(suits) {
         if matches!(about.length, Lasts::Stop)
-            && dice.next() < showings.sight(about.sight).chance(about.weight)
+            && dice.next() < pace * showings.sight(about.sight).chance(about.weight)
         {
             if about.big && filled || about.sight == Sight::Eclipse && !ECLIPSED.contains(&sun) {
                 continue;
@@ -800,14 +802,16 @@ pub fn plan(
             continue;
         }
         let often = showings.sight(about.sight);
-        let chance = often.chance(seldom(about.sight));
-        if chance >= 1.0 || dice.next() < chance {
+        let chance = pace.max(1.0) * often.chance(seldom(about.sight));
+        if often != Often::Off && (chance >= 1.0 || dice.next() < chance) {
             suited.push((about, often.times() * about.weight));
         }
     }
-    let mut wanted = 2 + (dice.next() * 3.0) as usize;
+    let usual = 2 + (dice.next() * 3.0) as usize;
+    let mut wanted = (usual as f32 * pace).round() as usize;
+    let closer = pace.max(1.0);
     let close = HOLD as f32 - MIST_IN - 1.0;
-    let mut at = MIST_OUT + 1.0 + dice.range(0.0, 45.0);
+    let mut at = MIST_OUT + 1.0 + dice.range(0.0, 45.0) / closer;
     let mut big_until = 0.0f32;
     while wanted > 0 && !suited.is_empty() {
         // Weighted, without taking one twice.
@@ -846,7 +850,7 @@ pub fn plan(
             seed: dice.next().to_bits() as u64 ^ stop as u64,
         });
         wanted -= 1;
-        at += dice.range(8.0, 30.0);
+        at += dice.range(8.0, 30.0) / closer;
     }
     out
 }
@@ -2750,16 +2754,29 @@ impl Coast {
     }
 }
 
+/// Whether `sight` stands where a coast would.
+pub fn on_the_horizon(sight: Sight) -> bool {
+    matches!(
+        sight,
+        Sight::Volcano | Sight::Fireworks | Sight::Lighthouse | Sight::IceTower
+    )
+}
+
 /// The coast on the horizon of stop `stop` under `condition`, if there is one:
 /// most stops are out of sight of land, and all in thick weather, or with
-/// something on the horizon already; `often` as set.
+/// something on the horizon already; as `showings` has it, which may name one.
 pub fn coast_of(
     seed: u64,
     stop: i64,
     condition: Condition,
     planned: &[Planned],
-    often: Often,
+    showings: &Showings,
 ) -> Option<Coast> {
+    match showings.land() {
+        Land::Saved => {}
+        Land::Open => return None,
+        Land::Coast(coast) => return Some(coast),
+    }
     let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0x9e6c_63d0_876a_3f6b));
     let (chance, kinds): (f32, &[Coast]) = match condition {
         Condition::CalmDawn
@@ -2773,13 +2790,8 @@ pub fn coast_of(
         Condition::Thunderhead => (0.3, &[Coast::Islands, Coast::Lowland, Coast::Cliffs]),
         _ => return None,
     };
-    let taken = |p: &Planned| {
-        matches!(
-            p.sight,
-            Sight::Volcano | Sight::Fireworks | Sight::Lighthouse | Sight::IceTower
-        )
-    };
-    let there = dice.next() < often.chance(chance) && !planned.iter().any(taken);
+    let taken = planned.iter().any(|p| on_the_horizon(p.sight));
+    let there = dice.next() < showings.coasts().chance(chance) && !taken;
     there.then(|| kinds[(dice.next() * kinds.len() as f32) as usize % kinds.len()])
 }
 
