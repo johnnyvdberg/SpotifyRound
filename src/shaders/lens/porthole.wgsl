@@ -144,7 +144,11 @@ override EVENTS: u32 = 0u;
 const STRIP_ROWS: f32 = 512.0;
 // The heavens' rows: the strip's, and below them the coast's
 // (`porthole::HEAVENS`).
-const COAST_ROWS: f32 = 128.0;
+// The coast is longer than the texture is wide, so it lies there in two bands,
+// one below the other, which share a few columns.
+const COAST_ROWS: f32 = 320.0;
+const BAND_ROWS: f32 = 160.0;
+const BAND_SHARED: f32 = 4.0;
 const HEAVENS_ROWS: f32 = STRIP_ROWS + COAST_ROWS;
 const BAKE_SIZE: vec2<f32> = vec2<f32>(1024.0, 1280.0);
 // The wave tile's side in texels, its first row and column a copy of its

@@ -79,8 +79,9 @@ const STRIP: f32 = 1.9;
 /// The sky drawn ahead (`fs_heavens`), texel for texel the cloud strip's, and
 /// how many frames it is drawn over, a slice each.
 const HEAVENS: [u32; 2] = [BAKE[0], 512 + COAST_ROWS];
-/// Its last rows, which hold the stop's coast (`coast_ahead`).
-const COAST_ROWS: u32 = 128;
+/// Its last rows, which hold the stop's coast (`coast_ahead`), in two bands:
+/// as fine as the glass shows it.
+const COAST_ROWS: u32 = 320;
 const SLICES: u32 = 8;
 /// How many frames the cloud strip is baked over behind the mist, some
 /// columns each: fewer than the mist hides them for.
