@@ -2312,7 +2312,7 @@ impl Porthole {
         } else {
             0.0024 * (weather.force as f32 - 3.0).max(0.0)
         };
-        let swell = ride.as_ref().map_or([[0.0; 4]; 4], |r| {
+        let great_seas = ride.as_ref().map_or([[0.0; 4]; 4], |r| {
             let [a, b, c] = r.seas;
             [a, b, c, [r.eye, 0.0, 0.0, 0.0]]
         });
@@ -2463,7 +2463,7 @@ impl Porthole {
                 drains,
                 struck,
             ],
-            swell,
+            swell: great_seas,
         }
     }
 
