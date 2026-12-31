@@ -1150,20 +1150,20 @@ const LIMB_PIECES: u32 = 12u;
 const TWIG_PIECES: u32 = 6u;
 
 // The point `t` of the way (0 to 1) along a jagged channel along `line` (its
-// start and end): midpoints pushed aside, and theirs, and so on down to its
-// `pieces`.
+// start and end): bends pushed aside, smaller ones on those, and smaller
+// still, down to its `pieces`.
 fn along_channel(line: vec4<f32>, seed: f32, pieces: f32, t: f32) -> vec2<f32> {
     let along = line.zw - line.xy;
     var off = 0.0;
     var size = 0.17;
     var each = pieces / 8.0;
-    for (var k = 0; k < 4; k++) {
+    for (var k = 0; k < 3; k++) {
         let x = t * each;
         let i = floor(x);
         let row = seed + f32(k) * 13.0;
         off += (mix(hash21(vec2<f32>(i, row)), hash21(vec2<f32>(i + 1.0, row)), x - i) - 0.5) * size;
-        size *= 0.55;
-        each *= 2.0;
+        size *= 0.45;
+        each *= 2.83;
     }
     return line.xy + along * t + vec2<f32>(-along.y, along.x) * off * min(t * 5.0, 1.0);
 }
