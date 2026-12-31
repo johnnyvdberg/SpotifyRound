@@ -316,9 +316,9 @@ const STRIKES_FOR: f32 = 0.7;
 /// and how far behind it (radians). The same are drawn (`vs_swell`) and lift
 /// the ship, so she dips into those she does not rise to in time.
 const SEAS: [[f32; 5]; 3] = [
-    [150.0, 5.5, 0.10, 0.75, 0.5],
-    [95.0, 3.2, -0.35, 0.40, 0.9],
-    [47.0, 1.3, 0.50, 0.10, 1.2],
+    [150.0, 7.2, 0.10, 0.75, 0.5],
+    [95.0, 4.2, -0.35, 0.40, 0.9],
+    [47.0, 1.6, 0.50, 0.10, 1.2],
 ];
 
 /// What the great seas do to the ship at a moment.
@@ -372,7 +372,7 @@ impl Ride {
         Self {
             seas,
             eye,
-            lean: 0.42 * slope + shove,
+            lean: 0.36 * slope + shove,
             line,
             since: hit,
             drains: smooth(0.0, 1.6, falls),
@@ -383,9 +383,9 @@ impl Ride {
     /// steeply it rises away from her a little earlier.
     fn afloat(t: f64, often: Often) -> ([[f32; 4]; 3], f32, f32, f32) {
         let rides = match often {
-            Often::Off | Often::Rare => 4.5,
-            Often::Normal => 3.0,
-            Often::Frequent => 2.0,
+            Often::Off | Often::Rare => 6.0,
+            Often::Normal => 3.7,
+            Often::Frequent => 2.6,
         };
         let (mut eye, mut water, mut slope) = (rides, 0.0, 0.0);
         let seas = SEAS.map(|[length, height, way, share, behind]| {
@@ -3243,6 +3243,48 @@ mod tests {
         }
     }
 
+    /// Forty seconds of a hurricane, every frame of it: prints the slowest and
+    /// how many are over 14 ms; with `LENS_PREVIEW_DIR`, four pictures a second.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn a_hurricane_ridden_out() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let dir = std::env::var_os("LENS_PREVIEW_DIR").map(std::path::PathBuf::from);
+        let seed = 11;
+        let stop = (1..2000)
+            .find(|&k| Porthole::condition_of(seed, k) == Condition::Hurricane)
+            .expect("a hurricane");
+        let mut scene = Porthole::new(&gpu).expect("a porthole");
+        let start = scene.seconds_for(stop as f64 * HOLD + 12.0, seed);
+        let mut took = Vec::new();
+        for frame in 0..40 * 60 {
+            let begun = std::time::Instant::now();
+            let mut params = scene.params(start + frame as f64 / 60.0, seed);
+            scene.draw(&gpu, &mut params, 0).expect("a frame");
+            gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+            // The first ones draw the sky.
+            if frame > 60 {
+                took.push((begun.elapsed().as_secs_f64() * 1e3, frame, params.green[0]));
+            }
+            if let Some(dir) = dir.as_ref().filter(|_| frame % 15 == 0) {
+                let path = dir.join(format!("ride-{:03}.png", frame / 15));
+                let pixels = scene.lens.read_back(&gpu, 0);
+                let kind = image::ExtendedColorType::Rgba8;
+                image::save_buffer(&path, &pixels, SIZE, SIZE, kind).expect("a picture");
+            }
+        }
+        took.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let slow = took.iter().filter(|t| t.0 > 14.0).count();
+        let middle = took[took.len() / 2].0;
+        println!("median {middle:.2} ms, {slow} of {} over 14 ms", took.len());
+        for (ms, frame, line) in &took[..5] {
+            println!(
+                "{ms:.2} ms at {:.1} s, the water at {line:.2}",
+                *frame as f64 / 60.0
+            );
+        }
+    }
+
     /// Every coast by day and by night, and the lighthouse in a calm and a
     /// rough sea, to `LENS_PREVIEW_DIR`; and what a frame of each takes.
     #[test]
@@ -3490,7 +3532,7 @@ mod tests {
             let steps = 60 * 600;
             for k in 1..steps {
                 let line = Ride::at(500.0 + k as f64 / 60.0, often).line;
-                assert!((line - last).abs() < 0.15, "{last} to {line}");
+                assert!((line - last).abs() < 0.2, "{last} to {line}");
                 dips += usize::from(line > 0.0 && last <= 0.0);
                 under += usize::from(line > 0.0);
                 last = line;

@@ -1272,7 +1272,7 @@ fn view_at(bent: vec2<f32>, which: i32) -> vec3<f32> {
         if (d.y >= line) {
             return sky(d, true, bent);
         }
-        let water = sea(normalize(vec3<f32>(d.x, d.y - line - 0.03, d.z)));
+        let water = sea(normalize(vec3<f32>(d.x, d.y - line - 0.10, d.z)));
         return sea_over(water, sky(water.reflects, false, bent));
     }
     // The sky once a pixel: straight out, or as the sea reflects it.
