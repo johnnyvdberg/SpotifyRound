@@ -45,6 +45,7 @@ pub enum Kind {
     Glow,
     Ash,
     Volcano,
+    Bombs,
     Ember,
     Coast,
     Scenery,
@@ -72,7 +73,7 @@ pub enum Kind {
 }
 
 /// Each kind's vertex and fragment entry points, in [`Kind`]'s order.
-pub const KINDS: [(&str, &str); 35] = [
+pub const KINDS: [(&str, &str); 36] = [
     ("vs_star", "fs_sight_star"),
     ("vs_sight", "fs_sight_comet"),
     ("vs_sight", "fs_sight_eclipse"),
@@ -84,6 +85,7 @@ pub const KINDS: [(&str, &str); 35] = [
     ("vs_sight", "fs_sight_glow"),
     ("vs_sight", "fs_sight_ash"),
     ("vs_sight", "fs_sight_volcano"),
+    ("vs_bomb", "fs_sight_bomb"),
     ("vs_sight", "fs_sight_ember"),
     ("vs_sight", "fs_sight_coast"),
     ("vs_sight", "fs_sight_scenery"),
@@ -118,6 +120,7 @@ impl Kind {
             Kind::Stars => 1200,
             Kind::Lanterns => 2 * 230,
             Kind::Burst => 1 + 96,
+            Kind::Bombs => 72,
             Kind::Arm => 26 + 1,
             _ => 1,
         }
@@ -1118,7 +1121,28 @@ fn comet(dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     }
 }
 
-/// A volcano on the horizon in eruption: a fountain of fire at its crater,
+/// How long since the volcano last burst out, seconds, and how hard, 0..1: now
+/// and then, never twice alike, and not before the last has fallen back.
+fn burst(t: f32, seed: f32) -> (f32, f32) {
+    const APART: f32 = 7.5;
+    const LATE: f32 = 3.8;
+    let of = |n: f32| {
+        let mut dice = Dice::new(u64::from(n.to_bits()) ^ (u64::from(seed.to_bits()) << 32));
+        let late = dice.range(0.0, LATE);
+        // Some only a cough.
+        let hard = dice.next();
+        (t - n * APART - late, 0.25 + 0.75 * hard)
+    };
+    let n = (t / APART).floor();
+    let (since, hard) = of(n);
+    if since >= 0.0 {
+        (since, hard)
+    } else {
+        of(n - 1.0)
+    }
+}
+
+/// A volcano on the horizon in eruption: bursts of fire from its crater,
 /// lava down its flanks, its ash lit from below, all of it in the sea.
 fn volcano(t: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let bearing = dice.range(0.1, 0.25) * dice.sign();
@@ -1134,13 +1158,25 @@ fn volcano(t: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
         0.0
     };
     let a = [bearing, half, height, t % 1000.0];
-    let b = [seed, 0.0, 0.0, 0.0];
+    let (since, hard) = burst(t, seed);
+    let b = [seed, since, hard, 0.0];
     let c = [flash, 0.10 + 0.1 * bolt.next(), 0.0, 0.0];
     let vent = height * 0.84;
+    // What a burst throws up, while any of it glows.
+    if since < 5.0
+        && let (Some(at), Some(up)) = (eye.toward(bearing, vent), eye.toward(bearing, vent + 0.1))
+    {
+        let scale = (up[1] - at[1]) / 0.1;
+        // (All of it within its area: `band`.)
+        let half = [0.2 * scale, 0.16 * scale];
+        if let Some(shape) = eye.shape(at, half, [at[0], at[1], scale, 0.0], b, [0.0; 4]) {
+            out.push((Kind::Bombs, shape));
+        }
+    }
     // Each from and to: radians from the crater, the sine of an elevation.
     for (kind, [x0, x1], [e0, e1]) in [
         (Kind::Glow, [-0.31, 0.31], [0.0, vent + 0.38]),
-        (Kind::Ash, [-0.12, 0.5], [vent - 0.02, vent + 0.43]),
+        (Kind::Ash, [-0.08, 0.48], [vent - 0.02, vent + 0.43]),
         (Kind::Volcano, [-half, half], [0.0, height]),
         (Kind::Ember, [-0.27, 0.27], [-0.2, 0.0]),
     ] {
@@ -2967,12 +3003,22 @@ pub fn landmark(thing: [f32; 4], i: usize, eye: &Eye) -> Option<Shape> {
 pub fn band(shapes: &[Shape; SHAPES], drawn: &[(usize, std::ops::Range<u32>)]) -> [f32; 2] {
     let (mut low, mut high) = (f32::MAX, f32::MIN);
     for (kind, range) in drawn {
-        // The stars, the farthest, are the first shape, and keep to it.
+        // The stars, the farthest, are the first shape, and keep to it; what
+        // a volcano throws up keeps to its own too.
         let stars = *kind == Kind::Stars as usize;
-        if !stars && (range.start >= MANY || !matches!(KINDS[*kind].0, "vs_sight" | "vs_bird")) {
+        let bombs = *kind == Kind::Bombs as usize;
+        if !(stars || bombs)
+            && (range.start >= MANY || !matches!(KINDS[*kind].0, "vs_sight" | "vs_bird"))
+        {
             return [0.0, 2.0];
         }
-        let range = if stars { 0..1 } else { range.clone() };
+        let range = if stars {
+            0..1
+        } else if bombs {
+            range.start / MANY..range.start / MANY + 1
+        } else {
+            range.clone()
+        };
         for shape in &shapes[range.start as usize..range.end as usize] {
             low = low.min(shape.area[1]);
             high = high.max(shape.area[3]);
@@ -3110,6 +3156,28 @@ mod tests {
         }
     }
 
+    /// Its bursts come one at a time, some way apart, and no two in a row are
+    /// as hard; the clock runs on between them.
+    #[test]
+    fn the_volcano_bursts_now_and_then() {
+        let mut starts: Vec<(f32, f32)> = Vec::new();
+        for i in 0..6000 {
+            let t = i as f32 * 0.02;
+            let (since, hard) = burst(t, 41.7);
+            assert!((0.0..12.0).contains(&since) && (0.25..=1.0).contains(&hard));
+            if starts
+                .last()
+                .is_none_or(|(at, _)| (t - since - at).abs() > 0.1)
+            {
+                starts.push((t - since, hard));
+            }
+        }
+        assert!((14..=18).contains(&starts.len()), "{}", starts.len());
+        for two in starts.windows(2) {
+            assert!(two[1].0 - two[0].0 > 3.5 && two[1].1 != two[0].1);
+        }
+    }
+
     #[test]
     fn strips_leave_out_only_what_is_past_the_rim() {
         let whole = Shape {
@@ -3162,6 +3230,7 @@ mod tests {
         for (kind, entry) in [
             (Kind::Comet, "fs_sight_comet"),
             (Kind::Burst, "fs_sight_burst"),
+            (Kind::Bombs, "fs_sight_bomb"),
             (Kind::Coast, "fs_sight_coast"),
             (Kind::Lighthouse, "fs_sight_lighthouse"),
             (Kind::Arm, "fs_sight_arm"),
