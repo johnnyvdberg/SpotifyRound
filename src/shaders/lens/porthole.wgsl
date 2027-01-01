@@ -559,14 +559,31 @@ fn glare_of(toward: f32) -> f32 {
     return four * four * four * two;
 }
 
+// A lighthouse's light on the sea as it goes round: how much of it `at` right
+// of and below its foot, radians, as the beam that comes this way points
+// `side` to the right and `toward` the ship. From so low the strip it lights
+// would be a line along the horizon till it passed: it is drawn as from
+// higher up, so it swings over the water from the one side to the other.
+fn beam_on_sea(at: vec2<f32>, side: f32, toward: f32) -> f32 {
+    let way_ = normalize(vec2<f32>(side, 0.75 * toward + 0.02));
+    let along = dot(at, way_);
+    let across = (at.x * way_.y - at.y * way_.x) / (0.010 + 0.17 * max(along, 0.0));
+    return exp(-across * across - 3.4 * abs(along)) * smoothstep(-0.02, 0.03, along) * smoothstep(0.02, 0.35, toward);
+}
+
 // Its light on the water, from which the waves send `reflects`: a broken
-// path under the lamp, and a sheen of the fog's.
+// path under the lamp, a sheen of the fog's, and the beams sweeping over it.
 fn beacon_on_sea(reflects: vec3<f32>, down: f32) -> vec3<f32> {
     let off = bearing(reflects) - u.beacon.x;
-    let glare = glare_of(u.beacon.w);
+    // It brightens as a beam comes round, and glares as it points here.
+    let comes = u.beacon.w * u.beacon.w;
+    let glare = glare_of(u.beacon.w) + 0.22 * comes * comes;
+    let turned = select(-1.0, 1.0, u.beacon.w > 0.0);
+    let swept = beam_on_sea(vec2<f32>(off, down), u.beacon.y * turned, abs(u.beacon.w))
+        * (0.45 + 1.1 * wave_tile(vec2<f32>(off * 2.2, down * 21.0) + u.wave_shift.zw).w);
     let path = exp(-off * off * 420.0) * exp(-down * 11.0) * (0.10 + 0.42 * glare);
     let sheen = exp(-abs(off) * 5.0 - down * 16.0) * (0.03 + 0.08 * glare);
-    return vec3<f32>(1.0, 0.88, 0.66) * (path + sheen) * u.beacon.z;
+    return vec3<f32>(1.0, 0.88, 0.66) * (path + sheen + 0.24 * swept) * u.beacon.z;
 }
 
 // The lightning at bearing `az` and elevation (its sine) `e`: the flash

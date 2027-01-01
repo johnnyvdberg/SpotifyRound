@@ -2448,6 +2448,7 @@ impl Porthole {
             stars: if wanted.stars { stars } else { 0.0 },
             sun,
             scenery: &scenery,
+            wave: wave.0,
         };
         let (shapes, surge) = {
             let _sights = tracing::trace_span!("porthole sights").entered();
@@ -3399,11 +3400,11 @@ mod tests {
         let only = std::env::var("LENS_STEPS").unwrap_or_default();
         let seed = 11;
         let mut scene = Porthole::new(&gpu).expect("a porthole");
-        let mut shoot = |name: String, stop: i64| {
+        let mut shoot = |name: String, clock: f64| {
             if !only.split('|').any(|w| name.contains(w)) {
                 return;
             }
-            let at = scene.seconds_for((stop as f64 + 0.5) * HOLD, seed);
+            let at = scene.seconds_for(clock, seed);
             let pixels = scene.frame_at(&gpu, at, seed);
             let mut took: Vec<f64> = (0..12)
                 .map(|k| {
@@ -3431,7 +3432,7 @@ mod tests {
                 for n in 0..2 {
                     if let Some(stop) = stops.next() {
                         let when = if night { "night" } else { "day" };
-                        shoot(format!("{coast:?} {when} {n}"), stop);
+                        shoot(format!("{coast:?} {when} {n}"), (stop as f64 + 0.5) * HOLD);
                     }
                 }
             }
@@ -3454,7 +3455,14 @@ mod tests {
                         })
             });
             if let Some(stop) = stop {
-                shoot(format!("Lighthouse {condition:?}"), stop);
+                // As its beam comes round, over the ship and on.
+                let turned = ((stop as f64 + 0.5) * HOLD / 9.0).ceil();
+                for (k, turn) in [0.30, 0.40, 0.48, 0.58].into_iter().enumerate() {
+                    shoot(
+                        format!("Lighthouse {condition:?} {k}"),
+                        (turned + turn) * 9.0,
+                    );
+                }
             }
         }
     }

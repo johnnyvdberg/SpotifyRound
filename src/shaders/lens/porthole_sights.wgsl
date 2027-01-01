@@ -398,7 +398,9 @@ fn coast(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
             let shown = clamp(1.6 - tx / pixel, 0.0, 1.0);
             colour = mix(colour, vec3<f32>(0.9, 0.88, 0.84) * (shade * 0.8 + lit * 0.4), shown * step(top, e));
             top = max(top, tower * step(0.2, shown));
-            let blink = pow(0.5 + 0.5 * sin(s.b.z * 1.26), 12.0);
+            // It comes round, flares, and goes.
+            let turn = 0.5 + 0.5 * sin(s.b.z * 1.26);
+            let blink = pow(turn, 12.0) + 0.25 * turn * turn * turn;
             let ly = (e - tower) / pixel;
             lamps += vec3<f32>(1.0, 0.92, 0.7) * exp(-(tx * tx / (pixel * pixel) + ly * ly) * 0.4) * (0.4 + 3.0 * blink) * night;
         }
@@ -2652,6 +2654,23 @@ fn fs_sight_sweep(in: SightVarying) -> @location(0) vec4<f32> {
     return vec4<f32>(vec3<f32>(1.0, 0.92, 0.74) * (beam * 0.62 + glow) * end * s.b.y, 0.0);
 }
 
+// Its light on the sea as its beam comes round (`a`: its bearing, how far
+// under the horizon its foot is, which way the beam that comes this way
+// points, to the right and towards the ship; `b.x`: how much of it shows): a
+// streak that swings over the water. Only light.
+@fragment
+fn fs_sight_swept(in: SightVarying) -> @location(0) vec4<f32> {
+    let s = u.shapes[in.index];
+    let f = field_position(in.position.xy, u.frame);
+    let d = ray(f);
+    let w = glimmer(f);
+    let at = vec2<f32>(bearing(d) - s.a.x + 0.5 * w.x, -d.y - s.a.y + 0.25 * w.y);
+    // Less close by, where the waves it lights are too large to glitter.
+    let lit = beam_on_sea(at, s.a.z, s.a.w) * smoothstep(0.0, 0.01, -d.y) * (1.0 - 0.75 * smoothstep(0.18, 0.5, -d.y));
+    // Brightest on the faces of the waves; the rest spray and rain over them.
+    return vec4<f32>(vec3<f32>(1.0, 0.90, 0.68) * (lit * (0.08 + 0.62 * w.z * w.z) * s.b.x), 0.0);
+}
+
 // The lighthouse itself (`a`, `b` as its beams', and a seed): a white tower
 // banded red on a ragged rock, lit by its own lamp off the rain; the seas
 // bursting on it.
@@ -2736,7 +2755,7 @@ fn fs_sight_lighthouse(in: SightVarying) -> @location(0) vec4<f32> {
         let white = mix(u.horizon.rgb, u.cloud_lit.rgb, 0.6);
         let seen_ = image + lying - image * lying;
         let lit = mix(mix(colour, u.water.rgb, 0.35), white, lying / max(seen_, 1e-3));
-        return (paint(lit, seen_, 0.12) + vec4<f32>(vec3<f32>(1.0, 0.85, 0.55) * light * (0.40 + 1.2 * blind) * ends, 0.0)) * s.b.y;
+        return (paint(lit, seen_, 0.12) + vec4<f32>(vec3<f32>(1.0, 0.85, 0.55) * light * (0.40 + 1.2 * blind + 0.45 * s.c.w * s.c.w * s.c.w * s.c.w) * ends, 0.0)) * s.b.y;
     }
     // Seas bursting up the rock, one after another, as rough as it is.
     var spray = 0.0;

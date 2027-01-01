@@ -57,6 +57,7 @@ pub enum Kind {
     Airship,
     Spout,
     Sweep,
+    Swept,
     Lighthouse,
     Ghost,
     Ship,
@@ -73,7 +74,7 @@ pub enum Kind {
 }
 
 /// Each kind's vertex and fragment entry points, in [`Kind`]'s order.
-pub const KINDS: [(&str, &str); 36] = [
+pub const KINDS: [(&str, &str); 37] = [
     ("vs_star", "fs_sight_star"),
     ("vs_sight", "fs_sight_comet"),
     ("vs_sight", "fs_sight_eclipse"),
@@ -97,6 +98,7 @@ pub const KINDS: [(&str, &str); 36] = [
     ("vs_sight", "fs_sight_airship"),
     ("vs_sight", "fs_sight_spout"),
     ("vs_sight", "fs_sight_sweep"),
+    ("vs_sight", "fs_sight_swept"),
     ("vs_sight", "fs_sight_lighthouse"),
     ("vs_sight", "fs_sight_ghost"),
     ("vs_sight", "fs_sight_ship"),
@@ -883,6 +885,8 @@ pub struct Look<'a> {
     pub stars: f32,
     pub sun: [f32; 3],
     pub scenery: &'a [[f32; 4]],
+    /// How high the wave over the glass stands on it, from y (`Params::green`).
+    pub wave: f32,
 }
 
 impl Planned {
@@ -935,7 +939,7 @@ impl Planned {
             Sight::Lanterns => lanterns(age, self.length, &mut dice, eye, out),
             Sight::Airship => airship(age, self.length, t, look.lamps, &mut dice, eye, out),
             Sight::Rocket => rocket(age, self.length, &mut dice, eye, out),
-            Sight::Lighthouse => lighthouse(age, self.length, t, &mut dice, eye, out),
+            Sight::Lighthouse => lighthouse(age, self.length, t, look.wave, &mut dice, eye, out),
             Sight::Kraken => kraken(age, self.length, &mut dice, eye, out),
             Sight::Fireball => fireball(age, &mut dice, eye, out),
         }
@@ -1502,12 +1506,44 @@ fn rocket(age: f32, length: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind
     }
 }
 
+/// What of the glass a lighthouse's beam lights on the sea: its `foot` its
+/// bearing and how far under the horizon, the beam pointing `side` to the
+/// right and `toward` the ship. The middle and half the size on the level
+/// glass, as `beam_on_sea` in the shader has it.
+fn swept(foot: [f32; 2], side: f32, toward: f32, eye: &Eye) -> Option<([f32; 2], [f32; 2])> {
+    let down = 0.75 * toward + 0.02;
+    let long = side.hypot(down);
+    let way = [side / long, down / long];
+    let mut low = [f32::MAX; 2];
+    let mut high = [f32::MIN; 2];
+    for k in 0..=12 {
+        let along = k as f32 * 0.07;
+        let wide = 1.8 * (0.010 + 0.17 * along);
+        for across in [-wide, wide] {
+            let right = along * way[0] + across * way[1];
+            let under = along * way[1] - across * way[0];
+            let at = (foot[1] + under).clamp(0.0, 0.7);
+            let bearing = (foot[0] + right).clamp(-0.8, 0.8);
+            if let Some(on) = eye.toward(bearing, -at) {
+                for i in 0..2 {
+                    low[i] = low[i].min(on[i].clamp(-1.1, 1.1));
+                    high[i] = high[i].max(on[i].clamp(-1.1, 1.1));
+                }
+            }
+        }
+    }
+    let half = [0.5 * (high[0] - low[0]), 0.5 * (high[1] - low[1])];
+    (half[0] > 0.0 && half[1] > 0.0)
+        .then_some(([0.5 * (low[0] + high[0]), 0.5 * (low[1] + high[1])], half))
+}
+
 /// A lighthouse on a rock, the seas breaking on it, its two beams going
 /// round through the rain.
 fn lighthouse(
     age: f32,
     length: f32,
     t: f32,
+    wave: f32,
     dice: &mut Dice,
     eye: &Eye,
     out: &mut Vec<(Kind, Shape)>,
@@ -1538,6 +1574,19 @@ fn lighthouse(
     let lamp = level[1] + 46.5 * k;
     if let Some(shape) = eye.shape([0.0, lamp], [1.12, tall * k], a, b, c) {
         out.push((Kind::Sweep, shape));
+    }
+    // The beam that comes this way on the water, and there alone.
+    let toward = turn.cos().abs();
+    let side = turn.sin() * turn.cos().signum();
+    let foot = [x.atan2(z), EYE / x.hypot(z)];
+    // A wave over the glass hides that sea.
+    let lit = shown * smooth(-0.35, -1.1, wave);
+    if let (true, Some((middle, half))) = (lit > 0.0, swept(foot, side, toward, eye)) {
+        let a = [foot[0], foot[1], side, toward];
+        let b = [lit, 0.0, 0.0, 0.0];
+        if let Some(shape) = eye.shape(middle, half, a, b, [0.0; 4]) {
+            out.push((Kind::Swept, shape));
+        }
     }
     // Its rock, a little of the sea and what bursts over it; and above that
     // only the tower: metres from the rock, and half the size.
@@ -3171,6 +3220,36 @@ mod tests {
         }
     }
 
+    /// The light a lighthouse throws on the sea goes round from the one side to
+    /// the other, and its shape on the glass holds it all.
+    #[test]
+    fn a_lighthouse_lights_the_sea_as_it_turns() {
+        let eye = Eye {
+            view: [1.0, 0.0, 1.0, 0.0],
+            haze: 0.0,
+            pixel: 1.0 / 540.0,
+        };
+        let foot = [0.1, 0.03];
+        let mut last = f32::MAX;
+        for k in 1..18 {
+            let turn = (90.0 - 10.0 * k as f32).to_radians();
+            let (side, toward) = (turn.sin(), turn.cos());
+            let (middle, half) = swept(foot, side, toward, &eye).unwrap();
+            // Further and further to the left.
+            assert!(middle[0] < last + 0.02, "{k}");
+            last = middle[0];
+            // Down the middle of it, all on the shape.
+            let long = side.hypot(0.75 * toward + 0.02);
+            for along in [0.05, 0.2, 0.35] {
+                let under = foot[1] + along * (0.75 * toward + 0.02) / long;
+                let on = eye.toward(foot[0] + along * side / long, -under).unwrap();
+                for i in 0..2 {
+                    assert!((on[i] - middle[i]).abs() < half[i] + 0.03, "{k} {along}");
+                }
+            }
+        }
+    }
+
     /// A rainbow and sunbeams never show together, however much does.
     #[test]
     fn one_light_at_a_time_fills_the_sky() {
@@ -3271,6 +3350,7 @@ mod tests {
             (Kind::Burst, "fs_sight_burst"),
             (Kind::Bombs, "fs_sight_bomb"),
             (Kind::Coast, "fs_sight_coast"),
+            (Kind::Swept, "fs_sight_swept"),
             (Kind::Lighthouse, "fs_sight_lighthouse"),
             (Kind::Arm, "fs_sight_arm"),
             (Kind::Streak, "fs_sight_streak"),

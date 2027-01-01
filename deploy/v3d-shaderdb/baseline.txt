@@ -1540,7 +1540,10 @@ Porthole fs_sight_spout #0       vs_sight       VS-bin    46   4     0   32    1
 Porthole fs_sight_sweep #0       fs_sight_sweep FS       116   4     0   59    18        0:0    0    2
 Porthole fs_sight_sweep #0       vs_sight       VS        49   4     0   32    11        0:0    0    1
 Porthole fs_sight_sweep #0       vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
-Porthole fs_sight_lighthouse #0  fs_sight_lighthouse FS       697   2     0  276    62        0:0    1   38
+Porthole fs_sight_swept #0       fs_sight_swept FS       167   4     0   78    19        0:0    0    8
+Porthole fs_sight_swept #0       vs_sight       VS        49   4     0   32    11        0:0    0    1
+Porthole fs_sight_swept #0       vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
+Porthole fs_sight_lighthouse #0  fs_sight_lighthouse FS       703   2     0  278    63        0:0    1   37
 Porthole fs_sight_lighthouse #0  vs_sight       VS        49   4     0   32    11        0:0    0    1
 Porthole fs_sight_lighthouse #0  vs_sight       VS-bin    46   4     0   32    10        0:0    0    0
 Porthole fs_sight_ghost #0       fs_sight_ghost FS       773   2     0  359    64        7:7    4   33
@@ -1654,7 +1657,7 @@ Porthole fs_sky #23 #0           vs_sky         VS-bin    82   4     0   40    1
 Porthole fs_drop #24 #0          fs_drop        FS       711   2     0  235    52        0:0    4   51
 Porthole fs_drop #24 #0          vs_drop        VS        52   4     0   30    17        0:0    0    1
 Porthole fs_drop #24 #0          vs_drop        VS-bin    47   4     0   27    14        0:0    0    0
-Porthole fs_sea #25 #0           fs_sea         FS       501   4     0  165    32        0:0    6   56
+Porthole fs_sea #25 #0           fs_sea         FS       440   2     0  177    40        0:0    4   17
 Porthole fs_sea #25 #0           vs_sea         VS        98   4     0   42    12        0:0    3    4
 Porthole fs_sea #25 #0           vs_sea         VS-bin    97   4     0   43    12        0:0    3    3
 Porthole fs_sky #26 #0           fs_sky         FS       367   4     0  125    24        0:0    5   22
