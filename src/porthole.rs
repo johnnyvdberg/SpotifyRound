@@ -36,6 +36,7 @@ pub const SHADER: &str = concat!(
 );
 
 mod passage;
+pub mod scene;
 pub mod settings;
 mod sights;
 use passage::Passage;
@@ -66,8 +67,8 @@ const LOGBOOK: usize = 40;
 /// The sun's angular radius as drawn (`sun.w` in the shader): larger than
 /// life, as the moon is.
 const SUN_RADIUS: f32 = 0.02;
-/// The baked texture: the cloud strip over 512 rows, the wave tile and
-/// the moon's face below, the Milky Way below them (`BAKE_SIZE` in the
+/// The baked texture: the cloud strip over 512 rows, the wave tile, the
+/// moon's face, the mist's and the rock's tiles below, the Milky Way below them (`BAKE_SIZE` in the
 /// shader).
 const BAKE: [u32; 2] = [1024, 1280];
 /// Where the noise the clouds are made of is baked before they are.
@@ -78,8 +79,9 @@ const STRIP: f32 = 1.9;
 /// The sky drawn ahead (`fs_heavens`), texel for texel the cloud strip's, and
 /// how many frames it is drawn over, a slice each.
 const HEAVENS: [u32; 2] = [BAKE[0], 512 + COAST_ROWS];
-/// Its last rows, which hold the stop's coast (`coast_ahead`).
-const COAST_ROWS: u32 = 128;
+/// Its last rows, which hold the stop's coast (`coast_ahead`), in two bands:
+/// as fine as the glass shows it.
+const COAST_ROWS: u32 = 320;
 const SLICES: u32 = 8;
 /// How many frames the cloud strip is baked over behind the mist, some
 /// columns each: fewer than the mist hides them for.
@@ -1662,8 +1664,8 @@ pub struct Porthole {
 }
 
 /// What is made ready for a stop is made for: the visit, the stop, and the
-/// time of day set, which gives it another hour and weather.
-type Stop = (u64, i64, Time);
+/// time of day and weather set, which give it another hour and weather.
+type Stop = (u64, i64, (Time, Option<Condition>));
 
 /// What of a stop's sky is drawn ahead of its frames.
 struct Sky {
@@ -1680,6 +1682,8 @@ struct Sky {
     /// How many slices of the heavens are drawn: [`SLICES`] and on, all of
     /// them, and the next to draw again is that less [`SLICES`].
     heavens: u32,
+    /// How often they were all drawn again: each time but a part of the coast.
+    rounds: u32,
     /// The voyage's clock at the last of them.
     clock: f64,
 }
@@ -1753,6 +1757,7 @@ impl Porthole {
                     ("fs_bake_mist", [512, 512, 256, 256]),
                     // Where the clouds are baked, from it, after it.
                     ("fs_bake_puffs", PUFFS),
+                    ("fs_bake_rock", [768, 512, 256, 256]),
                 ],
                 // The waves, less the copies round their edge.
                 tile: Some((1, [1, 513, 254, 254])),
@@ -1816,8 +1821,11 @@ impl Porthole {
     /// The condition of stop `stop` when the stops have the hours `hours`:
     /// on the voyage's own, [`Self::condition_of`]; at an hour that stands,
     /// those that suit it, each once before any again, in a new order every
-    /// round.
+    /// round; or the one set for all of them.
     fn condition_in(seed: u64, stop: i64, hours: Hours) -> Condition {
+        if let Some(weather) = hours.weather() {
+            return weather;
+        }
         if !hours.stands() {
             return Self::condition_of(seed, stop);
         }
@@ -1905,7 +1913,7 @@ impl Porthole {
         let drift = params.strip[0];
         let hidden = params.mist[3] >= 1.0;
         let first = self.sky.is_none();
-        let of = (seed, self.stop, self.settings.time);
+        let of = (seed, self.stop, self.settings.hours_by());
         let mut sky = self
             .sky
             .take()
@@ -1923,6 +1931,7 @@ impl Porthole {
                 sun: params.cloud_sun,
                 clouds: 0,
                 heavens: 0,
+                rounds: 0,
                 clock: self.clock,
             });
         params.bake[0] = -sky.at;
@@ -1932,12 +1941,13 @@ impl Porthole {
             let _bake = tracing::trace_span!("porthole bake").entered();
             params.strip[0] = 0.0;
             if first {
-                // The wave tile, the moon's face, the mist's billows and
-                // the Milky Way, which never change, the first time.
+                // The wave tile, the moon's face, the mist's billows, rock
+                // and the Milky Way, which never change, the first time.
                 self.lens.bake(gpu, bytemuck::bytes_of(params), 1);
                 self.lens.bake(gpu, bytemuck::bytes_of(params), 2);
                 self.lens.bake(gpu, bytemuck::bytes_of(params), 4);
                 self.lens.bake(gpu, bytemuck::bytes_of(params), 5);
+                self.lens.bake(gpu, bytemuck::bytes_of(params), 6);
                 // The Milky Way is dear to bake, so kept on disk.
                 self.lens
                     .bake_kept(gpu, bytemuck::bytes_of(params), 3, galaxy_file().as_deref());
@@ -1972,6 +1982,15 @@ impl Porthole {
             let shown = (drawn + 1) * CLOUD_SLICES / SLICES + 1;
             (sky.clouds >= shown.min(CLOUD_SLICES)).then_some(Some(drawn))
         };
+        // The coast changes slowly: once it is there, a part of it a round.
+        let parts = match self.coast {
+            Some(coast) if drawn >= SLICES && !self.passage.under_way() => coast.parts(),
+            _ => 1,
+        };
+        let part = (sky.rounds % parts, parts);
+        if slice == Some(Some(SLICES - 1)) {
+            sky.rounds = sky.rounds.wrapping_add(1);
+        }
         sky.heavens = match slice {
             Some(None) => SLICES,
             Some(Some(k)) if k + 1 == SLICES => SLICES,
@@ -2025,6 +2044,7 @@ impl Porthole {
                 variant: self.condition.index(),
                 slice,
                 below,
+                part: if slice.is_some() { part } else { (0, 1) },
             }),
             over: &over,
         };
@@ -2044,7 +2064,7 @@ impl Porthole {
             self.passage = Passage::none();
             self.skipped = 0.0;
             // Its stops are numbered anew, so what hour they have is too.
-            self.hours = Hours::new(self.settings.time);
+            self.hours = self.settings.hours();
             self.course = dice.range(0.0, 360.0);
             self.origin = [dice.range(-35.0, 35.0), dice.range(-170.0, 170.0)];
         }
@@ -2057,7 +2077,11 @@ impl Porthole {
             self.passage = Passage::none();
         }
         let clock = seconds + self.shift;
-        let here = (seed, (clock / HOLD).floor() as i64, self.settings.time);
+        let here = (
+            seed,
+            (clock / HOLD).floor() as i64,
+            self.settings.hours_by(),
+        );
         let drawn = self
             .sky
             .as_ref()
@@ -2303,7 +2327,9 @@ impl Porthole {
         let mut aurora = 0.0;
         let by = -(into - 0.5 * HOLD as f32) * SLIDES;
         match condition {
-            Condition::Landfall if self.coast.is_none() => {
+            Condition::Landfall
+                if self.coast.is_none() && self.settings.showings.land() != scene::Land::Open =>
+            {
                 scenery.push([
                     dice.range(-0.2, 0.25) + by,
                     dice.range(0.28, 0.45),
@@ -2623,13 +2649,13 @@ impl Porthole {
         let middle = middle_of(hours.of(stop));
         let (part, sun) = (part_of_day(middle), sun_at(middle).1);
         let planned = sights::plan(seed, stop, condition, part, sun, showings);
-        let coast = sights::coast_of(seed, stop, condition, &planned, showings.coasts());
+        let coast = sights::coast_of(seed, stop, condition, &planned, showings);
         (planned, coast)
     }
 
     /// Plan the sights of `stop`, `f` through the day, if they are not yet.
     fn plan(&mut self, seed: u64, stop: i64, f: f32) {
-        let of = (seed, stop, self.settings.time);
+        let of = (seed, stop, self.settings.hours_by());
         let comes = self.planned_for != Some(of);
         let replan = std::mem::take(&mut self.replan);
         if !comes && !replan {
@@ -2706,6 +2732,7 @@ impl Porthole {
                         let at = ((stop + k) as f64 * HOLD / DAY).rem_euclid(1.0) as f32;
                         format!("In about {hours} h · at {}", ship_time(at))
                     }
+                    None if self.settings.weather.is_some() => "Not in this scene".to_string(),
                     None => "Not in the days ahead".to_string(),
                 };
                 WeatherRow {
@@ -2910,8 +2937,12 @@ impl Porthole {
 
     /// Draw by `settings` from here on.
     fn go_by(&mut self, settings: Settings) {
-        if self.settings.time != settings.time {
-            self.hours = Hours::new(settings.time);
+        if self.settings.hours_by() != settings.hours_by() {
+            self.hours = settings.hours();
+        }
+        if self.settings.take != settings.take {
+            // Its first stop, from out of the mist.
+            self.pending = 1;
         }
         self.replan |= self.settings.showings != settings.showings;
         self.settings = settings;
@@ -3291,6 +3322,71 @@ mod tests {
                 *frame as f64 / 60.0
             );
         }
+    }
+
+    /// Every weather made a scene of, off a coast and with as much happening
+    /// as can be: each begins at a stop's start in its weather, and is drawn
+    /// with pipelines that are there. Prints what its frames take; with
+    /// `LENS_PREVIEW_DIR`, a picture of each.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn a_scene_of_every_weather() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let dir = std::env::var_os("LENS_PREVIEW_DIR").map(std::path::PathBuf::from);
+        let seed = 11;
+        let mut porthole = Porthole::new(&gpu).expect("a porthole");
+        let mut pages = scene::Pages::default();
+        let mut seconds = 0.0;
+        porthole.params(seconds, seed);
+        for (k, weather) in WEATHERS.iter().enumerate() {
+            let before = porthole.stop;
+            pages.scene.choose(1, k + 1);
+            pages.scene.choose(2, 2 + k % Coast::ALL.len());
+            pages.scene.choose(4, 3);
+            pages.show(true);
+            porthole.configure(&pages.drawn());
+            let mut took = Vec::new();
+            for frame in 0..220 {
+                // On through the stop by leaps, a few frames at each: the one
+                // after a leap draws the whole sky again.
+                let leap = frame >= 60 && frame % 4 == 0;
+                seconds += if leap { 2.2 } else { 1.0 / 60.0 };
+                let begun = std::time::Instant::now();
+                let mut params = porthole.params(seconds, seed);
+                porthole.draw(&gpu, &mut params, 0).expect("a frame");
+                gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+                assert_eq!(porthole.stop, before + 1);
+                assert_eq!(porthole.condition, weather.condition);
+                assert!(porthole.coast.is_some());
+                // The first ones draw the sky.
+                if frame >= 60 && !leap {
+                    took.push(begun.elapsed().as_secs_f64() * 1e3);
+                }
+                if let Some(dir) = dir.as_ref().filter(|_| frame == 130) {
+                    let path = dir.join(format!("scene-{k:02}.png"));
+                    let pixels = porthole.lens.read_back(&gpu, 0);
+                    let kind = image::ExtendedColorType::Rgba8;
+                    image::save_buffer(&path, &pixels, SIZE, SIZE, kind).expect("a picture");
+                }
+            }
+            took.sort_by(f64::total_cmp);
+            println!(
+                "{:6.2} ms at the most, {:5.2} ms at most of 19 in 20, {:5.2} ms mostly: {}, {} sights",
+                took[took.len() - 1],
+                took[took.len() * 19 / 20],
+                took[took.len() / 2],
+                weather.name,
+                porthole.planned.len()
+            );
+        }
+        assert_eq!(porthole.unmade, 0);
+        // Back to the voyage, at a new stop of its own.
+        let stop = porthole.stop;
+        pages.show(false);
+        porthole.configure(&pages.drawn());
+        porthole.params(seconds + 0.1, seed);
+        assert_eq!(porthole.stop, stop + 1);
+        assert_eq!(porthole.condition, Porthole::condition_of(seed, stop + 1));
     }
 
     /// Every coast by day and by night, and the lighthouse in a calm and a

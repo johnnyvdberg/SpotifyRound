@@ -96,6 +96,9 @@ pub struct Drawing {
     pub slice: Option<u32>,
     /// Which of `Ahead::below`, if any, is in its last rows.
     pub below: Option<usize>,
+    /// Which part of those rows, of how many as high as each other, is drawn
+    /// this time; the others stay as they were. `(0, 1)`: all of them.
+    pub part: (u32, u32),
 }
 
 struct Slices {
@@ -988,7 +991,9 @@ impl Lens {
                 pass.set_pipeline(&a.pipelines[drawing.variant]);
                 pass.draw(0..3, 0..1);
                 if let Some(below) = drawing.below {
-                    pass.set_scissor_rect(0, above, width, a.rows);
+                    let (part, of) = drawing.part;
+                    let high = a.rows / of;
+                    pass.set_scissor_rect(0, above + part * high, width, high);
                     pass.set_pipeline(&a.below[below]);
                     pass.draw(0..3, 0..1);
                 }
@@ -996,7 +1001,19 @@ impl Lens {
             if let Some(slice) = slice {
                 let mut to = a.texture.as_image_copy();
                 to.origin.x = slice * a.slice.width();
-                encoder.copy_texture_to_texture(a.slice.as_image_copy(), to, a.slice.size());
+                let mut from = a.slice.as_image_copy();
+                let above = a.texture.height() - a.rows;
+                let (part, of) = drawing.part;
+                let high = a.rows / of;
+                // What lies above those rows, and the part of them drawn.
+                for (row, rows) in [(0, above), (above + part * high, high)] {
+                    (from.origin.y, to.origin.y) = (row, row);
+                    let size = wgpu::Extent3d {
+                        height: rows,
+                        ..a.slice.size()
+                    };
+                    encoder.copy_texture_to_texture(from, to, size);
+                }
             }
         }
         if let Some(layer) = self

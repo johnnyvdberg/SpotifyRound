@@ -66,7 +66,8 @@ little else suits a storm.
 | Great | a total eclipse of the sun, the whole scene darkening under it; a great comet; a fireball lighting the sea; a rocket going up; fireworks over a harbour; hundreds of sky lanterns; an airship; a volcano erupting on the horizon; the sun's shafts through a storm; a double rainbow; a towering iceberg with an arch worn through it; a lighthouse in a storm; the Flying Dutchman; the kraken |
 
 A rainbow stands opposite the sun, and the window always faces it, so by rights none could be seen:
-the halo and sun dogs, which stand round it, are what a low sun shows. The double rainbow is a
+the halo and sun dogs, which stand round it, are what a low sun shows. Of these and the sun's
+shafts, which each fill the sky, there is one at a time. The double rainbow is a
 licence, taken only under storm cloud, where the sun is hidden.
 
 ## The barometer and the logbook
@@ -90,6 +91,24 @@ The barometer's third page. Each choice is taken up at once and kept in `porthol
 
 At an hour that is set, each stop plays the same hundred seconds of the day again
 (`porthole::settings::Hours`), under each weather that suits the hour in turn.
+
+## The scene creator
+
+The barometer's fourth page makes a scene to order. It is laid over the settings, which are not
+changed by it (`porthole::scene`), and lasts until *Back to the voyage* is tapped or the app starts
+again.
+
+| Choice | Options |
+| --- | --- |
+| Time | as saved, dawn, noon, evening, night |
+| Weather | any that comes, or one for every stop, at the hours it comes in |
+| Landscape | as saved, open sea, or one of the thirteen coasts, in any weather |
+| Events | none; mild: birds, sea life, ships, lighthouses and plays of light; all |
+| How often | against the settings: fewer, as saved, more, many; what is set to `off` stays off |
+
+A weather that does not come at the time picked moves the time, and the other way round leaves the
+weather open. A scene begins at a new stop, out of the mist. *Events* are the sights: a storm's own
+lightning and seas belong to its weather.
 
 ## How it is drawn
 
@@ -135,8 +154,9 @@ At an hour that is set, each stop plays the same hundred seconds of the day agai
   The view reads the layer once, only in the band of the glass the shapes are in, at the point the
   glass bends its pixel to, so drops refract the sights and the mist hides them. The landmarks on
   the horizon and their reflections are drawn this way too, and the coasts: white cliffs, a port
-  city, mountains, islands or a low shore with windmills, at about one stop in three in clear
-  weather (`sights::coast_of`), and at most landfalls. A coast is
+  city, mountains, islands, a low shore with windmills, sea stacks, a palm beach, a desert, an
+  old town on its hill, a wind farm or a castle, and a fjord or a glacier in the high latitudes, at about
+  one stop in three in clear weather (`sights::coast_of`), and at most landfalls. A coast is
   worked out ahead with the heavens, a slice a frame, into rows below theirs; the layer only reads
   it.
 

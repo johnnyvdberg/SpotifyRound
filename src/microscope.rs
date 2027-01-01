@@ -853,6 +853,7 @@ impl Microscope {
                 variant: usize::from(dark),
                 slice: None,
                 below: None,
+                part: (0, 1),
             }),
             ..Default::default()
         }

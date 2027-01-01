@@ -141,7 +141,7 @@ fn start(
             available: shared.idle_scenes.clone(),
             travel: shared.idle_travel.clone(),
             orders: shared.idle_orders.clone(),
-            settings: shared.porthole.clone(),
+            settings: shared.porthole_drawn.clone(),
             diagnose: shared.diagnose.clone(),
         },
     );
@@ -210,8 +210,9 @@ struct Shared {
     /// Orders from the solar tour's terminal, as page and row code, for the
     /// visualizer to hand its scene.
     idle_orders: Arc<std::sync::Mutex<Vec<(i32, i32)>>>,
-    /// The porthole's settings, which its page changes.
-    porthole: Arc<std::sync::Mutex<crate::porthole::settings::Settings>>,
+    /// What the porthole's pages set, and what it is drawn by for that.
+    porthole: Arc<std::sync::Mutex<crate::porthole::scene::Pages>>,
+    porthole_drawn: Arc<std::sync::Mutex<crate::porthole::settings::Settings>>,
     /// A diagnostic run asked for, for the visualizer to take up.
     diagnose: Arc<std::sync::Mutex<Option<crate::diagnostics::Request>>>,
 
@@ -1034,6 +1035,7 @@ impl Shared {
         model.idle.chosen = Some(first);
 
         let porthole = crate::porthole::settings::Settings::load(&settings.config_dir);
+        let porthole = crate::porthole::scene::Pages::new(porthole);
         Ok(Self {
             ui,
             benchmark,
@@ -1055,6 +1057,7 @@ impl Shared {
             idle_scenes: Arc::new(AtomicU64::new(0)),
             idle_travel: Arc::new(AtomicI64::new(0)),
             idle_orders: Arc::new(std::sync::Mutex::new(Vec::new())),
+            porthole_drawn: Arc::new(std::sync::Mutex::new(porthole.drawn())),
             porthole: Arc::new(std::sync::Mutex::new(porthole)),
             diagnose: Arc::new(std::sync::Mutex::new(None)),
             initial_auth,
@@ -1221,10 +1224,15 @@ impl Shared {
             });
         }
         {
-            let settings = self.porthole.clone();
+            let pages = self.porthole.clone();
+            let drawn = self.porthole_drawn.clone();
             let saving = Arc::new(std::sync::Mutex::new(()));
             let dir = self.settings.config_dir.clone();
-            let rows = settings.lock().unwrap_or_else(|e| e.into_inner()).rows();
+            let rows = pages
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .settings
+                .rows();
             window.set_porthole_settings(&rows);
             window
                 .global::<Idle>()
@@ -1233,23 +1241,59 @@ impl Shared {
                     else {
                         return;
                     };
-                    settings
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .choose(row, choice);
+                    {
+                        let mut pages = pages.lock().unwrap_or_else(|e| e.into_inner());
+                        pages.settings.choose(row, choice);
+                        *drawn.lock().unwrap_or_else(|e| e.into_inner()) = pages.drawn();
+                    }
                     // Written off this thread, which draws, and with the
-                    // settings free, which the visualizer reads every frame.
+                    // pages free for it.
                     // One at a time, each what they are by then, so the last
                     // written is the last chosen.
-                    let (settings, dir, saving) = (settings.clone(), dir.clone(), saving.clone());
+                    let (pages, dir, saving) = (pages.clone(), dir.clone(), saving.clone());
                     std::thread::spawn(move || {
                         let _one = saving.lock().unwrap_or_else(|e| e.into_inner());
-                        let now = settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        let now = pages
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .settings
+                            .clone();
                         if let Err(err) = now.save(&dir) {
                             tracing::warn!(%err, "saving the porthole's settings failed");
                         }
                     });
                 });
+        }
+        {
+            let pages = self.porthole.clone();
+            let ui = window.as_weak();
+            {
+                let pages = pages.lock().unwrap_or_else(|e| e.into_inner());
+                window.set_porthole_scene(&pages.scene.rows(), pages.showing());
+            }
+            window.global::<Idle>().on_choose_scene(move |row, choice| {
+                let (Ok(row), Ok(choice)) = (usize::try_from(row), usize::try_from(choice)) else {
+                    return;
+                };
+                let mut pages = pages.lock().unwrap_or_else(|e| e.into_inner());
+                pages.scene.choose(row, choice);
+                if let Some(window) = ui.upgrade() {
+                    window.set_porthole_scene(&pages.scene.rows(), pages.showing());
+                }
+            });
+        }
+        {
+            let pages = self.porthole.clone();
+            let drawn = self.porthole_drawn.clone();
+            let ui = window.as_weak();
+            window.global::<Idle>().on_show_scene(move |on| {
+                let mut pages = pages.lock().unwrap_or_else(|e| e.into_inner());
+                pages.show(on);
+                *drawn.lock().unwrap_or_else(|e| e.into_inner()) = pages.drawn();
+                if let Some(window) = ui.upgrade() {
+                    window.set_porthole_scene(&pages.scene.rows(), pages.showing());
+                }
+            });
         }
 
         // Wrapped once, so the renderer caches one image per render target

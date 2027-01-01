@@ -11,6 +11,7 @@
 use super::{
     Condition, DAWN, DUSK, EYE, HOLD, LENS, MIDDAY, MIST_IN, MIST_OUT, MORNING, NIGHT, SLIDES,
     SUN_RADIUS, WAY, direction, on_level, rolled, scale3,
+    scene::Land,
     settings::{Often, Showings},
 };
 use crate::lens::{Dice, smooth};
@@ -44,6 +45,7 @@ pub enum Kind {
     Glow,
     Ash,
     Volcano,
+    Bombs,
     Ember,
     Coast,
     Scenery,
@@ -71,7 +73,7 @@ pub enum Kind {
 }
 
 /// Each kind's vertex and fragment entry points, in [`Kind`]'s order.
-pub const KINDS: [(&str, &str); 35] = [
+pub const KINDS: [(&str, &str); 36] = [
     ("vs_star", "fs_sight_star"),
     ("vs_sight", "fs_sight_comet"),
     ("vs_sight", "fs_sight_eclipse"),
@@ -83,6 +85,7 @@ pub const KINDS: [(&str, &str); 35] = [
     ("vs_sight", "fs_sight_glow"),
     ("vs_sight", "fs_sight_ash"),
     ("vs_sight", "fs_sight_volcano"),
+    ("vs_bomb", "fs_sight_bomb"),
     ("vs_sight", "fs_sight_ember"),
     ("vs_sight", "fs_sight_coast"),
     ("vs_sight", "fs_sight_scenery"),
@@ -117,6 +120,7 @@ impl Kind {
             Kind::Stars => 1200,
             Kind::Lanterns => 2 * 230,
             Kind::Burst => 1 + 96,
+            Kind::Bombs => 72,
             Kind::Arm => 26 + 1,
             _ => 1,
         }
@@ -756,9 +760,17 @@ pub struct Planned {
 /// eclipse: in the window all through it.
 const ECLIPSED: std::ops::Range<f32> = 0.12..0.46;
 
+/// Whether `sight` is light all over the sky, of which there is one at a time:
+/// each covers most of the glass, and a rainbow stands across from the sun
+/// that the others are about.
+fn fills_the_sky(sight: Sight) -> bool {
+    matches!(sight, Sight::Sunbeams | Sight::Rainbow | Sight::SunDogs)
+}
+
 /// The sights of stop `stop` of the visit with `seed`, under `condition`
 /// at the part of the day `part`: two to four that suit it, the first in
-/// its first minute, no two big ones at once, all between the mists; and
+/// its first minute, no two big ones at once nor two that fill the sky, all
+/// between the mists; and
 /// on a moonlit night the glowing wake, all the stop.
 ///
 /// `sun` is how high the sun stands in the stop's middle, and `showings` how
@@ -771,6 +783,7 @@ pub fn plan(
     sun: f32,
     showings: &Showings,
 ) -> Vec<Planned> {
+    let pace = showings.pace().times();
     let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f));
     let suits = |a: &&About| a.conditions & (1 << condition as u16) != 0 && a.when & part != 0;
     let mut out = Vec::new();
@@ -778,7 +791,7 @@ pub fn plan(
     let mut filled = false;
     for about in ABOUT.iter().filter(suits) {
         if matches!(about.length, Lasts::Stop)
-            && dice.next() < showings.sight(about.sight).chance(about.weight)
+            && dice.next() < pace * showings.sight(about.sight).chance(about.weight)
         {
             if about.big && filled || about.sight == Sight::Eclipse && !ECLIPSED.contains(&sun) {
                 continue;
@@ -800,15 +813,18 @@ pub fn plan(
             continue;
         }
         let often = showings.sight(about.sight);
-        let chance = often.chance(seldom(about.sight));
-        if chance >= 1.0 || dice.next() < chance {
+        let chance = pace.max(1.0) * often.chance(seldom(about.sight));
+        if often != Often::Off && (chance >= 1.0 || dice.next() < chance) {
             suited.push((about, often.times() * about.weight));
         }
     }
-    let mut wanted = 2 + (dice.next() * 3.0) as usize;
+    let usual = 2 + (dice.next() * 3.0) as usize;
+    let mut wanted = (usual as f32 * pace).round() as usize;
+    let closer = pace.max(1.0);
     let close = HOLD as f32 - MIST_IN - 1.0;
-    let mut at = MIST_OUT + 1.0 + dice.range(0.0, 45.0);
+    let mut at = MIST_OUT + 1.0 + dice.range(0.0, 45.0) / closer;
     let mut big_until = 0.0f32;
+    let mut sky_until = 0.0f32;
     while wanted > 0 && !suited.is_empty() {
         // Weighted, without taking one twice.
         let total: f32 = suited.iter().map(|a| a.1).sum();
@@ -832,12 +848,18 @@ pub fn plan(
         if about.big {
             start = start.max(big_until);
         }
+        if fills_the_sky(about.sight) {
+            start = start.max(sky_until);
+        }
         let length = dice.range(shortest, longest).min(close - start);
         if length < shortest * if sailed { 1.0 } else { 0.5 } {
             continue;
         }
         if about.big {
             big_until = start + length;
+        }
+        if fills_the_sky(about.sight) {
+            sky_until = start + length;
         }
         out.push(Planned {
             sight: about.sight,
@@ -846,7 +868,7 @@ pub fn plan(
             seed: dice.next().to_bits() as u64 ^ stop as u64,
         });
         wanted -= 1;
-        at += dice.range(8.0, 30.0);
+        at += dice.range(8.0, 30.0) / closer;
     }
     out
 }
@@ -1114,7 +1136,28 @@ fn comet(dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     }
 }
 
-/// A volcano on the horizon in eruption: a fountain of fire at its crater,
+/// How long since the volcano last burst out, seconds, and how hard, 0..1: now
+/// and then, never twice alike, and not before the last has fallen back.
+fn burst(t: f32, seed: f32) -> (f32, f32) {
+    const APART: f32 = 7.5;
+    const LATE: f32 = 3.8;
+    let of = |n: f32| {
+        let mut dice = Dice::new(u64::from(n.to_bits()) ^ (u64::from(seed.to_bits()) << 32));
+        let late = dice.range(0.0, LATE);
+        // Some only a cough.
+        let hard = dice.next();
+        (t - n * APART - late, 0.25 + 0.75 * hard)
+    };
+    let n = (t / APART).floor();
+    let (since, hard) = of(n);
+    if since >= 0.0 {
+        (since, hard)
+    } else {
+        of(n - 1.0)
+    }
+}
+
+/// A volcano on the horizon in eruption: bursts of fire from its crater,
 /// lava down its flanks, its ash lit from below, all of it in the sea.
 fn volcano(t: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let bearing = dice.range(0.1, 0.25) * dice.sign();
@@ -1130,13 +1173,25 @@ fn volcano(t: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
         0.0
     };
     let a = [bearing, half, height, t % 1000.0];
-    let b = [seed, 0.0, 0.0, 0.0];
+    let (since, hard) = burst(t, seed);
+    let b = [seed, since, hard, 0.0];
     let c = [flash, 0.10 + 0.1 * bolt.next(), 0.0, 0.0];
     let vent = height * 0.84;
+    // What a burst throws up, while any of it glows.
+    if since < 5.0
+        && let (Some(at), Some(up)) = (eye.toward(bearing, vent), eye.toward(bearing, vent + 0.1))
+    {
+        let scale = (up[1] - at[1]) / 0.1;
+        // (All of it within its area: `band`.)
+        let half = [0.2 * scale, 0.16 * scale];
+        if let Some(shape) = eye.shape(at, half, [at[0], at[1], scale, 0.0], b, [0.0; 4]) {
+            out.push((Kind::Bombs, shape));
+        }
+    }
     // Each from and to: radians from the crater, the sine of an elevation.
     for (kind, [x0, x1], [e0, e1]) in [
         (Kind::Glow, [-0.31, 0.31], [0.0, vent + 0.38]),
-        (Kind::Ash, [-0.12, 0.5], [vent - 0.02, vent + 0.43]),
+        (Kind::Ash, [-0.08, 0.48], [vent - 0.02, vent + 0.43]),
         (Kind::Volcano, [-half, half], [0.0, height]),
         (Kind::Ember, [-0.27, 0.27], [-0.2, 0.0]),
     ] {
@@ -2699,12 +2754,20 @@ fn bottle(age: f32, length: f32, t: f32, dice: &mut Dice, eye: &Eye, out: &mut V
 }
 
 /// What draws each coast ahead, in [`Coast`]'s order.
-pub const COASTS: [&str; 5] = [
+pub const COASTS: [&str; 13] = [
     "fs_cliffs",
     "fs_port",
     "fs_mountains",
     "fs_islands",
     "fs_lowland",
+    "fs_fjord",
+    "fs_glacier",
+    "fs_stacks",
+    "fs_palms",
+    "fs_desert",
+    "fs_village",
+    "fs_turbines",
+    "fs_castle",
 ];
 
 /// The coasts that may lie along the horizon (`coast` in the shader).
@@ -2715,15 +2778,60 @@ pub enum Coast {
     Mountains,
     Islands,
     Lowland,
+    Fjord,
+    Glacier,
+    Stacks,
+    Palms,
+    Desert,
+    Village,
+    Turbines,
+    Castle,
 }
 
 impl Coast {
-    pub const ALL: [Self; 5] = [
+    /// Over how many rounds of the heavens it is drawn again ([`crate::lens::Drawing::part`]):
+    /// rock and ice only follow the light, what blinks or turns must keep up.
+    pub fn parts(self) -> u32 {
+        match self {
+            Self::Mountains
+            | Self::Fjord
+            | Self::Glacier
+            | Self::Stacks
+            | Self::Village
+            | Self::Castle => 4,
+            Self::Cliffs | Self::Port => 2,
+            _ => 1,
+        }
+    }
+
+    pub const ALL: [Self; 13] = [
         Self::Cliffs,
         Self::Port,
         Self::Mountains,
         Self::Islands,
         Self::Lowland,
+        Self::Fjord,
+        Self::Glacier,
+        Self::Stacks,
+        Self::Palms,
+        Self::Desert,
+        Self::Village,
+        Self::Turbines,
+        Self::Castle,
+    ];
+    /// Those of the open, mostly warm, seas: all but the ice.
+    const USUAL: [Self; 11] = [
+        Self::Cliffs,
+        Self::Port,
+        Self::Mountains,
+        Self::Islands,
+        Self::Lowland,
+        Self::Stacks,
+        Self::Palms,
+        Self::Desert,
+        Self::Village,
+        Self::Turbines,
+        Self::Castle,
     ];
 
     /// What the logbook calls it.
@@ -2734,6 +2842,14 @@ impl Coast {
             Self::Mountains => "Mountains over the horizon",
             Self::Islands => "Passing islands",
             Self::Lowland => "A low coast in sight",
+            Self::Fjord => "A fjord opening ahead",
+            Self::Glacier => "A glacier's front in sight",
+            Self::Stacks => "Sea stacks off a headland",
+            Self::Palms => "A palm beach in sight",
+            Self::Desert => "A desert shore, dunes behind it",
+            Self::Village => "An old town on its hill",
+            Self::Turbines => "A wind farm out at sea",
+            Self::Castle => "A castle on its headland",
         }
     }
 
@@ -2746,40 +2862,77 @@ impl Coast {
             Self::Mountains => [0.6, 0.95, 0.085, 0.13],
             Self::Islands => [0.55, 0.9, 0.04, 0.06],
             Self::Lowland => [0.4, 0.75, 0.04, 0.055],
+            Self::Fjord => [0.6, 0.95, 0.09, 0.13],
+            Self::Glacier => [0.55, 0.9, 0.05, 0.065],
+            Self::Stacks => [0.35, 0.5, 0.06, 0.085],
+            Self::Palms => [0.35, 0.65, 0.036, 0.048],
+            Self::Desert => [0.6, 0.95, 0.045, 0.062],
+            Self::Village => [0.28, 0.42, 0.065, 0.09],
+            Self::Turbines => [0.5, 0.85, 0.06, 0.08],
+            Self::Castle => [0.3, 0.45, 0.07, 0.095],
         }
     }
 }
 
+/// Whether `sight` stands where a coast would.
+pub fn on_the_horizon(sight: Sight) -> bool {
+    matches!(
+        sight,
+        Sight::Volcano | Sight::Fireworks | Sight::Lighthouse | Sight::IceTower
+    )
+}
+
 /// The coast on the horizon of stop `stop` under `condition`, if there is one:
 /// most stops are out of sight of land, and all in thick weather, or with
-/// something on the horizon already; `often` as set.
+/// something on the horizon already; as `showings` has it, which may name one.
 pub fn coast_of(
     seed: u64,
     stop: i64,
     condition: Condition,
     planned: &[Planned],
-    often: Often,
+    showings: &Showings,
 ) -> Option<Coast> {
+    match showings.land() {
+        Land::Saved => {}
+        Land::Open => return None,
+        Land::Coast(coast) => return Some(coast),
+    }
     let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0x9e6c_63d0_876a_3f6b));
     let (chance, kinds): (f32, &[Coast]) = match condition {
-        Condition::CalmDawn
-        | Condition::TradeWinds
-        | Condition::MoonlitNight
-        | Condition::Doldrums => (0.35, &Coast::ALL),
+        Condition::CalmDawn | Condition::TradeWinds | Condition::MoonlitNight => {
+            (0.35, &Coast::USUAL)
+        }
+        Condition::Doldrums => (
+            0.45,
+            &[Coast::Palms, Coast::Desert, Coast::Islands, Coast::Village],
+        ),
         // Then there always is land: an island (`landmark`), or this.
-        Condition::Landfall => (0.7, &Coast::ALL),
-        Condition::HighLatitude => (0.35, &[Coast::Mountains]),
-        Condition::StarryNight => (0.25, &[Coast::Port, Coast::Lowland, Coast::Islands]),
-        Condition::Thunderhead => (0.3, &[Coast::Islands, Coast::Lowland, Coast::Cliffs]),
+        Condition::Landfall => (0.7, &Coast::USUAL),
+        Condition::HighLatitude => (0.45, &[Coast::Mountains, Coast::Fjord, Coast::Glacier]),
+        Condition::StarryNight => (
+            0.25,
+            &[
+                Coast::Port,
+                Coast::Lowland,
+                Coast::Islands,
+                Coast::Village,
+                Coast::Castle,
+            ],
+        ),
+        Condition::Thunderhead => (
+            0.3,
+            &[
+                Coast::Islands,
+                Coast::Lowland,
+                Coast::Cliffs,
+                Coast::Stacks,
+                Coast::Palms,
+            ],
+        ),
         _ => return None,
     };
-    let taken = |p: &Planned| {
-        matches!(
-            p.sight,
-            Sight::Volcano | Sight::Fireworks | Sight::Lighthouse | Sight::IceTower
-        )
-    };
-    let there = dice.next() < often.chance(chance) && !planned.iter().any(taken);
+    let taken = planned.iter().any(|p| on_the_horizon(p.sight));
+    let there = dice.next() < showings.coasts().chance(chance) && !taken;
     there.then(|| kinds[(dice.next() * kinds.len() as f32) as usize % kinds.len()])
 }
 
@@ -2802,7 +2955,7 @@ pub fn coast(
     // Up to its top; its image, which fades, less far down.
     // (Mountains fill the width, so no higher than they are.)
     let (above, below) = match coast {
-        Coast::Mountains => (1.08, 0.45),
+        Coast::Mountains | Coast::Fjord => (1.08, 0.45),
         _ => (1.3, 0.75),
     };
     // What of it is ever in view: 30° either side, and as far as it drifts.
@@ -2865,12 +3018,22 @@ pub fn landmark(thing: [f32; 4], i: usize, eye: &Eye) -> Option<Shape> {
 pub fn band(shapes: &[Shape; SHAPES], drawn: &[(usize, std::ops::Range<u32>)]) -> [f32; 2] {
     let (mut low, mut high) = (f32::MAX, f32::MIN);
     for (kind, range) in drawn {
-        // The stars, the farthest, are the first shape, and keep to it.
+        // The stars, the farthest, are the first shape, and keep to it; what
+        // a volcano throws up keeps to its own too.
         let stars = *kind == Kind::Stars as usize;
-        if !stars && (range.start >= MANY || !matches!(KINDS[*kind].0, "vs_sight" | "vs_bird")) {
+        let bombs = *kind == Kind::Bombs as usize;
+        if !(stars || bombs)
+            && (range.start >= MANY || !matches!(KINDS[*kind].0, "vs_sight" | "vs_bird"))
+        {
             return [0.0, 2.0];
         }
-        let range = if stars { 0..1 } else { range.clone() };
+        let range = if stars {
+            0..1
+        } else if bombs {
+            range.start / MANY..range.start / MANY + 1
+        } else {
+            range.clone()
+        };
         for shape in &shapes[range.start as usize..range.end as usize] {
             low = low.min(shape.area[1]);
             high = high.max(shape.area[3]);
@@ -3008,6 +3171,52 @@ mod tests {
         }
     }
 
+    /// A rainbow and sunbeams never show together, however much does.
+    #[test]
+    fn one_light_at_a_time_fills_the_sky() {
+        let mut settings = crate::porthole::scene::Pages::default();
+        settings.scene.choose(4, 3);
+        settings.show(true);
+        let showings = settings.drawn().showings;
+        let mut seen = 0;
+        for stop in 0..400 {
+            for condition in [Condition::Squall, Condition::Thunderstorm, Condition::Snow] {
+                let plan = plan(7, stop, condition, DAYLIGHT, 0.2, &showings);
+                let sky: Vec<_> = plan.iter().filter(|p| fills_the_sky(p.sight)).collect();
+                seen += usize::from(sky.len() > 1);
+                for (i, a) in sky.iter().enumerate() {
+                    for b in &sky[..i] {
+                        assert!(a.start >= b.start + b.length || b.start >= a.start + a.length);
+                    }
+                }
+            }
+        }
+        // They do take turns.
+        assert!(seen > 0);
+    }
+
+    /// Its bursts come one at a time, some way apart, and no two in a row are
+    /// as hard; the clock runs on between them.
+    #[test]
+    fn the_volcano_bursts_now_and_then() {
+        let mut starts: Vec<(f32, f32)> = Vec::new();
+        for i in 0..6000 {
+            let t = i as f32 * 0.02;
+            let (since, hard) = burst(t, 41.7);
+            assert!((0.0..12.0).contains(&since) && (0.25..=1.0).contains(&hard));
+            if starts
+                .last()
+                .is_none_or(|(at, _)| (t - since - at).abs() > 0.1)
+            {
+                starts.push((t - since, hard));
+            }
+        }
+        assert!((14..=18).contains(&starts.len()), "{}", starts.len());
+        for two in starts.windows(2) {
+            assert!(two[1].0 - two[0].0 > 3.5 && two[1].1 != two[0].1);
+        }
+    }
+
     #[test]
     fn strips_leave_out_only_what_is_past_the_rim() {
         let whole = Shape {
@@ -3060,6 +3269,7 @@ mod tests {
         for (kind, entry) in [
             (Kind::Comet, "fs_sight_comet"),
             (Kind::Burst, "fs_sight_burst"),
+            (Kind::Bombs, "fs_sight_bomb"),
             (Kind::Coast, "fs_sight_coast"),
             (Kind::Lighthouse, "fs_sight_lighthouse"),
             (Kind::Arm, "fs_sight_arm"),

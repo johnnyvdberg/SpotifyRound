@@ -144,7 +144,11 @@ override EVENTS: u32 = 0u;
 const STRIP_ROWS: f32 = 512.0;
 // The heavens' rows: the strip's, and below them the coast's
 // (`porthole::HEAVENS`).
-const COAST_ROWS: f32 = 128.0;
+// The coast is longer than the texture is wide, so it lies there in two bands,
+// one below the other, which share a few columns.
+const COAST_ROWS: f32 = 320.0;
+const BAND_ROWS: f32 = 160.0;
+const BAND_SHARED: f32 = 4.0;
 const HEAVENS_ROWS: f32 = STRIP_ROWS + COAST_ROWS;
 const BAKE_SIZE: vec2<f32> = vec2<f32>(1024.0, 1280.0);
 // The wave tile's side in texels, its first row and column a copy of its
@@ -152,6 +156,10 @@ const BAKE_SIZE: vec2<f32> = vec2<f32>(1024.0, 1280.0);
 const TILE: f32 = 256.0;
 // The mist's billows, a tile as the waves' is: its corner.
 const MIST_AT: vec2<f32> = vec2<f32>(512.0, 512.0);
+const ROCK_AT: vec2<f32> = vec2<f32>(768.0, 512.0);
+// How many of its faces, and of its grains, the rock's tile is wide.
+const FACETS: f32 = 16.0;
+const GRAINS: f32 = 32.0;
 // The moon's face, baked beside the wave tile: its corner and side in texels.
 const MOON_AT: vec2<f32> = vec2<f32>(256.0, 512.0);
 const MOON_SIDE: f32 = 128.0;

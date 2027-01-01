@@ -78,7 +78,8 @@ the next sea or back (on the telescope to the next target, on the microscope to 
 next change of weather),
 and tap anywhere to fade back. A long press opens the dive's chart of its seas, the solar tour's
 ship's terminal, or the porthole's barometer, to sail into a weather, its
-logbook, and its settings: how much the HUD says, the time of day, and how often each sight shows.
+logbook, its settings: how much the HUD says, the time of day, and how often each sight shows, and its
+scene creator: a time, a weather, a coast and what happens there, to order.
 
 Right after start-up the scenes are still being built (on the Pi, a few seconds each). The one
 wanted is built first, and until it is ready the screen shows its picture from the chooser and says
