@@ -2448,6 +2448,7 @@ impl Porthole {
             stars: if wanted.stars { stars } else { 0.0 },
             sun,
             scenery: &scenery,
+            wave: wave.0,
         };
         let (shapes, surge) = {
             let _sights = tracing::trace_span!("porthole sights").entered();

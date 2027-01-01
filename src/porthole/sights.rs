@@ -885,6 +885,8 @@ pub struct Look<'a> {
     pub stars: f32,
     pub sun: [f32; 3],
     pub scenery: &'a [[f32; 4]],
+    /// How high the wave over the glass stands on it, from y (`Params::green`).
+    pub wave: f32,
 }
 
 impl Planned {
@@ -937,7 +939,7 @@ impl Planned {
             Sight::Lanterns => lanterns(age, self.length, &mut dice, eye, out),
             Sight::Airship => airship(age, self.length, t, look.lamps, &mut dice, eye, out),
             Sight::Rocket => rocket(age, self.length, &mut dice, eye, out),
-            Sight::Lighthouse => lighthouse(age, self.length, t, &mut dice, eye, out),
+            Sight::Lighthouse => lighthouse(age, self.length, t, look.wave, &mut dice, eye, out),
             Sight::Kraken => kraken(age, self.length, &mut dice, eye, out),
             Sight::Fireball => fireball(age, &mut dice, eye, out),
         }
@@ -1541,6 +1543,7 @@ fn lighthouse(
     age: f32,
     length: f32,
     t: f32,
+    wave: f32,
     dice: &mut Dice,
     eye: &Eye,
     out: &mut Vec<(Kind, Shape)>,
@@ -1576,9 +1579,11 @@ fn lighthouse(
     let toward = turn.cos().abs();
     let side = turn.sin() * turn.cos().signum();
     let foot = [x.atan2(z), EYE / x.hypot(z)];
-    if let Some((middle, half)) = swept(foot, side, toward, eye) {
+    // A wave over the glass hides that sea.
+    let lit = shown * smooth(-0.35, -1.1, wave);
+    if let (true, Some((middle, half))) = (lit > 0.0, swept(foot, side, toward, eye)) {
         let a = [foot[0], foot[1], side, toward];
-        let b = [shown, 0.0, 0.0, 0.0];
+        let b = [lit, 0.0, 0.0, 0.0];
         if let Some(shape) = eye.shape(middle, half, a, b, [0.0; 4]) {
             out.push((Kind::Swept, shape));
         }

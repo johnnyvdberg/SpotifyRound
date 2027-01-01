@@ -2665,7 +2665,8 @@ fn fs_sight_swept(in: SightVarying) -> @location(0) vec4<f32> {
     let d = ray(f);
     let w = glimmer(f);
     let at = vec2<f32>(bearing(d) - s.a.x + 0.5 * w.x, -d.y - s.a.y + 0.25 * w.y);
-    let lit = beam_on_sea(at, s.a.z, s.a.w) * smoothstep(0.0, 0.01, -d.y);
+    // Less close by, where the waves it lights are too large to glitter.
+    let lit = beam_on_sea(at, s.a.z, s.a.w) * smoothstep(0.0, 0.01, -d.y) * (1.0 - 0.75 * smoothstep(0.18, 0.5, -d.y));
     // Brightest on the faces of the waves; the rest spray and rain over them.
     return vec4<f32>(vec3<f32>(1.0, 0.90, 0.68) * (lit * (0.08 + 0.62 * w.z * w.z) * s.b.x), 0.0);
 }
