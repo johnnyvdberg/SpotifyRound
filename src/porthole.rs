@@ -476,6 +476,9 @@ struct Ride {
     line: f32,
     since: f32,
     drains: f32,
+    /// How far the seas have got up, 0 to 1, and whether they are getting up
+    /// (1) or lying down (0).
+    up: [f32; 2],
 }
 
 impl Ride {
@@ -517,6 +520,7 @@ impl Ride {
             line,
             since: hit,
             drains: smooth(0.0, 1.6, falls),
+            up: [1.0, 1.0],
         }
     }
 
@@ -545,14 +549,27 @@ impl Ride {
         (seas, eye, water, slope)
     }
 
-    /// The seas only so high, 0 (the flat sea) to 1, as the storm gets up or
-    /// dies down.
-    fn settle(&mut self, high: f32) {
-        for sea in &mut self.seas {
-            sea[3] *= high;
+    /// The seas only `much` up, 0 (the flat sea) to 1, as she sails into them
+    /// (`coming`) or out of them.
+    fn settle(&mut self, much: f32, coming: bool) {
+        self.up = [much, f32::from(u8::from(coming))];
+        let here = self.stands(0.0, 0.0);
+        self.eye = EYE + (self.eye - EYE) * here;
+        self.line = UNDER + (self.line - UNDER) * here;
+    }
+
+    /// How high the seas stand `x` metres along from the ship and `z` out, of
+    /// their height: what comes is far off and ahead first, and under her last
+    /// (`stands` in the shader).
+    fn stands(&self, x: f32, z: f32) -> f32 {
+        let [much, coming] = self.up;
+        let late = 0.7 * 12.0 / (12.0 + z) + 0.3 * (0.5 - 0.6 * x / (z + 3.0)).clamp(0.0, 1.0);
+        let come = |much: f32| smooth(0.0, 1.0, (much * 1.5 - late) / 0.5);
+        if coming > 0.5 {
+            come(much)
+        } else {
+            1.0 - come(1.0 - much)
         }
-        self.eye = EYE + (self.eye - EYE) * high;
-        self.line = UNDER + (self.line - UNDER) * high;
     }
 
     /// Which quads of the sheet (`vs_swell`) nearer ones hide, a bit each in
@@ -585,7 +602,7 @@ impl Ride {
                             height * there * Self::profile(a * x + b * z + phase)[0]
                         })
                         .sum();
-                    (sum - self.eye) / z
+                    (sum * self.stands(x, z) - self.eye) / z
                 })
                 .collect();
             (wide, high)
@@ -1875,6 +1892,16 @@ impl Air {
     }
 }
 
+/// How far the next weather's sky has come at a bearing and the sine of an
+/// elevation, as `front` (`turn.xy` of the uniforms) has it: `come` in the
+/// shader, but for its ragged edge.
+fn sky_come(front: [f32; 2], bearing: f32, elevation: f32) -> f32 {
+    let [much, soft] = front;
+    let up = (elevation.max(0.0) / STRIP_TOP).sqrt();
+    let late = (0.66 * up + 0.16 * (0.5 - 0.9 * bearing) + 0.07).clamp(0.0, 1.0);
+    smooth(0.0, 1.0, (much * (1.0 + soft) - late) / soft)
+}
+
 /// How many times the swell's tile the tile of its sets is.
 const SETS: f32 = 5.0;
 
@@ -2791,7 +2818,8 @@ impl Porthole {
                 // Heavy weather has an edge; fair weather melts into fair.
                 let edge = weather.overcast - beside.weather().overcast;
                 let soft = if edge.abs() > 0.3 { 0.4 } else { 1.6 };
-                front = [smooth(0.0, 0.95, over), soft];
+                // At an even pace, for all of the change to show.
+                front = [(over / 0.97).min(1.0), soft];
                 let (first, then) = if forward {
                     (tiles, theirs)
                 } else {
@@ -2816,7 +2844,17 @@ impl Porthole {
                 });
                 seas = [from.sea(), to.sea()];
                 come = over.powf(slow);
-                now = from.mix(to, air, sea);
+                let mut mixed = from.mix(to, air, sea);
+                // There is a path of light on the sea from when the sky it
+                // shines from is there.
+                let (bearing, elevation) = if sun_elevation > -0.03 {
+                    (sun_bearing, sun_elevation)
+                } else {
+                    (moon_bearing, moon_elevation)
+                };
+                let shines = sky_come(front, bearing, elevation.sin());
+                mixed.glint = mix3(from.glint, to.glint, shines);
+                now = mixed;
             }
         }
         let Air {
@@ -2840,7 +2878,7 @@ impl Porthole {
         };
 
         let ride = ride.map(|mut ride| {
-            ride.settle(near.keeps(Condition::towering));
+            ride.settle(near.keeps(Condition::towering), into < left);
             ride
         });
 
@@ -3083,6 +3121,7 @@ impl Porthole {
         // a flat sea.)
         let flat = near.keeps(|c| !c.towering());
         let heaves = seas.map(|sea| sea[3] * flat);
+        let up = ride.as_ref().map_or([0.0; 2], |r| r.up);
         let heave = heaves[0].max(heaves[1]);
         // Smoothed over as the mist comes, which hides what is small.
         let steep = |sea: [f32; 4]| {
@@ -3267,7 +3306,7 @@ impl Porthole {
             turn: [front[0], front[1], -1.0, now.banks],
             strips,
             next_sea: [next_steep[0], next_steep[1], seas[1][2], come],
-            heaves: [heaves[0], heaves[1], 0.0, 0.0],
+            heaves: [heaves[0], heaves[1], up[0], up[1]],
             sets: [sx, sz, 1.0 / (long * 3.0 * SETS), 0.0],
         }
     }
@@ -3993,6 +4032,44 @@ mod tests {
             assert!((over - over_on).abs() < 1e-3);
             // Off at the left, in at the right, out of sight between.
             assert!(before.slid() < -1.4 && after.slid() > 1.4);
+        }
+    }
+
+    /// The great seas are flat before they come and after they have gone, and
+    /// all there between; they come from afar and go from afar.
+    #[test]
+    fn great_seas_come_from_afar() {
+        let mut ride = Ride::at(700.0, Often::Normal);
+        let places = [(0.0, 0.2), (-20.0, 20.0), (20.0, 20.0), (0.0, 5000.0)];
+        for coming in [true, false] {
+            for (much, all) in [(0.0, 0.0), (1.0, 1.0)] {
+                ride.up = [much, f32::from(u8::from(coming))];
+                for (x, z) in places {
+                    assert!((ride.stands(x, z) - all).abs() < 1e-5, "{much} {x} {z}");
+                }
+            }
+        }
+        ride.up = [0.5, 1.0];
+        assert!(ride.stands(0.0, 500.0) > ride.stands(0.0, 5.0));
+        assert!(ride.stands(15.0, 20.0) > ride.stands(-15.0, 20.0));
+        ride.up = [0.5, 0.0];
+        assert!(ride.stands(0.0, 500.0) < ride.stands(0.0, 5.0));
+    }
+
+    /// The next sky is nowhere as a change begins and everywhere as it ends, on
+    /// the horizon ahead first.
+    #[test]
+    fn the_next_sky_comes_from_the_horizon() {
+        for soft in [0.4, 1.6] {
+            for bearing in [-0.6, 0.0, 0.6] {
+                for up in [0.0, 0.3, 0.9 * STRIP_TOP] {
+                    assert!(sky_come([0.0, soft], bearing, up) < 1e-6);
+                    assert!(sky_come([1.0, soft], bearing, up) > 0.999);
+                }
+            }
+            let half = |bearing, up| sky_come([0.4, soft], bearing, up);
+            assert!(half(0.0, 0.0) > half(0.0, 0.5));
+            assert!(half(0.6, 0.3) > half(-0.6, 0.3));
         }
     }
 

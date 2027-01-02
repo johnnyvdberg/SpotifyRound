@@ -115,7 +115,8 @@ struct Params {
     // strip, and how many columns on from the heavens' they lie.
     strips: vec4<f32>,
     // The next weather's sea as it comes: `waves.xy`, `foam.w`; how far it has
-    // come, 0 to 1. How far over the horizon the seas of each heave.
+    // come, 0 to 1. How far over the horizon the seas of each heave; how far a
+    // hurricane's have got up, and whether they come (1) or go (0).
     next_sea: vec4<f32>,
     heaves: vec4<f32>,
     // The sets the swell runs in: where their tile is, and tiles a metre.
@@ -1219,6 +1220,15 @@ struct Swell {
 const SWELL_ROWS: u32 = 96u;
 const SWELL_COLUMNS: u32 = 28u;
 
+// How high they stand `x` along from the ship and `z` out, of their height, as
+// she sails into them or out of them (`porthole::Ride::stands`).
+fn stands(x: f32, z: f32) -> f32 {
+    let late = 0.7 * 12.0 / (12.0 + z) + 0.3 * clamp(0.5 - 0.6 * x / (z + 3.0), 0.0, 1.0);
+    let much = select(1.0 - u.heaves.z, u.heaves.z, u.heaves.w > 0.5);
+    let come = smoothstep(0.0, 1.0, (much * 1.5 - late) / 0.5);
+    return select(1.0 - come, come, u.heaves.w > 0.5);
+}
+
 @vertex
 fn vs_swell(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Swell {
     let side = quad_corner(index);
@@ -1241,6 +1251,11 @@ fn vs_swell(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) 
         height += there * (w - 1.025);
         lean += s.xy * (there * w * cos(phase));
         highest += s.w;
+    }
+    if (TURNING) {
+        let up = stands(x, z);
+        height *= up;
+        lean *= up;
     }
     var at = vec3<f32>(x, height - u.swell[5].x, z);
     if (row > f32(SWELL_ROWS) - 0.5) {
