@@ -142,7 +142,11 @@ lightning and seas belong to its weather.
   or moon's glitter and, where it is steep enough for the weather, foam. It ends
   7 km off, where it curves away, short of where the haze would hide it on a clear day; the waves
   too small to draw there still tilt it, so it reflects the sky higher up and ends in a line. In a
-  fresh wind and up, the far seas heave over that line, the higher the harder it blows (`lumps`).
+  fresh wind and up, the far seas heave over that line, the higher the harder it blows (`lumps`):
+  the swell's own crests, a row 300 m off and two at 900 m, so they run as waves do and the near ones
+  fall astern faster. Where the waves are too small to draw, the sets they run in still show, as bands
+  of rougher water with the whitecaps in patches on them. The next weather's sea is sailed into: it is
+  on the horizon ahead first, comes nearer and passes (`sea_come`, in the turning pipelines alone).
 - **The glass.** The sea and the sky are drawn apart, each up to the horizon, and the window's
   rim over them as a thin ring. Raindrops, simulated on the CPU, are a quad each, the scene drawn
   again in it, bent and upside down. The rain's streaks and the snow's flakes are small quads too.

@@ -297,6 +297,9 @@ pub(crate) struct Params {
     hidden: [[u32; 4]; 21],
     turn: [f32; 4],
     strips: [f32; 4],
+    next_sea: [f32; 4],
+    heaves: [f32; 4],
+    sets: [f32; 4],
     shapes: [Shape; sights::SHAPES],
 }
 
@@ -1341,6 +1344,9 @@ struct Pipeline {
     /// Whether its weather is turning to the next or from the last: only then
     /// has it any of the blending.
     turning: bool,
+    /// Whether that one's sea has whitecaps, or crests on the horizon, where
+    /// its own has not.
+    rough: bool,
 }
 
 /// What a frame is made of, one over another in this order: the sea and the
@@ -1395,7 +1401,15 @@ impl Pipeline {
                     let misted = into <= MIST_OUT;
                     let turns = into < TURN || into > HOLD as f32 - TURN;
                     let aurora = stars && condition == Condition::HighLatitude;
-                    for (mist, turning) in [(false, false), (true, false), (false, true)] {
+                    for (mist, turning, rough) in [
+                        (false, false, false),
+                        (true, false, false),
+                        (false, true, false),
+                        (false, true, true),
+                    ] {
+                        if rough && !condition.roughens() {
+                            continue;
+                        }
                         if mist && !misted || turning && !turns {
                             continue;
                         }
@@ -1411,6 +1425,7 @@ impl Pipeline {
                                 mist,
                                 aurora,
                                 turning,
+                                rough,
                             };
                             if !out.contains(&p) {
                                 out.push(p);
@@ -1457,6 +1472,7 @@ impl Pipeline {
             p.condition == wanted.condition
                 && p.events == wanted.events
                 && p.turning == wanted.turning
+                && p.rough == wanted.rough
                 && p.sun >= wanted.sun
                 && p.moon >= wanted.moon
                 && p.stars >= wanted.stars
@@ -1507,6 +1523,7 @@ impl Pipeline {
             (self.events == 2, "green water"),
             (self.mist, "mist"),
             (self.turning, "turning"),
+            (self.rough, "rough"),
         ]
         .iter()
         .filter(|(shown, _)| *shown)
@@ -1538,9 +1555,17 @@ impl Pipeline {
             mist: false,
             aurora: false,
             turning: false,
+            rough: false,
         };
         let wet = Pipeline {
             drops: true,
+            ..self.glass()
+        };
+        // What of it turns is in the heavens, or its light's strength, but for
+        // the seas that stand against it.
+        let heaves = self.condition.heaves() || self.rough;
+        let sky = Pipeline {
+            turning: self.turning && heaves,
             ..self.glass()
         };
         // The sea glitters with whatever light there is, seen or not.
@@ -1552,15 +1577,7 @@ impl Pipeline {
         };
         [
             (!self.condition.towering(), Over::Sea, sea),
-            // (What of it turns is in the heavens, or its light's strength.)
-            (
-                true,
-                Over::Sky,
-                Pipeline {
-                    turning: false,
-                    ..self.glass()
-                },
-            ),
+            (true, Over::Sky, sky),
             (self.events == 1, Over::Bolts, any),
             (self.condition.towering(), Over::Swell, sea),
             (self.condition.weather().rain > 0.0, Over::Rain, any),
@@ -1576,7 +1593,7 @@ impl Pipeline {
         .collect()
     }
 
-    fn constants(self) -> [(&'static str, f64); 7] {
+    fn constants(self) -> [(&'static str, f64); 8] {
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         [
             ("CONDITION", self.condition.index() as f64),
@@ -1586,6 +1603,7 @@ impl Pipeline {
             ("DROPS", flag(self.drops)),
             ("EVENTS", self.events as f64),
             ("TURNING", flag(self.turning)),
+            ("ROUGH", flag(self.rough)),
         ]
     }
 }
@@ -1705,6 +1723,12 @@ impl Condition {
         self.weather().force >= 4 && !self.towering()
     }
 
+    /// Whether its sea lacks something of a rough one's that it has as it turns
+    /// to one or from one.
+    fn roughens(self) -> bool {
+        !self.towering() && !(self.heaves() && self.breaks())
+    }
+
     fn glows(self) -> bool {
         matches!(self, Condition::MoonlitNight | Condition::StarryNight)
     }
@@ -1814,6 +1838,21 @@ struct Air {
 }
 
 impl Air {
+    /// How steep its swell and its chop are, where they break and how far they
+    /// heave over the horizon. The tile's slopes are an eighth of its height's
+    /// over its side, and it holds about three crests: a wave's length is a
+    /// third of it; its rounded trains are gentler than their heights, so half
+    /// as steep again.
+    fn sea(&self) -> [f32; 4] {
+        let [swell, chop, long, short] = self.waves;
+        [
+            4.0 * swell / long,
+            4.0 * chop / short,
+            self.breaking,
+            self.heave,
+        ]
+    }
+
     /// It with `next`'s: `air` of that in the sky and the light, `sea` of it in
     /// the sea.
     fn mix(&self, next: &Self, air: f32, sea: f32) -> Self {
@@ -1836,23 +1875,30 @@ impl Air {
     }
 }
 
-/// Where the swell's tile and the chop's are, tiles the ship has sailed and the
-/// waves run since the clock began, for waves of a weather's lengths
-/// (`Weather::waves`).
-fn travelled(waves: [f32; 4], sea: f64) -> [f64; 4] {
+/// How many times the swell's tile the tile of its sets is.
+const SETS: f32 = 5.0;
+
+/// Where the swell's tile, the chop's and the sets' are, tiles the ship has
+/// sailed and the waves run since the clock began, for waves of a weather's
+/// lengths (`Weather::waves`).
+fn travelled(waves: [f32; 4], sea: f64) -> [f64; 6] {
     let [_, _, long, short] = waves.map(f64::from);
-    let of = |length: f64, angle: f64| {
-        // The ship's way, and deep-water waves' own speed.
-        let speed = (9.81 * length / std::f64::consts::TAU).sqrt() * sea;
+    // In tiles of `tile` metres, turned by `angle`, `runs` of the speed of
+    // deep-water waves of `length`.
+    let of = |length: f64, angle: f64, tile: f64, runs: f64| {
+        // The ship's way, and the waves'.
+        let speed = (9.81 * length / std::f64::consts::TAU).sqrt() * sea * runs;
         let (s, c) = angle.sin_cos();
         let x = f64::from(WAY) * sea + speed * 0.3;
         let z = -speed;
-        // In tiles, each three waves long (`waves` in the uniforms).
-        let tile = 3.0 * length;
         [(c * x + s * z) / tile, (-s * x + c * z) / tile]
     };
-    let [[a, b], [c, d]] = [of(long, 0.0), of(short, 0.9)];
-    [a, b, c, d]
+    // A tile is three waves long (`waves` in the uniforms); sets run at half
+    // their waves' speed.
+    let [a, b] = of(long, 0.0, 3.0 * long, 1.0);
+    let [c, d] = of(short, 0.9, 3.0 * short, 1.0);
+    let [e, f] = of(long, 0.0, 3.0 * long * f64::from(SETS), 0.5);
+    [a, b, c, d, e, f]
 }
 
 impl Light {
@@ -2013,7 +2059,7 @@ pub struct Porthole {
     soon: i64,
     /// How many whole tiles the next weather's waves are behind, for the change
     /// of stop under way: so that theirs come to lie on them the short way.
-    behind: Option<(i64, [f64; 4])>,
+    behind: Option<(i64, [f64; 6])>,
     /// How much of its snow falls.
     falls: f32,
     /// The voyage's clock and course, for the HUD.
@@ -2407,7 +2453,8 @@ impl Porthole {
             rounds: 0,
             clock: self.clock,
         });
-        if !hidden && sky.heavens >= SLICES && self.beside != Some(self.soon) {
+        // (Not while the strip they go in still shows the last stop's.)
+        if !hidden && sky.heavens >= SLICES && self.beside.is_none() {
             let columns = if self.passage.under_way() {
                 QUICKLY
             } else {
@@ -2692,7 +2739,12 @@ impl Porthole {
                 sees: weather.visibility.ln(),
                 smooth: weather.smooth.ln(),
                 waves: weather.waves,
-                breaking: weather.breaking.min(1.6),
+                // (Past the reach of any wave where none break.)
+                breaking: if condition.breaks() {
+                    weather.breaking.min(1.6)
+                } else {
+                    2.5
+                },
                 heave: if condition.heaves() {
                     0.0024 * (f32::from(weather.force) - 3.0).max(0.0)
                 } else {
@@ -2712,6 +2764,9 @@ impl Porthole {
         let mut tiles = travelled(weather.waves, sea);
         // How far the next weather's sky has come, and how soft its edge is.
         let mut front = [0.0, 1.0];
+        // The sea, the next one's, and how far that has come.
+        let mut seas = [now.sea(); 2];
+        let mut come = 0.0;
         match turning {
             None => self.behind = None,
             Some((side, over)) => {
@@ -2752,12 +2807,15 @@ impl Porthole {
                         let [one, other] = [weather, beside.weather()]
                             .map(|weather| travelled(weather.waves, middle));
                         let (first, then) = if forward { (one, other) } else { (other, one) };
-                        [0, 1, 2, 3].map(|i| (then[i] - first[i]).round())
+                        std::array::from_fn(|i| (then[i] - first[i]).round())
                     }
                 };
                 self.behind = Some((change, behind));
-                tiles = [0, 1, 2, 3]
-                    .map(|i| first[i] + (then[i] - behind[i] - first[i]) * f64::from(sea));
+                tiles = std::array::from_fn(|i| {
+                    first[i] + (then[i] - behind[i] - first[i]) * f64::from(sea)
+                });
+                seas = [from.sea(), to.sea()];
+                come = over.powf(slow);
                 now = from.mix(to, air, sea);
             }
         }
@@ -2825,8 +2883,8 @@ impl Porthole {
             self.glass.drops.clear();
         }
 
-        let [swell, chop, long, short] = now.waves;
-        let [bx, bz, cx, cz] = tiles.map(|t| t.rem_euclid(1.0) as f32);
+        let [_, _, long, short] = now.waves;
+        let [bx, bz, cx, cz, sx, sz] = tiles.map(|t| t.rem_euclid(1.0) as f32);
         // None while time rushes by: it would strobe.
         let gale = if condition.lightning() && !self.passage.rushing() {
             let mut gale = Gale::at(
@@ -2922,6 +2980,11 @@ impl Porthole {
             mist: misted,
             aurora: stars_shown && condition == Condition::HighLatitude,
             turning: turning.is_some(),
+            rough: condition.roughens()
+                && turning.is_some_and(|(side, _)| {
+                    let beside = if side > 0 { near.next } else { near.was };
+                    beside.heaves() || beside.breaks()
+                }),
         };
         self.falls = near.keeps(|c| c == Condition::Snow);
         self.pipeline = Pipeline::nearest(&self.pipelines, wanted).unwrap_or_else(|| {
@@ -3016,7 +3079,19 @@ impl Porthole {
         };
         // Foam is whiter than the sky it lies under.
         let foam = mix3(scale3(light.horizon, 1.7), light.cloud_lit, 0.3);
-        let heave = now.heave * near.keeps(Condition::heaves);
+        // (A hurricane's stand as a sheet of hills instead, which rises from
+        // a flat sea.)
+        let flat = near.keeps(|c| !c.towering());
+        let heaves = seas.map(|sea| sea[3] * flat);
+        let heave = heaves[0].max(heaves[1]);
+        // Smoothed over as the mist comes, which hides what is small.
+        let steep = |sea: [f32; 4]| {
+            [
+                sea[0] * (1.0 - 0.75 * weathered),
+                sea[1] * (1.0 - 0.9 * weathered),
+            ]
+        };
+        let [steep, next_steep] = seas.map(steep);
         let mut hidden = [[0; 4]; 21];
         let great_seas = ride.as_ref().map_or([[0.0; 4]; 6], |r| {
             let [a, b, c, d, e] = r.seas;
@@ -3125,26 +3200,10 @@ impl Porthole {
             bake: [0.0, 0.0, 0.0, sunny],
             bake_seed: [0.0; 4],
             cloud_sun: [0.0; 4],
-            // The tile's slopes are an eighth of its height's over its side,
-            // and it holds about three crests: a wave's length is a third of
-            // it; its rounded trains are gentler than their heights, so
-            // half as steep again.
-            waves: [
-                // Smoothed over as the mist comes, which hides what is small.
-                4.0 * swell / long * (1.0 - 0.75 * weathered),
-                4.0 * chop / short * (1.0 - 0.9 * weathered),
-                1.0 / (long * 3.0),
-                1.0 / (short * 3.0),
-            ],
+            waves: [steep[0], steep[1], 1.0 / (long * 3.0), 1.0 / (short * 3.0)],
             wave_shift: [bx, bz, cx, cz],
             glint: [glint[0], glint[1], glint[2], now.smooth.exp()],
-            foam: [
-                foam[0],
-                foam[1],
-                foam[2],
-                // (Past the reach of any wave as they stop breaking.)
-                now.breaking + 0.9 * (1.0 - near.keeps(Condition::breaks)),
-            ],
+            foam: [foam[0], foam[1], foam[2], seas[0][2]],
             rain: [
                 rain,
                 (sea % 1000.0) as f32,
@@ -3204,13 +3263,12 @@ impl Porthole {
             ],
             swell: great_seas,
             hidden,
-            turn: [
-                front[0],
-                front[1],
-                if stop % 2 == 0 { 1.0 } else { -1.0 },
-                now.banks,
-            ],
+            // (From ahead, to the right, as the sea does.)
+            turn: [front[0], front[1], -1.0, now.banks],
             strips,
+            next_sea: [next_steep[0], next_steep[1], seas[1][2], come],
+            heaves: [heaves[0], heaves[1], 0.0, 0.0],
+            sets: [sx, sz, 1.0 / (long * 3.0 * SETS), 0.0],
         }
     }
 
@@ -3874,6 +3932,8 @@ mod tests {
             assert_eq!(sliced.baked(next), BAKE[0]);
             let mut whole = Porthole::new(&gpu).expect("a porthole");
             whole.seconds_for(begins, seed);
+            // It has rained as long on both their glasses.
+            whole.arrived = Some(stop);
             whole.frame_at(&gpu, start + 15.0, seed);
             for into in [30.0, HOLD - 3.0] {
                 let a = sliced.frame_at(&gpu, start + into, seed);
@@ -3994,7 +4054,15 @@ mod tests {
                 .zip(&after)
                 .map(|(a, b)| u64::from(a.abs_diff(*b)))
                 .sum();
-            worst.push((apart as f64 / before.len() as f64, name.clone()));
+            let apart = apart as f64 / before.len() as f64;
+            worst.push((apart, name.clone()));
+            if let Some(dir) = dir.as_ref().filter(|_| apart > 0.5) {
+                for (which, pixels) in [("a", &before), ("b", &after)] {
+                    let kind = image::ExtendedColorType::Rgba8;
+                    let path = dir.join(format!("seam-{name}-{which}.png"));
+                    image::save_buffer(&path, pixels, SIZE, SIZE, kind).expect("a picture");
+                }
+            }
             if let Some(dir) = &dir {
                 let mut shoot = |name: String, at: f64| {
                     let pixels = scene.frame_at(&gpu, at, seed);
@@ -4027,7 +4095,7 @@ mod tests {
         let mut done: Vec<Condition> = Vec::new();
         for stop in 1..400 {
             let coming = Porthole::condition_of(seed, stop);
-            if done.contains(&coming) || done.len() == 6 {
+            if done.contains(&coming) || done.len() == 3 {
                 continue;
             }
             let stormy = coming.weather().rain > 0.0;
@@ -4035,18 +4103,18 @@ mod tests {
                 .iter()
                 .filter(|c| (c.weather().rain > 0.0) == stormy)
                 .count()
-                == 3
+                == 2
             {
                 continue;
             }
             done.push(coming);
             let mut scene = Porthole::new(&gpu).expect("a porthole");
             let change = scene.seconds_for(stop as f64 * HOLD, seed);
-            scene.frame_at(&gpu, change - 18.0, seed);
+            scene.frame_at(&gpu, change - 14.5, seed);
             let mut took = Vec::new();
-            for frame in 0..36 * 60 {
+            for frame in 0..31 * 60 {
                 let begun = std::time::Instant::now();
-                let at = frame as f64 / 60.0 - 18.0;
+                let at = frame as f64 / 60.0 - 14.5;
                 let mut params = scene.params(change + at, seed);
                 scene.draw(&gpu, &mut params, 0).expect("a frame");
                 gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
@@ -4069,10 +4137,10 @@ mod tests {
             };
             let going = Porthole::condition_of(seed, stop - 1);
             println!("{going:?} to {coming:?}");
-            println!("  before  {}", most(-17.4, -12.0));
+            println!("  before  {}", most(-13.9, -12.0));
             println!("  turning {}", most(-12.0, 12.0));
-            println!("  baking  {}", most(12.0, 14.5));
-            println!("  after   {}", most(14.5, 18.0));
+            println!("  baking  {}", most(12.0, 14.7));
+            println!("  after   {}", most(14.7, 16.5));
         }
     }
 

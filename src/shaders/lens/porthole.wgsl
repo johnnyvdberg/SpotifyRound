@@ -114,6 +114,12 @@ struct Params {
     // Where its clouds and the next one's are baked: the first row of each
     // strip, and how many columns on from the heavens' they lie.
     strips: vec4<f32>,
+    // The next weather's sea as it comes: `waves.xy`, `foam.w`; how far it has
+    // come, 0 to 1. How far over the horizon the seas of each heave.
+    next_sea: vec4<f32>,
+    heaves: vec4<f32>,
+    // The sets the swell runs in: where their tile is, and tiles a metre.
+    sets: vec4<f32>,
     // The shapes drawn into the sight layer (`porthole_sights.wgsl`).
     shapes: array<Shape, SHAPES>,
 };
@@ -159,6 +165,9 @@ override EVENTS: u32 = 0u;
 // settled, their clouds' strip starts at row `STRIP_ROW` (`porthole::Heaven`).
 override TURNING: bool = false;
 override BANKS: bool = false;
+// Whether the sea is turning to or from one with whitecaps, or with crests on
+// the horizon, that this weather's own has not.
+override ROUGH: bool = false;
 override STRIP_ROW: f32 = 0.0;
 // The strip's share of the baked texture's height.
 const STRIP_ROWS: f32 = 512.0;
@@ -239,13 +248,13 @@ fn glowing() -> bool {
 // a calm dawn's, fog's, the doldrums'. A starry night's is too, but without
 // its whitecaps the compiler finds it four threads, which run slower.
 fn calm() -> bool {
-    return CONDITION == 0 || CONDITION == 4 || CONDITION == 8;
+    return !ROUGH && (CONDITION == 0 || CONDITION == 4 || CONDITION == 8);
 }
 
 // Seas whose far crests stand over the horizon (`water.w`): those of a wind
 // of force 4 and up, but a hurricane's.
 fn heaving() -> bool {
-    return CONDITION == 1 || CONDITION == 2 || CONDITION == 3 || CONDITION == 6
+    return ROUGH || CONDITION == 1 || CONDITION == 2 || CONDITION == 3 || CONDITION == 6
         || CONDITION == 10 || CONDITION == 12 || CONDITION == 14;
 }
 
@@ -710,16 +719,34 @@ struct Sea {
 // How far off the sea ends, in metres, seen from the eye's 4 m over it.
 const SEA_ENDS: f32 = 7100.0;
 
+// How far the next weather's sea has come towards `d`, 0 to 1: the ship sails
+// into it, so it is there on the horizon ahead (to the right) first, comes
+// nearer and passes, and has the water under the glass astern last.
+fn sea_come(d: vec3<f32>) -> f32 {
+    const SOFT: f32 = 0.35;
+    let late = 0.85 * sqrt(max(-d.y, 0.0)) + 0.15 - 0.25 * d.x;
+    return smoothstep(0.0, 1.0, (u.next_sea.w * (1.05 + SOFT) - late) / SOFT);
+}
+
 // How far over the horizon the seas on it stand towards `d`, a sine: a rough
-// sea's far crests heave up against the sky (`water.w`, the highest).
+// sea's far crests heave up against the sky (`water.w`, the highest). They are
+// the swell's own, of the same tile as the water's: a row some way off and two
+// far off, half a wave apart, whichever stands highest. So they run as waves
+// do, and as the ship sails the near ones fall astern faster than the far.
 fn lumps(d: vec3<f32>) -> f32 {
-    let az = bearing(d);
-    let t = u.scene_look.w;
-    // Seas of a few unrelated lengths, passing through each other: where they
-    // meet they stand highest, with long low stretches between.
-    let seas = sin(az * 23.0 + t * 0.31) + 0.8 * sin(az * 41.0 - t * 0.37 + 1.3)
-        + 0.55 * sin(az * 71.0 + t * 0.52 + 4.1) + 0.3 * sin(az * 127.0 - t * 0.7 + 2.2);
-    return u.water.w * smoothstep(-2.2, 2.7, seas);
+    let far = d.xz * (900.0 * u.waves.z) + u.wave_shift.xy;
+    let near = crest_at(d.xz * (300.0 * u.waves.z) + u.wave_shift.xy);
+    let high = max(near, 0.85 * max(crest_at(far), crest_at(far + vec2<f32>(0.37, 0.167))));
+    var most = u.water.w;
+    if (TURNING) {
+        most = mix(u.heaves.x, u.heaves.y, sea_come(vec3<f32>(d.x, 0.0, d.z)));
+    }
+    return most * smoothstep(0.25, 0.95, high);
+}
+
+// (Of a smaller copy of the tile: a pixel there is some texels wide.)
+fn crest_at(at: vec2<f32>) -> f32 {
+    return textureSampleLevel(waves, repeating, at, 1.5).w;
 }
 
 // The sea at `d` (looking down): its waves, glitter where they catch the
@@ -750,7 +777,12 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
     let footprint = -reach * reach * u.optics.w;
     let far_big = exp(footprint * u.waves.z);
     let far_small = exp(footprint * u.waves.w);
-    let slope = big.xy * (u.waves.x * far_big) + rotate(small.xy, -0.9) * (u.waves.y * far_small) + lean;
+    // How steep the swell and the chop are, and where they break.
+    var steep = vec3<f32>(u.waves.xy, u.foam.w);
+    if (TURNING) {
+        steep = mix(steep, u.next_sea.xyz, sea_come(d));
+    }
+    let slope = big.xy * (steep.x * far_big) + rotate(small.xy, -0.9) * (steep.y * far_small) + lean;
     let n = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     var out: Sea;
     out.reflects = reflect(d, n);
@@ -758,7 +790,16 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
     // The waves too small to draw still tilt: of a rough sea far off, the
     // faces seen are those turned to the eye, which reflect the sky some way
     // up, and less of it. So it ends in a line under the paler sky.
-    let lost = u.waves.x * (1.0 - far_big) + u.waves.y * (1.0 - far_small);
+    var lost = steep.x * (1.0 - far_big) + steep.y * (1.0 - far_small);
+    // But the swell runs in sets, which show long after its waves do not: bands
+    // of rougher water and smoother, and the whitecaps in patches on them.
+    var far_foam = 0.0;
+    if (!calm() && !towering()) {
+        let sets = far_waves(at * u.sets.z + u.sets.xy, u.sets.z, reach).w;
+        let shown = exp(footprint * u.sets.z) * (1.0 - far_big);
+        lost *= 1.0 + shown * (1.6 * sets - 0.8);
+        far_foam = 0.3 * shown * smoothstep(0.0, 0.5, 1.6 * sets - steep.z);
+    }
     out.reflects.y += 0.7 * lost;
     out.strewn = 0.85 * min(lost * 5.0, 1.0);
     let cos_v = clamp(dot(-d, n) + 0.4 * lost, 0.0, 1.0);
@@ -787,7 +828,7 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
     var foam = 0.0;
     if (!calm()) {
         let crest = big.w * far_big + small.w * far_small * 0.6;
-        foam = smoothstep(0.0, 0.12, crest - u.foam.w) * (0.4 + 0.6 * small.z);
+        foam = smoothstep(0.0, 0.12, crest - steep.z) * (0.4 + 0.6 * small.z);
     }
     if (gale() && !towering()) {
         // Foam blown into long streaks down the wind, over the backs of
@@ -802,7 +843,7 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
             foam = max(foam, smoothstep(0.62, 0.8, streak.w) * smoothstep(0.3, 0.7, big.w) * 0.7 * clear);
         }
     }
-    out.foam = foam * far_big;
+    out.foam = foam * far_big + far_foam;
     if (towering()) {
         // Breaking along the top, tumbling down the face in rags, and left
         // behind in a lace drawn out down the wind.
