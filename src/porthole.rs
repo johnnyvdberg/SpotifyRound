@@ -1517,7 +1517,7 @@ impl Pipeline {
                             }
                         };
                         // (The rain comes in after its cloud.)
-                        if turning || mist || !condition.lightning() || condition.towering() {
+                        if turning || mist || !condition.lightning() {
                             add(false, 0);
                         }
                         if w.rain > 0.0 {
@@ -2621,15 +2621,7 @@ impl Porthole {
             self.bake_clouds(gpu, params, (seed, beside, by), BAKE[0]);
         }
         let clouds = self.baked(of);
-        // (Out of the stop beside it, whose sky it has in common with it at the
-        // change, it goes on as it is.)
-        let beside = self.beside;
-        let goes_on = |s: &Sky| s.of.0 == seed && s.of.2 == by && beside == Some(s.of.1);
-        let sky = self.sky.take().map(|s| {
-            let of = if goes_on(&s) { of } else { s.of };
-            Sky { of, ..s }
-        });
-        let mut sky = sky.filter(|s| s.of == of).unwrap_or(Sky {
+        let mut sky = self.sky.take().filter(|s| s.of == of).unwrap_or(Sky {
             of,
             heavens: 0,
             rounds: 0,
