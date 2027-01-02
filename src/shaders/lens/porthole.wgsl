@@ -181,13 +181,16 @@ const COAST_ROWS: f32 = 320.0;
 const BAND_ROWS: f32 = 160.0;
 const BAND_SHARED: f32 = 4.0;
 const HEAVENS_ROWS: f32 = STRIP_ROWS + COAST_ROWS;
-const BAKE_SIZE: vec2<f32> = vec2<f32>(1024.0, 1792.0);
+const BAKE_SIZE: vec2<f32> = vec2<f32>(1024.0, 2304.0);
 // The wave tile's side in texels, its first row and column a copy of its
 // last's neighbours, so it repeats without a seam.
 const TILE: f32 = 256.0;
 // The mist's billows, a tile as the waves' is: its corner.
 const MIST_AT: vec2<f32> = vec2<f32>(512.0, 512.0);
 const ROCK_AT: vec2<f32> = vec2<f32>(768.0, 512.0);
+// The land's heights, a tile of `LAND` texels: its corner.
+const LAND_AT: vec2<f32> = vec2<f32>(0.0, 1792.0);
+const LAND: f32 = 512.0;
 // How many of its faces, and of its grains, the rock's tile is wide.
 const FACETS: f32 = 16.0;
 const GRAINS: f32 = 32.0;
@@ -733,6 +736,9 @@ struct Sea {
     strewn: f32,
 };
 
+// How little of the chop shows where the swell's sets do instead.
+const SETS_FROM: f32 = 0.02;
+
 // How far off the sea ends, in metres, seen from the eye's 4 m over it.
 const SEA_ENDS: f32 = 7100.0;
 
@@ -790,10 +796,17 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
     // square of the distance, looking along it) outgrows its waves, before
     // they would shimmer.
     let big = far_waves(at * u.waves.z + u.wave_shift.xy, u.waves.z, reach);
-    let small = far_waves(rotate(at, 0.9) * u.waves.w + u.wave_shift.zw, u.waves.w, reach);
     let footprint = -reach * reach * u.optics.w;
     let far_big = exp(footprint * u.waves.z);
     let far_small = exp(footprint * u.waves.w);
+    // Past where the chop shows, the sets the swell runs in are read in its
+    // place (below), so a pixel has only the two to read.
+    let sets = !calm() && !towering() && far_small < SETS_FROM;
+    var chop = vec3<f32>(rotate(at, 0.9) * u.waves.w + u.wave_shift.zw, u.waves.w);
+    if (sets) {
+        chop = vec3<f32>(at * u.sets.z + u.sets.xy, u.sets.z);
+    }
+    let small = far_waves(chop.xy, chop.z, reach);
     // How steep the swell and the chop are, and where they break.
     var steep = vec3<f32>(u.waves.xy, u.foam.w);
     if (TURNING) {
@@ -811,15 +824,14 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
     // But the swell runs in sets, which show long after its waves do not: bands
     // of rougher water and smoother, and the whitecaps in patches on them.
     var far_foam = 0.0;
-    if (!calm() && !towering()) {
-        let sets = far_waves(at * u.sets.z + u.sets.xy, u.sets.z, reach).w;
-        var shown = exp(footprint * u.sets.z) * (1.0 - far_big);
+    if (sets) {
+        var shown = exp(footprint * u.sets.z) * (1.0 - far_big) * (1.0 - far_small / SETS_FROM);
         if (TURNING) {
             // (A hurricane has none.)
             shown *= u.heaves.z;
         }
-        lost *= 1.0 + shown * (1.6 * sets - 0.8);
-        far_foam = 0.3 * shown * smoothstep(0.0, 0.5, 1.6 * sets - steep.z);
+        lost *= 1.0 + shown * (1.6 * small.w - 0.8);
+        far_foam = 0.3 * shown * smoothstep(0.0, 0.5, 1.6 * small.w - steep.z);
     }
     out.reflects.y += 0.7 * lost;
     out.strewn = 0.85 * min(lost * 5.0, 1.0);

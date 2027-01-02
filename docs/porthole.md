@@ -110,7 +110,7 @@ again.
 | --- | --- |
 | Time | as saved, dawn, noon, evening, night |
 | Weather | any that comes, or one for every stop, at the hours it comes in |
-| Landscape | as saved, open sea, or one of the thirteen coasts, in any weather |
+| Landscape | as saved, open sea, or one of the seventeen coasts, in any weather |
 | Events | none; mild: birds, sea life, ships, lighthouses and plays of light; all |
 | How often | against the settings: fewer, as saved, more, many; what is set to `off` stays off |
 
@@ -170,7 +170,11 @@ lightning and seas belong to its weather.
   the horizon and their reflections are drawn this way too, and the coasts: white cliffs, a port
   city, mountains, islands, a low shore with windmills, sea stacks, a palm beach, a desert, an
   old town on its hill, a wind farm or a castle, and a fjord or a glacier in the high latitudes, at about
-  one stop in three in clear weather (`sights::coast_of`), and at most landfalls. A coast is
+  one stop in three in clear weather (`sights::coast_of`), and at most landfalls. Snow peaks, a volcanic
+  island, limestone towers and red mesas are seen in the round (`terrain`): a map of worn mountains'
+  heights is baked once (`fs_bake_land`), a pixel looks in from the shore for the first land as high as
+  it, and that is lit as it slopes, in the shadow of what stands towards the lamp, paler the further
+  in. A coast is
   worked out ahead with the heavens, a slice a frame, into rows below theirs; the layer only reads
   it.
 

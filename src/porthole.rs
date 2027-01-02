@@ -70,7 +70,7 @@ const SUN_RADIUS: f32 = 0.02;
 /// The baked texture: the cloud strip over 512 rows, the wave tile, the
 /// moon's face, the mist's and the rock's tiles below, the Milky Way below them (`BAKE_SIZE` in the
 /// shader).
-const BAKE: [u32; 2] = [1024, 1792];
+const BAKE: [u32; 2] = [1024, 2304];
 /// The first row of each of its two cloud strips, for the even stops' clouds
 /// and the odd ones'.
 const STRIPS: [u32; 2] = [0, 1280];
@@ -2288,6 +2288,7 @@ impl Porthole {
                     ("fs_bake_puffs", PUFFS),
                     ("fs_bake_rock", [768, 512, 256, 256]),
                     ("fs_bake_clouds", [0, STRIPS[1], BAKE[0], 512]),
+                    ("fs_bake_land", [0, 1792, 512, 512]),
                 ],
                 // The waves, less the copies round their edge.
                 tile: Some((1, [1, 513, 254, 254])),
@@ -2565,9 +2566,9 @@ impl Porthole {
         let of = (seed, self.stop, by);
         if first {
             // The wave tile, the moon's face, the mist's billows, what clouds
-            // are made of, rock and the Milky Way, which never change, the
+            // are made of, rock, land and the Milky Way, which never change, the
             // first time. (What clouds are made of lies where they are baked.)
-            for part in [1, 2, 4, 5, 6] {
+            for part in [1, 2, 4, 5, 6, 8] {
                 self.lens.bake(gpu, bytemuck::bytes_of(params), part);
             }
             // The Milky Way is dear to bake, so kept on disk.
@@ -2580,7 +2581,15 @@ impl Porthole {
             self.bake_clouds(gpu, params, (seed, beside, by), BAKE[0]);
         }
         let clouds = self.baked(of);
-        let mut sky = self.sky.take().filter(|s| s.of == of).unwrap_or(Sky {
+        // (Out of the stop beside it, whose sky it has in common with it at the
+        // change, it goes on as it is.)
+        let beside = self.beside;
+        let goes_on = |s: &Sky| s.of.0 == seed && s.of.2 == by && beside == Some(s.of.1);
+        let sky = self.sky.take().map(|s| {
+            let of = if goes_on(&s) { of } else { s.of };
+            Sky { of, ..s }
+        });
+        let mut sky = sky.filter(|s| s.of == of).unwrap_or(Sky {
             of,
             heavens: 0,
             rounds: 0,

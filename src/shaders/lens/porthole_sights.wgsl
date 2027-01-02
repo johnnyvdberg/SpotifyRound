@@ -337,6 +337,197 @@ fn rubble(p: vec2<f32>, steep: f32, side: f32) -> f32 {
     return 1.1 * coarse + 0.9 * middle + 0.55 * fine;
 }
 
+// The heights of worn mountains, once: ridges on ridges, the finer the steeper
+// they stand, for the coasts that are seen in the round (`terrain`). Its
+// height, 0 to 1, how steep it is along and out, and how open (0.5 on a
+// slope, less in a gully, more on a ridge).
+@fragment
+fn fs_bake_land(in: Varying) -> @location(0) vec4<f32> {
+    let q = (in.position.xy - LAND_AT - 1.0) / (LAND - 2.0);
+    let e = 1.0 / (LAND - 2.0);
+    let h = land_height(q);
+    let dx = land_height(q + vec2<f32>(e, 0.0)) - land_height(q - vec2<f32>(e, 0.0));
+    let dz = land_height(q + vec2<f32>(0.0, e)) - land_height(q - vec2<f32>(0.0, e));
+    let w = 7.0 * e;
+    let about = 0.25 * (land_height(q + vec2<f32>(w, 0.0)) + land_height(q - vec2<f32>(w, 0.0))
+        + land_height(q + vec2<f32>(0.0, w)) + land_height(q - vec2<f32>(0.0, w)));
+    return vec4<f32>(h, dx / (2.0 * e), dz / (2.0 * e), clamp(0.5 + 6.0 * (h - about), 0.0, 1.0));
+}
+
+fn land_height(q: vec2<f32>) -> f32 {
+    // Bent, so no ridge runs straight.
+    let p = q + 0.11 * (vec2<f32>(tile_noise(q + 0.13, 4.0), tile_noise(q + 0.57, 4.0)) - 0.5)
+        + 0.03 * (vec2<f32>(tile_noise(q + 0.29, 13.0), tile_noise(q + 0.83, 13.0)) - 0.5);
+    var h = 0.0;
+    var size = 0.5;
+    var cells = 3.0;
+    var on = 1.0;
+    for (var k = 0; k < 7; k++) {
+        let n = 1.0 - abs(2.0 * tile_noise(p + 0.173 * f32(k), cells) - 1.0);
+        let ridge = n * n;
+        h += size * ridge * on;
+        // The small ridges are on the large ones, and the valleys smooth.
+        on = clamp(ridge * 1.7, 0.0, 1.0);
+        size *= 0.5;
+        cells *= 2.0;
+    }
+    return h;
+}
+
+fn land_tile(at: vec2<f32>) -> vec4<f32> {
+    let uv = (fract(at) * (LAND - 2.0) + 1.0 + LAND_AT) / BAKE_SIZE;
+    return textureSampleLevel(baked, baked_sampler, uv, 0.0);
+}
+
+// How high the land stands, of its height, at `o` radians along the coast and
+// `z` of the way in from the shore: `kind`, `sights::Coast`.
+fn land(s: Shape, kind: i32, o: f32, z: f32) -> f32 {
+    let n = s.b.x;
+    let x = o / s.a.y;
+    if (kind == 13) {
+        // Peaks: foothills, and the ranges rising behind them.
+        let t = land_tile(vec2<f32>(o * 1.35 + 7.0 * n, z * 0.62 + 3.0 * n)).x;
+        return (0.10 + 1.25 * t * smoothstep(-0.15, 0.75, z)) * smoothstep(1.0, 0.45, abs(x)) * smoothstep(0.0, 0.05, z);
+    }
+    if (kind == 14) {
+        // A volcano long asleep: its cone cut by gullies that run down from
+        // the crater's rim.
+        let p = vec2<f32>(x, (z - 0.5) * 1.5);
+        let r = length(p);
+        let t = land_tile(p / max(r, 0.02) * 0.62 + p * 0.45 + 5.0 * n);
+        let slope = pow(max(1.0 - r, 0.0), 1.75);
+        let cone = min(slope, 0.60 + 2.4 * r);
+        return cone * (0.62 + 0.75 * t.x * smoothstep(0.0, 0.3, r)) * smoothstep(1.0, 0.93, r);
+    }
+    if (kind == 15) {
+        // Limestone towers, each out of the water by itself.
+        let c = rock_tile(vec2<f32>(o * 21.0, z * 9.0) / FACETS + 3.0 * n);
+        let there = step(0.34, c.y) * smoothstep(1.0, 0.8, abs(x));
+        let t = land_tile(vec2<f32>(o * 5.0, z * 2.0) + n).x;
+        return there * (0.28 + 0.66 * c.x) * smoothstep(0.03, 0.22, c.z) * (0.82 + 0.4 * t);
+    }
+    // Tablelands: the plain, a bench, and what is left of the old level.
+    let t = land_tile(vec2<f32>(o * 0.85 + 7.0 * n, z * 0.42 + 2.0 * n));
+    let rim = t.x + 0.05 * (t.w - 0.5);
+    let high = 0.07 + 0.25 * t.x + 0.30 * smoothstep(0.27, 0.31, rim) + 0.42 * smoothstep(0.42, 0.455, rim);
+    return high * smoothstep(1.0, 0.82, abs(x)) * smoothstep(0.0, 0.08, z);
+}
+
+// A coast seen in the round, as `coast` has the others: from the shore in, the
+// first of the land that stands as high as the pixel looks; lit by the lamp as
+// it lies, in the shadow of what stands before that, and paler the further in.
+fn terrain(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
+    if (abs(o) >= s.a.y) {
+        return vec4<f32>(0.0);
+    }
+    // How deep the land is, in radians as it is wide; how much lower what is
+    // at its back looks.
+    const DEEP: f32 = 0.5;
+    const BACK: f32 = 0.5;
+    const STEPS: i32 = 32;
+    let pixel = u.frame.w * u.optics.x;
+    let tall = s.a.z;
+    let up = e / tall;
+    var z = 0.0;
+    var before = 0.0;
+    var best = -9.0;
+    var best_z = 0.0;
+    var found = false;
+    for (var k = 0; k < STEPS; k++) {
+        z = (f32(k) + 0.5) / f32(STEPS);
+        let over = land(s, kind, o, z) - up * (1.0 + BACK * z);
+        if (over > best) {
+            best = over;
+            best_z = z;
+        }
+        if (over > 0.0) {
+            found = true;
+            break;
+        }
+        before = z;
+    }
+    if (found) {
+        // To where it is met, between the last two.
+        var after = z;
+        for (var k = 0; k < 4; k++) {
+            z = 0.5 * (before + after);
+            if (land(s, kind, o, z) > up * (1.0 + BACK * z)) {
+                after = z;
+            } else {
+                before = z;
+            }
+        }
+        z = after;
+    } else {
+        z = best_z;
+    }
+    let shown = select(smoothstep(-1.2 * pixel, 0.0, best * tall), 1.0, found);
+    if (shown <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let h = land(s, kind, o, z);
+    let dx = 1.5 * pixel;
+    let dz = 0.006;
+    let along = (land(s, kind, o + dx, z) - land(s, kind, o - dx, z)) * tall / (2.0 * dx);
+    let inward = (land(s, kind, o, z + dz) - land(s, kind, o, z - dz)) * tall / (2.0 * dz * DEEP);
+    let normal = normalize(vec3<f32>(-along, 0.62, -inward));
+    let level_ = normal.y;
+    // The lamp, and the shadow of what stands towards it.
+    let lamp = u.light.xyz;
+    var hides = 0.0;
+    for (var k = 1; k <= 6; k++) {
+        let d = 0.011 * f32(k) * (1.0 + 0.25 * f32(k));
+        let there = land(s, kind, o + lamp.x * d, clamp(z + lamp.z * d / DEEP, 0.0, 1.0));
+        hides = max(hides, there - h - max(lamp.y, 0.03) * d / tall);
+    }
+    let direct = max(dot(normal, lamp), 0.0) * (1.0 - smoothstep(0.0, 0.10, hides)) * u.light.w;
+    let t = land_tile(vec2<f32>(o * 1.35 + 7.0 * s.b.x, z * 0.62 + 3.0 * s.b.x));
+    let side = sign(lamp.x - s.a.x);
+    let worn = rubble(vec2<f32>(o, e) / pixel, 1.6, side);
+    let coarse = grit(vec2<f32>(o * 70.0, h * 9.0 + z * 20.0));
+    // What the sky sheds on it: most on what is level and open.
+    var open_ = 0.55 + 0.45 * level_;
+    var ground: vec3<f32>;
+    if (kind == 13) {
+        open_ *= 0.55 + 0.9 * t.w;
+        let stone = mix(vec3<f32>(0.25, 0.24, 0.25), vec3<f32>(0.40, 0.36, 0.32), coarse) * (1.0 + 0.55 * worn);
+        let wood = mix(vec3<f32>(0.05, 0.09, 0.05), vec3<f32>(0.13, 0.17, 0.08), coarse);
+        ground = mix(wood, stone, smoothstep(0.16, 0.34, h + 0.12 * (coarse - 0.5) + 0.25 * (0.6 - level_)));
+        // Snow where it can lie, and lower down the gullies.
+        let line = select(0.44, 0.16, s.b.w > 0.5);
+        let lies = smoothstep(line - 0.08, line + 0.12, h + 0.16 * (0.5 - t.w) + 0.1 * (coarse - 0.5))
+            * smoothstep(0.40, 0.62, level_ + 0.22 * worn);
+        ground = mix(ground, vec3<f32>(0.90, 0.93, 0.98), lies);
+    } else if (kind == 14) {
+        let forest = mix(vec3<f32>(0.045, 0.10, 0.035), vec3<f32>(0.15, 0.23, 0.07), coarse * 0.6 + 0.5 * level_) * (1.0 + 0.5 * worn);
+        let lava = vec3<f32>(0.20, 0.15, 0.13) * (0.8 + 0.5 * coarse + 0.5 * worn);
+        ground = mix(forest, lava, max(smoothstep(0.52, 0.78, h + 0.15 * (coarse - 0.5)), smoothstep(0.50, 0.34, level_)));
+        ground = mix(vec3<f32>(0.62, 0.55, 0.42), ground, smoothstep(0.012, 0.03, h));
+    } else if (kind == 15) {
+        // Pale rock stained down its face; jungle on all it can hold to.
+        let stain = grit(vec2<f32>(o * 260.0, up * 2.2));
+        let stone = mix(vec3<f32>(0.34, 0.32, 0.28), vec3<f32>(0.70, 0.67, 0.59), smoothstep(0.25, 0.7, stain)) * (1.0 + 0.45 * worn);
+        let jungle = mix(vec3<f32>(0.05, 0.11, 0.04), vec3<f32>(0.16, 0.25, 0.08), coarse) * (1.0 + 0.5 * worn);
+        ground = mix(stone, jungle, smoothstep(0.30, 0.55, level_ + 0.35 * (coarse - 0.5) + 0.12 * up));
+        // Undercut by the sea.
+        open_ *= smoothstep(-0.02, 0.07, up);
+    } else {
+        // Beds of sandstone, each its own red, the hard ones standing out.
+        let bed = grit(vec2<f32>(o * 3.0 + 9.0, h * 34.0));
+        let thin = grit(vec2<f32>(o * 5.0, h * 95.0 + 4.0));
+        ground = mix(vec3<f32>(0.43, 0.17, 0.09), vec3<f32>(0.74, 0.43, 0.25), smoothstep(0.25, 0.75, bed)) * (0.82 + 0.36 * thin) * (1.0 + 0.45 * worn);
+        let scrub = smoothstep(0.72, 0.92, level_) * smoothstep(0.35, 0.65, coarse);
+        ground = mix(ground, vec3<f32>(0.34, 0.27, 0.15), 0.6 * scrub);
+    }
+    let lit = u.cloud_lit.rgb;
+    let shade = u.cloud_shade.rgb;
+    var colour = ground * (shade * 0.72 * open_ + lit * (0.14 * open_ + 0.95 * direct));
+    // Surf along its foot; and the haze, thicker low down and further in.
+    colour = mix(colour, lit * 0.7, 0.35 * smoothstep(1.6 * pixel, 0.3 * pixel, e));
+    let haze = clamp(0.6 * s.b.y * (0.75 + 0.95 * z) + 0.13 * z + 0.14 * exp(-up / 0.3), 0.0, 0.94);
+    return vec4<f32>(mix(colour, u.horizon.rgb, haze) * shown, shown);
+}
+
 // Land further off behind a coast, low and pale: how high it stands.
 fn hinterland(o: f32, n: f32) -> f32 {
     return 0.5 * grit(vec2<f32>(o * 7.0 + 31.0 * n, n)) + 0.3 * grit(vec2<f32>(o * 17.0, 9.0 * n)) + 0.12 * grit(vec2<f32>(o * 43.0, 3.0 * n));
@@ -1073,6 +1264,9 @@ fn coast_ahead(in: Varying, kind: i32) -> vec4<f32> {
     let long = 2.0 * BAKE_SIZE.x - BAND_SHARED;
     let along = (in.position.x + u.scene_look.x + band * (BAKE_SIZE.x - BAND_SHARED)) / long - 0.5;
     let up = 1.0 - (row - band * BAND_ROWS) / BAND_ROWS;
+    if (kind >= 13) {
+        return terrain(s, kind, s.c.z + along * s.c.w, up * s.a.w);
+    }
     return coast(s, kind, s.c.z + along * s.c.w, up * s.a.w);
 }
 
@@ -1139,6 +1333,26 @@ fn fs_turbines(in: Varying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_castle(in: Varying) -> @location(0) vec4<f32> {
     return coast_ahead(in, 12);
+}
+
+@fragment
+fn fs_peaks(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 13);
+}
+
+@fragment
+fn fs_volcanic(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 14);
+}
+
+@fragment
+fn fs_karst(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 15);
+}
+
+@fragment
+fn fs_mesas(in: Varying) -> @location(0) vec4<f32> {
+    return coast_ahead(in, 16);
 }
 
 // The coast at a pixel, or its image in the sea: broken into bands and drawn

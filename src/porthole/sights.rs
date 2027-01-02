@@ -2815,7 +2815,7 @@ fn bottle(age: f32, length: f32, t: f32, dice: &mut Dice, eye: &Eye, out: &mut V
 }
 
 /// What draws each coast ahead, in [`Coast`]'s order.
-pub const COASTS: [&str; 13] = [
+pub const COASTS: [&str; 17] = [
     "fs_cliffs",
     "fs_port",
     "fs_mountains",
@@ -2829,6 +2829,10 @@ pub const COASTS: [&str; 13] = [
     "fs_village",
     "fs_turbines",
     "fs_castle",
+    "fs_peaks",
+    "fs_volcanic",
+    "fs_karst",
+    "fs_mesas",
 ];
 
 /// The coasts that may lie along the horizon (`coast` in the shader).
@@ -2847,6 +2851,11 @@ pub enum Coast {
     Village,
     Turbines,
     Castle,
+    /// These are seen in the round, over a map of heights (`terrain`).
+    Peaks,
+    Volcanic,
+    Karst,
+    Mesas,
 }
 
 impl Coast {
@@ -2859,13 +2868,17 @@ impl Coast {
             | Self::Glacier
             | Self::Stacks
             | Self::Village
-            | Self::Castle => 4,
+            | Self::Castle
+            | Self::Peaks
+            | Self::Volcanic
+            | Self::Karst
+            | Self::Mesas => 4,
             Self::Cliffs | Self::Port => 2,
             _ => 1,
         }
     }
 
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 17] = [
         Self::Cliffs,
         Self::Port,
         Self::Mountains,
@@ -2879,9 +2892,13 @@ impl Coast {
         Self::Village,
         Self::Turbines,
         Self::Castle,
+        Self::Peaks,
+        Self::Volcanic,
+        Self::Karst,
+        Self::Mesas,
     ];
     /// Those of the open, mostly warm, seas: all but the ice.
-    const USUAL: [Self; 11] = [
+    const USUAL: [Self; 15] = [
         Self::Cliffs,
         Self::Port,
         Self::Mountains,
@@ -2893,6 +2910,10 @@ impl Coast {
         Self::Village,
         Self::Turbines,
         Self::Castle,
+        Self::Peaks,
+        Self::Volcanic,
+        Self::Karst,
+        Self::Mesas,
     ];
 
     /// What the logbook calls it.
@@ -2911,6 +2932,10 @@ impl Coast {
             Self::Village => "An old town on its hill",
             Self::Turbines => "A wind farm out at sea",
             Self::Castle => "A castle on its headland",
+            Self::Peaks => "Snow peaks over the horizon",
+            Self::Volcanic => "A volcanic island in sight",
+            Self::Karst => "Limestone towers in sight",
+            Self::Mesas => "Red tablelands in sight",
         }
     }
 
@@ -2931,6 +2956,10 @@ impl Coast {
             Self::Village => [0.28, 0.42, 0.065, 0.09],
             Self::Turbines => [0.5, 0.85, 0.06, 0.08],
             Self::Castle => [0.3, 0.45, 0.07, 0.095],
+            Self::Peaks => [0.6, 0.95, 0.1, 0.145],
+            Self::Volcanic => [0.34, 0.5, 0.085, 0.12],
+            Self::Karst => [0.45, 0.8, 0.065, 0.09],
+            Self::Mesas => [0.55, 0.9, 0.05, 0.072],
         }
     }
 }
@@ -2965,11 +2994,22 @@ pub fn coast_of(
         }
         Condition::Doldrums => (
             0.45,
-            &[Coast::Palms, Coast::Desert, Coast::Islands, Coast::Village],
+            &[
+                Coast::Palms,
+                Coast::Desert,
+                Coast::Islands,
+                Coast::Village,
+                Coast::Volcanic,
+                Coast::Karst,
+                Coast::Mesas,
+            ],
         ),
         // Then there always is land: an island (`landmark`), or this.
         Condition::Landfall => (0.7, &Coast::USUAL),
-        Condition::HighLatitude => (0.45, &[Coast::Mountains, Coast::Fjord, Coast::Glacier]),
+        Condition::HighLatitude => (
+            0.45,
+            &[Coast::Mountains, Coast::Fjord, Coast::Glacier, Coast::Peaks],
+        ),
         Condition::StarryNight => (
             0.25,
             &[
@@ -2978,6 +3018,8 @@ pub fn coast_of(
                 Coast::Islands,
                 Coast::Village,
                 Coast::Castle,
+                Coast::Volcanic,
+                Coast::Peaks,
             ],
         ),
         Condition::Thunderhead => (
@@ -2988,6 +3030,8 @@ pub fn coast_of(
                 Coast::Cliffs,
                 Coast::Stacks,
                 Coast::Palms,
+                Coast::Volcanic,
+                Coast::Karst,
             ],
         ),
         _ => return None,
@@ -3016,7 +3060,7 @@ pub fn coast(
     // Up to its top; its image, which fades, less far down.
     // (Mountains fill the width, so no higher than they are.)
     let (above, below) = match coast {
-        Coast::Mountains | Coast::Fjord => (1.08, 0.45),
+        Coast::Mountains | Coast::Fjord | Coast::Peaks => (1.08, 0.45),
         _ => (1.3, 0.75),
     };
     // What of it is ever in view: 30° either side, and as far as it drifts.
