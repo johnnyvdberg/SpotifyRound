@@ -77,6 +77,8 @@ struct StarVarying {
     @location(1) @interpolate(flat) light: vec4<f32>,
     // Where the heavens hold the clouds over it.
     @location(2) @interpolate(flat) behind: vec2<f32>,
+    // The point of the glass, as the bevel bends it.
+    @location(3) @interpolate(linear) bent: vec2<f32>,
 };
 
 // The `n`th of a row of numbers in 0..1 with nothing to do with each other
@@ -87,12 +89,12 @@ fn strewn(n: u32) -> f32 {
     return f32(((word >> 22u) ^ word) >> 8u) / 16777216.0;
 }
 
-// The stars, a quad each, no larger than it shows: strewn evenly over a
+// The stars, over the sky, a quad each, no larger than it shows: strewn evenly over a
 // stereographic map of the sky ahead, from the horizon to above the glass,
 // most of them faint. The moon hides those behind it.
 @vertex
 fn vs_star(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> StarVarying {
-    let n = (i % MANY) * 4u;
+    let n = i * 4u;
     let h = vec2<f32>(strewn(n), strewn(n + 1u));
     var g = vec2<f32>(strewn(n + 2u), strewn(n + 3u));
     // The tangent of half its angle from overhead.
@@ -128,16 +130,28 @@ fn vs_star(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> St
     let fall = 6.0 - 3.0 * much;
     let reach = sqrt(log(amount / 0.002) / fall);
     out.at = corner(v) * reach;
-    out.position = on_glass(q + out.at * size / (270.0 * u.optics.x * ahead));
+    out.bent = unlevel(q + out.at * size / (270.0 * u.optics.x * ahead));
+    // Where the bevel shows that (`part` undone).
+    var p = out.bent;
+    p = out.bent / (1.0 + 0.05 * smoothstep(BEVEL, 1.0, length(p)));
+    p = out.bent / (1.0 + 0.05 * smoothstep(BEVEL, 1.0, length(p)));
+    out.position = round_glass(p);
     out.light = vec4<f32>(tint * amount, fall);
     out.behind = in_heavens(d);
     return out;
 }
 
 @fragment
-fn fs_sight_star(in: StarVarying) -> @location(0) vec4<f32> {
-    let clear = textureSampleLevel(heavens, baked_sampler, in.behind, 0.0).a;
-    return vec4<f32>(in.light.rgb * (exp(-dot(in.at, in.at) * in.light.w) * clear), 0.0);
+fn fs_star(in: StarVarying) -> @location(0) vec4<f32> {
+    let sky = textureSampleLevel(heavens, baked_sampler, in.behind, 0.0);
+    let light = in.light.rgb * (exp(-dot(in.at, in.at) * in.light.w) * sky.a);
+    // What it adds to the sky there, which is encoded already, as a colour laid
+    // over it; less where a sight is before it.
+    let without = encode(sky.rgb).rgb;
+    let more = encode(sky.rgb + light).rgb - without;
+    let most = more / max(1.0 - without, vec3<f32>(1e-3));
+    let much = max(max(most.r, most.g), max(most.b, 1e-4));
+    return vec4<f32>(without + more / much, much * (1.0 - sight_at(in.bent).a));
 }
 
 // How much of what is beyond the clouds comes through them towards `d`, as of

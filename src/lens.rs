@@ -35,6 +35,7 @@ const SLOTS: usize = crate::visuals::SLOTS;
 const SIDES: u32 = 16;
 /// What a baked layer is kept in: linear light, soft or bright.
 const BAKE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm;
 
 /// `OUTSIDE` in `prelude.wgsl` as `encode` writes it: what the corners
 /// outside the polygon are cleared to.
@@ -135,6 +136,9 @@ pub struct Overlay<'a> {
     pub vertex: &'a str,
     pub entry: &'a str,
     pub blend: bool,
+    /// Whether it hides what is drawn after it and lies deeper (its vertices'
+    /// depth, 0 the nearest to 1), which then costs nothing.
+    pub hides: bool,
     pub constants: &'a [(&'a str, f64)],
 }
 
@@ -322,6 +326,10 @@ pub struct Lens {
     ahead: Option<Slices>,
     /// The overlay's pipelines.
     over: Vec<wgpu::RenderPipeline>,
+    /// How deep what is drawn lies, for overlays to hide others
+    /// ([`Overlay::hides`]): only while a frame is drawn, so it never leaves
+    /// the GPU's tiles.
+    depth: Option<wgpu::TextureView>,
 }
 
 impl Lens {
@@ -434,6 +442,7 @@ impl Lens {
                         fs: &str,
                         format: wgpu::TextureFormat,
                         blend: Option<wgpu::BlendState>,
+                        hides: Option<bool>,
                         constants: &[(&str, f64)]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -463,12 +472,21 @@ impl Lens {
                     },
                 }),
                 primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
+                depth_stencil: hides.map(|hides| wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(hides),
+                    // (The V3D's early test needs one direction all through.)
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: gpu.pipeline_cache(),
             })
         };
+        // Of a frame with overlays, everything is drawn with a depth.
+        let deep = (!overlays.is_empty()).then_some(false);
         let pipelines = variants
             .iter()
             .enumerate()
@@ -484,6 +502,7 @@ impl Lens {
                     "fs_main",
                     wgpu::TextureFormat::Rgba8Unorm,
                     None,
+                    deep,
                     constants,
                 )
             })
@@ -601,7 +620,7 @@ impl Lens {
                         format!("{label} bake")
                     };
                     (
-                        pipeline(&name, "vs_full", entry, BAKE_FORMAT, None, &[]),
+                        pipeline(&name, "vs_full", entry, BAKE_FORMAT, None, None, &[]),
                         rect,
                     )
                 })
@@ -697,6 +716,7 @@ impl Lens {
                         ahead.entry,
                         BAKE_FORMAT,
                         None,
+                        None,
                         constants,
                     )
                 })
@@ -706,7 +726,7 @@ impl Lens {
                 .iter()
                 .map(|entry| {
                     let name = format!("{label} {entry}");
-                    pipeline(&name, "vs_full", entry, BAKE_FORMAT, None, &[])
+                    pipeline(&name, "vs_full", entry, BAKE_FORMAT, None, None, &[])
                 })
                 .collect();
             Slices {
@@ -741,6 +761,7 @@ impl Lens {
                         entry,
                         BAKE_FORMAT,
                         Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        None,
                         constants,
                     )
                 })
@@ -796,6 +817,7 @@ impl Lens {
                             operation: wgpu::BlendOperation::Add,
                         },
                     }),
+                    Some(overlay.hides),
                     overlay.constants,
                 )
             })
@@ -806,6 +828,10 @@ impl Lens {
             &tile,
             drawn_ahead,
         );
+        let depth = deep.map(|_| {
+            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+            texture(label, [SIZE, SIZE], DEPTH, usage)
+        });
         let frames = (0..SLOTS)
             .map(|_| {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -840,6 +866,7 @@ impl Lens {
             layer,
             ahead,
             over,
+            depth,
         }
     }
 
@@ -1235,7 +1262,16 @@ impl Lens {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None,
+                depth_stencil_attachment: self.depth.as_ref().map(|view| {
+                    wgpu::RenderPassDepthStencilAttachment {
+                        view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
+                    }
+                }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,

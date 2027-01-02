@@ -145,8 +145,8 @@ lightning and seas belong to its weather.
   frame to a texel), and kept on disk under the user's cache directory, named for the shader that
   made it, so it is baked once per shader change rather than at every start
   (`SPOTIFY_ROUND_BAKE_CACHE=0` turns the keeping off).
-- **The stars.** 1,200 strewn over the sky ahead, a quad each, no larger than it shows, in the
-  sights' layer: under every sight, dimmed by the clouds before them, hidden by the moon.
+- **The stars.** 1,200 strewn over the sky ahead, a quad each, no larger than it shows, laid over
+  the sky: dimmed by the clouds before them, hidden by the moon and by every sight.
 - **The sea.** It is drawn in three strips, each by a pipeline with only what shows there (`ZONE`):
   far off, where its crests stand over the horizon and its sets show; near by, where the hull's wash
   is; and between. Each pixel's view ray meets the sea plane; two layers of a small repeating tile of
@@ -206,6 +206,9 @@ lightning and seas belong to its weather.
   drawn half as large first, and laid in the layer by one quad. The layer is
   only as high as the band its shapes are in needs (`sights::HEIGHTS`): to clear and keep all of it
   takes 2 ms.
+- **Nearest first.** A hurricane's great seas are drawn from the nearest out and the sky after
+  them, with a depth that never leaves the GPU's tiles, so what a sea hides is not worked out
+  (`lens::Overlay::hides`).
 - **Baked once.** The wave tile, the moon's face, the mist's billows and the Milky Way.
 
 What did not pay: branches round small parts of a pixel's work. Geometry that leaves the pixels out

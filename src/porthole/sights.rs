@@ -35,7 +35,6 @@ pub struct Shape {
 /// drawn, the farthest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
-    Stars,
     Comet,
     Eclipse,
     Fireball,
@@ -77,8 +76,7 @@ pub enum Kind {
 }
 
 /// Each kind's vertex and fragment entry points, in [`Kind`]'s order.
-pub const KINDS: [(&str, &str); 38] = [
-    ("vs_star", "fs_sight_star"),
+pub const KINDS: [(&str, &str); 37] = [
     ("vs_sight", "fs_sight_comet"),
     ("vs_sight", "fs_sight_eclipse"),
     ("vs_sight", "fs_sight_fireball"),
@@ -138,7 +136,6 @@ impl Kind {
     /// those made of many small ones, placed by their own vertex shaders.
     const fn quads(self) -> u32 {
         match self {
-            Kind::Stars => 1200,
             Kind::Lanterns => 2 * 230,
             Kind::Burst => 1 + 96,
             Kind::Bombs => 72,
@@ -906,8 +903,6 @@ pub fn plan(
 pub struct Look<'a> {
     pub clock: f64,
     pub lamps: f32,
-    /// How bright the stars are.
-    pub stars: f32,
     pub sun: [f32; 3],
     pub scenery: &'a [[f32; 4]],
     /// How high the wave over the glass stands on it, from y (`Params::green`).
@@ -1141,13 +1136,6 @@ fn strips(shape: Shape) -> impl Iterator<Item = Shape> {
         let area = [left.max(-wide), low, right.min(wide), high];
         (area[0] < area[2]).then_some(Shape { area, ..shape })
     })
-}
-
-/// The stars: all of the sky.
-pub fn stars(eye: &Eye) -> Option<(Kind, Shape)> {
-    let (middle, half) = above(0.0, eye)?;
-    let shape = eye.shape(middle, half, [0.0; 4], [0.0; 4], [0.0; 4])?;
-    Some((Kind::Stars, shape))
 }
 
 /// A great comet hanging over the sea, its tails streaming up away from the
@@ -3146,18 +3134,12 @@ pub fn landmark(thing: [f32; 4], i: usize, eye: &Eye) -> Option<Shape> {
 pub fn band(shapes: &[Shape; SHAPES], drawn: &[(usize, std::ops::Range<u32>)]) -> [f32; 2] {
     let (mut low, mut high) = (f32::MAX, f32::MIN);
     for (kind, range) in drawn {
-        // The stars, the farthest, are the first shape, and keep to it; what
-        // a volcano throws up keeps to its own too.
-        let stars = *kind == Kind::Stars as usize;
+        // What a volcano throws up keeps to its own.
         let bombs = *kind == Kind::Bombs as usize;
-        if !(stars || bombs)
-            && (range.start >= MANY || !matches!(KINDS[*kind].0, "vs_sight" | "vs_bird"))
-        {
+        if !bombs && (range.start >= MANY || !matches!(KINDS[*kind].0, "vs_sight" | "vs_bird")) {
             return [0.0, 2.0];
         }
-        let range = if stars {
-            0..1
-        } else if bombs {
+        let range = if bombs {
             range.start / MANY..range.start / MANY + 1
         } else {
             range.clone()
@@ -3451,11 +3433,6 @@ mod tests {
         ]);
         let [middle, half] = band(&some, &drawn);
         assert!((middle - half + 0.1).abs() < 1e-6 && (middle + half - 0.6).abs() < 1e-6);
-        let (stars, drawn) = sorted(vec![
-            (Kind::Bird, at(0.1, 0.6)),
-            (Kind::Stars, at(0.0, 1.0)),
-        ]);
-        assert_eq!(band(&stars, &drawn), [0.5, 0.5]);
         let (many, drawn) = sorted(vec![(Kind::Burst, at(0.1, 0.2))]);
         assert_eq!(band(&many, &drawn), [0.0, 2.0]);
     }

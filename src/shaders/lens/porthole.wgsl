@@ -570,7 +570,7 @@ fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
         if (MOON) {
             light += moon(p);
         }
-        // The stars are in the sights' layer (`vs_star`).
+        // The stars are laid over it (`vs_star`).
         if (stars_shown() && milky_way()) {
             light += galaxy(d) * u.moon_phase.w;
         }
@@ -598,11 +598,13 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
     let flat_ = sqrt(1.0 - e * e);
     let d = vec3<f32>(sin(az) * flat_, e, cos(az) * flat_);
     var col = gradient(d);
+    var low_sun = vec3<f32>(0.0);
     if (DUSK) {
+        low_sun = dusk_sky(az, e);
         let mu = max(dot(d, u.sun.xyz), 0.0);
         let glow = u.glow.rgb * vec3<f32>(1.0, 0.72, 0.42) * (0.30 * pow(mu, 12.0) + 0.9 * exp((mu - 1.0) * 90.0));
         let shafts = rays(az, e);
-        col = mix(col, (dusk_sky(az, e) + glow) * (1.0 + 0.34 * shafts), u.dusk.x);
+        col = mix(col, (low_sun + glow) * (1.0 + 0.34 * shafts), u.dusk.x);
         col += u.glow.rgb * (0.30 * max(shafts, 0.0) * u.dusk.x);
     }
     if (high_latitude() && u.scene_look.y > 0.0) {
@@ -638,11 +640,11 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
             let gold = mix(vec3<f32>(0.80, 0.30, 0.20), vec3<f32>(1.45, 0.62, 0.14), side);
             let red = mix(vec3<f32>(1.10, 0.20, 0.05), vec3<f32>(0.95, 0.12, 0.14), u.dusk.z) * (0.62 + 0.6 * side);
             let fire = mix(gold, red, down);
-            let ash = (vec3<f32>(0.10, 0.075, 0.14) + 0.30 * dusk_sky(az, e)) * (0.35 + 0.65 * exp(-max(-u.sun.y, 0.0) * 9.0));
+            let ash = (vec3<f32>(0.10, 0.075, 0.14) + 0.30 * low_sun) * (0.35 + 0.65 * exp(-max(-u.sun.y, 0.0) * 9.0));
             // (Its relief deeper than by day, the light lying across it.)
             let burning = ash * (c.z + c.y * 0.5) + fire * (lit * (0.72 * c.y * sqrt(c.y) + 0.16 * down * c.z + 0.25 * c.w));
             cloud = mix(cloud, burning, u.dusk.x);
-            far_off = mix(far_off, dusk_sky(az, 0.0), u.dusk.x);
+            far_off = mix(far_off, low_sun, u.dusk.x);
         }
         // Low clouds sink into the haze.
         cloud = mix(far_off, cloud, smoothstep(-0.01, 0.085, e));
@@ -659,7 +661,7 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
     // The haze thickens towards the horizon, to fog over everything.
     var haze = u.horizon.rgb;
     if (DUSK) {
-        haze = mix(haze, dusk_sky(az, e), u.dusk.x);
+        haze = mix(haze, low_sun, u.dusk.x);
         // At sunrise smoke lies on the sea, lit through.
         let smoke = exp(-e * 42.0) * (0.45 + 0.75 * noise(vec2<f32>(az * 9.0 - u.scene_look.w * 0.02, e * 34.0)));
         haze += vec3<f32>(0.20, 0.13, 0.08) * (smoke * u.dusk.x * (1.0 - u.dusk.y) * exp(-max(-u.sun.y, 0.0) * 12.0));
@@ -1144,7 +1146,12 @@ fn part(index: u32, i: u32, sea: bool) -> View {
         bends *= u.heaves.z;
     }
     let bent = p * (1.0 + bends * smoothstep(BEVEL, 1.0, length(p)));
-    return View(round_glass(p), bent, way(bent));
+    var at = round_glass(p);
+    if (towering() && !sea) {
+        // Behind the great seas, which are drawn first.
+        at.z = 1.0;
+    }
+    return View(at, bent, way(bent));
 }
 
 // Where the bevel begins, which bends the view a little outwards at the edge.
@@ -1437,7 +1444,9 @@ fn stands(x: f32, z: f32) -> f32 {
 }
 
 @vertex
-fn vs_swell(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Swell {
+fn vs_swell(@builtin(vertex_index) index: u32, @builtin(instance_index) nth: u32) -> Swell {
+    // The nearest first, so what they hide is not drawn.
+    let i = SWELL_ROWS * SWELL_COLUMNS - 1u - nth;
     let hidden = (u.hidden[i / 128u][(i / 32u) % 4u] >> (i % 32u)) & 1u;
     if (hidden == 1u) {
         var nothing: Swell;
@@ -1484,16 +1493,14 @@ fn vs_swell(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) 
         p.y = max(p.y, (u.green.x - SOLID_DOWN) * ahead);
     }
     let q = vec2<f32>(u.view.x * p.x - u.view.y * p.y, u.view.y * p.x + u.view.x * p.y);
-    out.position = vec4<f32>(q * u.frame.z / u.frame.xy, 0.0, ahead);
+    // As deep as its row is far.
+    out.position = vec4<f32>(q * u.frame.z / u.frame.xy, row / f32(SWELL_ROWS + 1u) * ahead, ahead);
     return out;
 }
 
 @fragment
 fn fs_swell(in: Swell) -> @location(0) vec4<f32> {
     let p = field_position(in.position.xy, u.frame);
-    if (dot(p, p) > 1.01) {
-        discard;
-    }
     let reach = length(in.at.xz);
     let water = water_at(normalize(in.at), in.at.xz, reach, in.lean.xy, in.lean.z);
     // So torn a sea mirrors no cloud: only how bright the sky is that way.
@@ -1517,6 +1524,19 @@ fn fs_swell(in: Swell) -> @location(0) vec4<f32> {
     // The wet glass dulls what is behind it.
     col = mix(col, u.horizon.rgb, 0.12 * u.rain.x);
     return encode(col);
+}
+
+// The corners past the glass, before those seas and nearer than they: for none of
+// them to be drawn there, without looking in each pixel.
+@vertex
+fn vs_corners(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> @builtin(position) vec4<f32> {
+    return round_glass(ring(index, i, 1.005, 1.5));
+}
+
+@fragment
+fn fs_corners() -> @location(0) vec4<f32> {
+    // (`lens::outside`.)
+    return encode(vec3<f32>(0.0021, 0.0021, 0.0030));
 }
 
 // A bolt of lightning over the sky (`porthole::PIECES` quads each): a
@@ -1641,6 +1661,8 @@ fn vs_bolt(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
     out.bright = bright * rises * (1.0 - tapers * t * t);
     let rolled = vec2<f32>(u.view.x * p.x - u.view.y * p.y, u.view.y * p.x + u.view.x * p.y);
     out.position = select(vec4<f32>(0.0), round_glass(rolled), bright > 0.004);
+    // Over the sky, but behind the great seas.
+    out.position.z = 0.995 * out.position.w;
     return out;
 }
 
@@ -1688,12 +1710,16 @@ fn view_at(bent: vec2<f32>, d: vec3<f32>, which: i32) -> vec3<f32> {
 // The sights over `col`, the sea and the sky, as field point `bent` shows
 // them: only the band they are in is read.
 fn sighted(col: vec3<f32>, bent: vec2<f32>) -> vec3<f32> {
+    let sight = sight_at(bent);
+    return col * (1.0 - sight.a) + sight.rgb;
+}
+
+fn sight_at(bent: vec2<f32>) -> vec4<f32> {
     if (abs(bent.y - u.mist_edge.y) < u.mist_edge.z) {
         let pixel = vec2<f32>(u.frame.x + bent.x * u.frame.z, u.frame.y - bent.y * u.frame.z);
-        let sight = textureSampleLevel(sights, baked_sampler, (pixel - vec2<f32>(0.0, u.layer.x)) / vec2<f32>(2.0 * u.frame.x, u.layer.y), 0.0);
-        return col * (1.0 - sight.a) + sight.rgb;
+        return textureSampleLevel(sights, baked_sampler, (pixel - vec2<f32>(0.0, u.layer.x)) / vec2<f32>(2.0 * u.frame.x, u.layer.y), 0.0);
     }
-    return col;
+    return vec4<f32>(0.0);
 }
 
 // A drop on the glass: a quad round it, drawn over the frame.

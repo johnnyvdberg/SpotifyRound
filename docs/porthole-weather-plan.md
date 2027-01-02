@@ -91,6 +91,23 @@ and hide nothing.
 adding up solid pixels; price it with what the sky's pixels cost. **Go on only if it saves 0.3 ms or more in
 one of the slowest views.** Otherwise write the figures here and stop.
 
+**Measured, 2027-01-02** (`e60478f`, with the sky, the waves or the sights left out in turn, and pictures
+that count what covers what; the benchmark's own voyage):
+
+| View | ms | sky drawn, of the glass | of it covered | waves drawn twice or more | may save, ms |
+| --- | --- | --- | --- | --- | --- |
+| Hurricane, wet glass, green water | 11.6 | 62 % | 2 % | 11.5 % | 0.8 |
+| Hurricane, wet glass, green water, changing | 11.3 | 67 % | 2 % | 12.4 % | 0.9 |
+| Hurricane, lightning, changing | 10.2 | 72 % | 22 % | 2.8 % | 0.7 |
+| High latitudes, mountains | 8.9 | 60 % | 8 % | | 0.25 |
+| High latitudes, the ice tower | 9.9 | 63 % | 7 % | | 0.2 |
+| Every other coast, ships, the lighthouse | 7.7 to 11.0 | 58 to 65 % | 0 to 4 % | | 0.15 at most |
+
+So step 2 pays and step 3 does not: **coasts and hulls are left as they are.** The same run found a sunset
+at 12.5 ms that the timing test did not have: reading the sights' layer over the whole sky, which the stars
+made as high as the glass, cost it 1 ms. The stars are laid over the sky as quads instead, and the test
+times both voyages.
+
 **Step 2: the great seas.** A 16-bit depth buffer in the view's pass, cleared at its start and never stored
 (`StoreOp::Discard`), so it stays in the GPU's tile memory. The swell is drawn first, writing depth, then
 the sky behind it.

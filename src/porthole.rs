@@ -1436,9 +1436,12 @@ enum Over {
     Far,
     Middle,
     Near,
-    Sky,
-    Bolts,
+    /// The corners past the glass, which the great seas are not to be in.
+    Corners,
     Swell,
+    Sky,
+    Stars,
+    Bolts,
     Rain,
     Flakes,
     Drops,
@@ -1451,6 +1454,8 @@ enum Over {
     Rim,
 }
 
+/// How many stars are strewn over the sky ahead (`vs_star`).
+const STARS: u32 = 1200;
 /// How many flakes of snow are in the air (`vs_flake`).
 const FLAKES: u32 = 4200;
 /// The cells `vs_rain` looks for a streak in, and the quads of a ring round
@@ -1679,9 +1684,13 @@ impl Pipeline {
             (!self.condition.towering(), Over::Far, sea),
             (!self.condition.towering(), Over::Middle, sea),
             (!self.condition.towering(), Over::Near, sea),
-            (true, Over::Sky, sky),
-            (self.events == 1, Over::Bolts, any),
+            // The great seas hide what is behind them: nearest first, the sky
+            // last (`Overlay::hides`).
+            (self.condition.towering(), Over::Corners, any),
             (self.condition.towering(), Over::Swell, sea),
+            (true, Over::Sky, sky),
+            (self.stars, Over::Stars, any),
+            (self.events == 1, Over::Bolts, any),
             (self.condition.weather().rain > 0.0, Over::Rain, any),
             (self.condition == Condition::Snow, Over::Flakes, any),
             (self.drops, Over::Drops, wet),
@@ -2358,6 +2367,8 @@ impl Porthole {
                 let (vertex, entry) = match what {
                     Over::Far | Over::Middle | Over::Near => ("vs_sea", "fs_sea"),
                     Over::Sky => ("vs_sky", "fs_sky"),
+                    Over::Stars => ("vs_star", "fs_star"),
+                    Over::Corners => ("vs_corners", "fs_corners"),
                     Over::Rim => ("vs_rim", "fs_rim"),
                     Over::Bolts => ("vs_bolt", "fs_bolt"),
                     Over::Swell => ("vs_swell", "fs_swell"),
@@ -2376,8 +2387,14 @@ impl Porthole {
                     // hurricane.
                     blend: !matches!(
                         what,
-                        Over::Far | Over::Middle | Over::Near | Over::Sky | Over::Swell
+                        Over::Far
+                            | Over::Middle
+                            | Over::Near
+                            | Over::Sky
+                            | Over::Swell
+                            | Over::Corners
                     ),
+                    hides: matches!(what, Over::Swell | Over::Corners),
                     constants,
                 }
             })
@@ -2773,9 +2790,11 @@ impl Porthole {
                 Over::Far
                 | Over::Middle
                 | Over::Near
-                | Over::Sky
-                | Over::Bolts
+                | Over::Corners
                 | Over::Swell
+                | Over::Sky
+                | Over::Stars
+                | Over::Bolts
                 | Over::Rain
                 | Over::Flakes
                 | Over::Drops
@@ -2784,6 +2803,7 @@ impl Porthole {
                     false
                 }
                 Over::Rain => params.rain[0] > 0.0,
+                Over::Stars => params.zenith[3] > 0.0,
                 Over::Mist => params.wave[1] == 0.0,
                 Over::Under => params.green[0] > SHOWS,
                 // (As the spray goes, `goes` in the shader.)
@@ -2794,11 +2814,14 @@ impl Porthole {
             .map(|(what, at)| match what {
                 Over::Bolts => (*at, bolts * PIECES),
                 Over::Swell => (*at, PATCHES),
+                Over::Stars => (*at, STARS),
                 Over::Rain => (*at, STREAKS),
                 Over::Flakes => (*at, (FLAKES as f32 * self.falls) as u32),
                 Over::Drops => (*at, drops),
                 Over::Far | Over::Middle | Over::Near | Over::Sky => (*at, PART),
-                Over::Mist | Over::Under | Over::Spray | Over::Film | Over::Rim => (*at, RING),
+                Over::Corners | Over::Mist | Over::Under | Over::Spray | Over::Film | Over::Rim => {
+                    (*at, RING)
+                }
             })
             .collect();
         let beside = self
@@ -3429,7 +3452,6 @@ impl Porthole {
         let look = Look {
             clock: sea,
             lamps: if sun_shown { 0.0 } else { 1.0 - light.day },
-            stars: if wanted.stars { stars } else { 0.0 },
             sun,
             scenery: &scenery,
             wave: wave.0,
@@ -3603,15 +3625,12 @@ impl Porthole {
             look.scenery.iter().enumerate().filter_map(|(i, &thing)| {
                 sights::landmark(thing, i, eye).map(|s| (Kind::Scenery, s))
             });
-        // The stars are farthest, and first.
-        let stars = (look.stars > 0.0).then(|| sights::stars(eye)).flatten();
         let coast = self.coast.and_then(|coast| {
             let seed = self.seed.unwrap_or(0);
             let snow = self.condition == Condition::HighLatitude;
             sights::coast(coast, seed, stop, into, snow, eye, look).map(|s| (Kind::Coast, s))
         });
-        let mut shapes: Vec<(Kind, Shape)> =
-            stars.into_iter().chain(coast).chain(scenery).collect();
+        let mut shapes: Vec<(Kind, Shape)> = coast.into_iter().chain(scenery).collect();
         let mut surge = 0.0;
         for planned in &self.planned {
             let age = into - planned.start;
@@ -4462,8 +4481,9 @@ mod tests {
     }
 
     /// A few days' sunrises and sunsets from before to after, and one in the high
-    /// latitudes, keep to [`BUDGET`]; and pictures of them, to look at (`LENS_PREVIEW_DIR`; `LENS_STEPS`, of the form `1/2`, takes every
-    /// second of them, from the first).
+    /// latitudes, keep to [`BUDGET`]; and pictures of them, to look at
+    /// (`LENS_PREVIEW_DIR`; `LENS_STEPS`, of the form `1/2`, takes every second
+    /// of them, from the first).
     #[test]
     #[ignore = "needs a GPU adapter"]
     fn the_sunrises_and_sunsets() {
@@ -4526,33 +4546,36 @@ mod tests {
         let part = std::env::var("LENS_STEPS").unwrap_or_default();
         let (nth, of) = part.split_once('/').unwrap_or(("1", "1"));
         let (nth, of): (usize, usize) = (nth.parse().unwrap_or(1), of.parse().unwrap_or(1));
-        let seed = 11;
-        let mut scene = Porthole::new(&gpu).expect("a porthole");
-        scene.params(0.0, seed);
         let mut took: Vec<(f64, f64, String)> = Vec::new();
-        for step in (nth - 1..).step_by(of) {
-            let Some((label, clock)) = scene.diagnose(step) else {
-                break;
-            };
-            let clock = clock.expect("a clock");
-            let mut some = Vec::new();
-            for frame in 0..30 {
-                let begun = std::time::Instant::now();
-                let at = clock + f64::from(frame) / 60.0;
-                let mut params = scene.params(at, seed);
-                scene.draw(&gpu, &mut params, 0).expect("a frame");
-                gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
-                // (The sky is drawn whole in the first.)
-                if frame >= 10 {
-                    some.push(begun.elapsed().as_secs_f64() * 1e3);
+        // Two voyages, for they differ in what comes together: one of them the
+        // app's own benchmark's.
+        for seed in [11, crate::diagnostics::SEED] {
+            let mut scene = Porthole::new(&gpu).expect("a porthole");
+            scene.params(0.0, seed);
+            for step in (nth - 1..).step_by(of) {
+                let Some((label, clock)) = scene.diagnose(step) else {
+                    break;
+                };
+                let clock = clock.expect("a clock");
+                let mut some = Vec::new();
+                for frame in 0..30 {
+                    let begun = std::time::Instant::now();
+                    let at = clock + f64::from(frame) / 60.0;
+                    let mut params = scene.params(at, seed);
+                    scene.draw(&gpu, &mut params, 0).expect("a frame");
+                    gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+                    // (The sky is drawn whole in the first.)
+                    if frame >= 10 {
+                        some.push(begun.elapsed().as_secs_f64() * 1e3);
+                    }
                 }
+                some.sort_by(f64::total_cmp);
+                took.push((
+                    some[some.len() / 2],
+                    some[some.len() - 2],
+                    format!("{label} ({} of {seed:x})", step + 1),
+                ));
             }
-            some.sort_by(f64::total_cmp);
-            took.push((
-                some[some.len() / 2],
-                some[some.len() - 2],
-                format!("{label} ({})", step + 1),
-            ));
         }
         took.sort_by(|a, b| b.0.total_cmp(&a.0));
         let over = took.iter().filter(|t| t.0 > BUDGET).count();
