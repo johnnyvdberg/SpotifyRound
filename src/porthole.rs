@@ -90,7 +90,7 @@ const SLICES: u32 = 8;
 /// it is for: unseen, behind what hides an arrival or as time rushes by; and
 /// while frames are shown that leave little time for it.
 const QUICKLY: u32 = 32;
-const SLOWLY: u32 = 8;
+const SLOWLY: u32 = 2;
 /// How far the clouds may drift from the strip's middle before it is.
 const DRIFT: f32 = 0.38;
 /// The sine of the highest elevation the strip holds.
@@ -1455,6 +1455,9 @@ const FLAKES: u32 = 4200;
 /// the glass (`ring` in the shader).
 const STREAKS: u32 = 338 * 12;
 const RING: u32 = 64;
+/// The rings of them that the sea and the sky are drawn with, for the bevel's
+/// bend to be worked out at their corners (`part` in the shader).
+const RINGS: u32 = 5;
 /// The quads of the great seas (`vs_swell`), and the pieces `vs_bolt` makes a
 /// bolt and its branches of.
 const PATCHES: u32 = (SHEET[0] * SHEET[1]) as u32;
@@ -2743,15 +2746,8 @@ impl Porthole {
                 Over::Rain => (*at, STREAKS),
                 Over::Flakes => (*at, (FLAKES as f32 * self.falls) as u32),
                 Over::Drops => (*at, drops),
-                Over::Far
-                | Over::Middle
-                | Over::Near
-                | Over::Sky
-                | Over::Mist
-                | Over::Under
-                | Over::Spray
-                | Over::Film
-                | Over::Rim => (*at, RING),
+                Over::Far | Over::Middle | Over::Near | Over::Sky => (*at, RING * RINGS),
+                Over::Mist | Over::Under | Over::Spray | Over::Film | Over::Rim => (*at, RING),
             })
             .collect();
         let beside = self

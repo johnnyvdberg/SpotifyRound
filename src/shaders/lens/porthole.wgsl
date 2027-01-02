@@ -997,10 +997,17 @@ fn strip_at_down(down: f32) -> f32 {
 // open in the middle where the mist is solid. The sea first, a little over
 // the line, and the sky over it, so no pixel is missed between them; likewise
 // the sea's strips (`ZONE`).
-fn part(index: u32, i: u32, sea: bool) -> vec4<f32> {
-    var q = level(ring(index, i, max(u.mist_edge.w - 0.02, 0.0), 1.003));
+fn part(index: u32, i: u32, sea: bool) -> View {
+    // The ring of quads `i` is in, and where the corner is in it: all of the
+    // glass the bevel leaves as it is, then the bevel in steps.
+    let side = quad_corner(index);
+    let out_ = i / RING_QUADS + u32(side.y);
+    let half = 0.5 * TAU / RING;
+    let a = (f32(i % RING_QUADS) + side.x) * 2.0 * half;
+    let radius = select(BEVEL + (1.0032 - BEVEL) * (f32(out_) - 1.0) / 4.0, 0.0, out_ == 0u);
+    var q = level(vec2<f32>(cos(a), sin(a)) * max(radius, u.mist_edge.w - 0.02) / cos(half));
     // Nor any under a wave, where its water lets nothing through.
-    q.y = max(q.y, u.green.x - 0.75);
+    q.y = max(q.y, u.green.x - SOLID_DOWN);
     let horizon = -u.view.w / (u.view.z * u.optics.x);
     // The sea as far over it as its crests stand there.
     var line = horizon + select(0.0, 2.0 * u.frame.w + u.water.w * 1.4 / u.optics.x, sea);
@@ -1023,35 +1030,54 @@ fn part(index: u32, i: u32, sea: bool) -> vec4<f32> {
         let reach = sqrt(max(dot(q, q) - line * line, 0.0));
         q = vec2<f32>(select(-reach, reach, q.x > 0.0), line);
     }
-    return round_glass(unlevel(q));
+    let p = unlevel(q);
+    var bends = 0.05;
+    if (TURNING && sea) {
+        // (But not a hurricane's sheet of seas.)
+        bends *= u.heaves.z;
+    }
+    let bent = p * (1.0 + bends * smoothstep(BEVEL, 1.0, length(p)));
+    return View(round_glass(p), bent, way(bent));
+}
+
+// Where the bevel begins, which bends the view a little outwards at the edge.
+const BEVEL: f32 = 0.88;
+const RING_QUADS: u32 = 64u;
+
+// The sea or the sky at a pixel: the point of the glass it is seen through, as
+// the bevel bends it, and the way out there, but for its length (`way`). Both
+// are worked out at the corners of the quads, for no pixel to pay for it.
+struct View {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(linear) bent: vec2<f32>,
+    @location(1) @interpolate(linear) out_: vec3<f32>,
+};
+
+@vertex
+fn vs_sea(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> View {
+    return part(index, i, true);
 }
 
 @vertex
-fn vs_sea(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
-    return Varying(part(index, i, true));
-}
-
-@vertex
-fn vs_sky(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
-    return Varying(part(index, i, false));
+fn vs_sky(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> View {
+    return part(index, i, false);
 }
 
 @fragment
-fn fs_sea(in: Varying) -> @location(0) vec4<f32> {
-    return seen(field_position(in.position.xy, u.frame), SEA);
+fn fs_sea(in: View) -> @location(0) vec4<f32> {
+    return seen(in, normalize(in.out_), SEA);
 }
 
 @fragment
-fn fs_sky(in: Varying) -> @location(0) vec4<f32> {
-    let p = field_position(in.position.xy, u.frame);
+fn fs_sky(in: View) -> @location(0) vec4<f32> {
+    let d = normalize(in.out_);
     if (heaving()) {
         // The sea's crests against it.
-        let d = ray(p);
         if (d.y < u.water.w && d.y < lumps(d)) {
             discard;
         }
     }
-    return seen(p, SKY);
+    return seen(in, d, SKY);
 }
 
 // The wave tile, below the strip: once a visit.
@@ -1343,7 +1369,7 @@ fn vs_swell(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) 
     var p = vec2<f32>(at.x, at.y * u.view.z - at.z * u.view.w) / u.optics.x;
     // None under a wave, where its water lets nothing through.
     if (ahead > 0.0) {
-        p.y = max(p.y, (u.green.x - 0.75) * ahead);
+        p.y = max(p.y, (u.green.x - SOLID_DOWN) * ahead);
     }
     let q = vec2<f32>(u.view.x * p.x - u.view.y * p.y, u.view.y * p.x + u.view.x * p.y);
     let hidden = (u.hidden[i / 128u][(i / 32u) % 4u] >> (i % 32u)) & 1u;
@@ -1518,8 +1544,7 @@ const SEA: i32 = 1;
 const SKY: i32 = 2;
 const EITHER: i32 = 0;
 
-fn view_at(bent: vec2<f32>, which: i32) -> vec3<f32> {
-    let d = ray(bent);
+fn view_at(bent: vec2<f32>, d: vec3<f32>, which: i32) -> vec3<f32> {
     if (towering() && which == EITHER) {
         // A drop: the great seas as one slope up to where they end.
         let across = clamp(d.x / (0.78 * d.z), -1.0, 1.0);
@@ -1582,7 +1607,7 @@ fn fs_drop(in: DropVarying) -> @location(0) vec4<f32> {
         discard;
     }
     let p = field_position(in.position.xy, u.frame);
-    var col = glass(p, drop, EITHER);
+    var col = glass(p, drop);
     if (towering()) {
         // The hills behind it are not known here (`view_at`): the trail it
         // leaves lets them through.
@@ -1664,29 +1689,37 @@ fn vs_wave_under(@builtin(vertex_index) index: u32, @builtin(instance_index) i: 
 }
 
 @vertex
-fn vs_wave_spray(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
-    return over_line(index, i, 0.55);
+fn vs_wave_spray(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> OnGlass {
+    return over_line(index, i, 0.42);
 }
 
 @vertex
-fn vs_wave_film(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
+fn vs_wave_film(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> OnGlass {
     return over_line(index, i, FILM_UP);
 }
 
+struct OnGlass {
+    @builtin(position) position: vec4<f32>,
+    // Its colour, encoded.
+    @location(0) @interpolate(flat) colour: vec3<f32>,
+};
+
 // From as low as its line laps to `up` over it.
-fn over_line(index: u32, i: u32, up: f32) -> Varying {
+fn over_line(index: u32, i: u32, up: f32) -> OnGlass {
     var q = level(ring(index, i, 0.0, 1.0));
-    q.y = clamp(q.y, u.green.x - LAPS_DOWN, u.green.x + up);
-    return Varying(round_glass(unlevel(q)));
+    // (As far down as it may lap, rough as it is.)
+    let down = 0.45 * mix(0.34, 0.70, u.wave.x) + 0.06;
+    q.y = clamp(q.y, u.green.x - down, u.green.x + up);
+    return OnGlass(round_glass(unlevel(q)), encode(light_in_water() * vec3<f32>(0.86, 0.95, 0.96)).rgb);
 }
 
 // How far over it there is a film left, less where the line laps.
-const FILM_UP: f32 = 1.3;
+const FILM_UP: f32 = 0.95;
 
-// How far over its line and under it the water laps, at most, and as much more
-// as the edge of a ring's quad may cut off.
+// How far over its line the water laps, at most, and as much more as the edge
+// of a ring's quad may cut off; and how far under it it lets nothing through.
 const LAPS_UP: f32 = 0.50;
-const LAPS_DOWN: f32 = 0.43;
+const SOLID_DOWN: f32 = 0.58;
 
 // How deep `q` of the level glass is under the water's edge, which laps.
 fn under_line(q: vec2<f32>) -> f32 {
@@ -1709,7 +1742,7 @@ fn light_in_water() -> vec3<f32> {
 // goes, the glass still running. Each has the lip of the water as much as it
 // has the wave.
 @fragment
-fn fs_wave_spray(in: Varying) -> @location(0) vec4<f32> {
+fn fs_wave_spray(in: OnGlass) -> @location(0) vec4<f32> {
     let q = level(field_position(in.position.xy, u.frame));
     let over = -under_line(q);
     if (over <= 0.0) {
@@ -1718,11 +1751,11 @@ fn fs_wave_spray(in: Varying) -> @location(0) vec4<f32> {
     let lace = lacing(q, 0.5);
     let spray = smoothstep(0.50, 0.72, lace.z * 0.30 + lace.w * 0.75) * exp(-over * 7.0) * u.wave.x;
     let lip = exp(-over * over * 9000.0);
-    return lying_on_glass((spray * 0.8 + lip * 0.5) * (1.0 - u.wave.z));
+    return vec4<f32>(in.colour, min((spray * 0.8 + lip * 0.5) * (1.0 - u.wave.z), 1.0));
 }
 
 @fragment
-fn fs_wave_film(in: Varying) -> @location(0) vec4<f32> {
+fn fs_wave_film(in: OnGlass) -> @location(0) vec4<f32> {
     let q = level(field_position(in.position.xy, u.frame));
     let over = -under_line(q);
     if (over <= 0.0) {
@@ -1732,11 +1765,7 @@ fn fs_wave_film(in: Varying) -> @location(0) vec4<f32> {
     // Dry by the time the wave is no longer drawn (`SHOWS`).
     let wet = exp(-over * 1.5) * smoothstep(FILM_UP - 0.4, 0.3, over) * smoothstep(-1.4, -0.8, u.green.x);
     let lip = exp(-over * over * 9000.0);
-    return lying_on_glass((smoothstep(0.42, 0.74, run) * wet * 0.45 + lip * 0.5) * u.wave.z);
-}
-
-fn lying_on_glass(much: f32) -> vec4<f32> {
-    return vec4<f32>(encode(light_in_water() * vec3<f32>(0.86, 0.95, 0.96)).rgb, min(much, 1.0));
+    return vec4<f32>(in.colour, (smoothstep(0.42, 0.74, run) * wet * 0.45 + lip * 0.5) * u.wave.z);
 }
 
 @fragment
@@ -1766,7 +1795,8 @@ fn fs_wave_under(in: Varying) -> @location(0) vec4<f32> {
     // Bubbles, large and few, small and many, swaying up.
     let sway = q.x + 0.018 * sin(q.y * 11.0 + t * 2.3);
     let few = 0.80 - 0.25 * u.wave.w - 0.12 * rough;
-    let shown = bubble(vec2<f32>(sway, q.y - t * 0.27) * 8.0, few) + bubble(vec2<f32>(sway + 0.37, q.y - t * 0.16) * 17.0, few);
+    let size = select(17.0, 8.0, heaps > 0.47);
+    let shown = bubble(vec2<f32>(sway, q.y - t * 0.20) * size, few - 0.10);
     water += vec3<f32>(0.42, 0.62, 0.60) * (shown * (0.35 + 0.65 * fades.z));
     // The line itself, where the water climbs the glass a little.
     water += vec3<f32>(0.55, 0.62, 0.60) * exp(-depth * depth * 9000.0) * 0.6;
@@ -1780,31 +1810,22 @@ fn billows(at: vec2<f32>) -> vec4<f32> {
     return textureSampleLevel(baked, baked_sampler, uv, 0.0);
 }
 
-// The frame at point `p` of the glass: `which` is there.
-fn seen(p: vec2<f32>, which: i32) -> vec4<f32> {
-    return glass(p, Drop(vec2<f32>(0.0), 1.0, 0.0), which);
+// The frame at a pixel that looks out along `d`: `which` is there.
+fn seen(at: View, d: vec3<f32>, which: i32) -> vec4<f32> {
+    return encode(dulled(sighted(view_at(at.bent, d, which), at.bent)));
 }
 
-// It, seen through `drop`.
-fn glass(p: vec2<f32>, drop: Drop, which: i32) -> vec4<f32> {
-    // The bevel bends the view a little outwards at the edge.
-    var bends = 0.05;
-    if (TURNING && which == SEA) {
-        // (But not a hurricane's sheet of seas.)
-        bends *= u.heaves.z;
-    }
-    var bent = p * (1.0 + bends * smoothstep(0.88, 1.0, length(p)));
-    if (DROPS) {
-        bent += drop.bend;
-    }
-    var col: vec3<f32>;
-    col = sighted(view_at(bent, which), bent);
+// The wet glass dulls what is behind it.
+fn dulled(col: vec3<f32>) -> vec3<f32> {
     if (rain_shown()) {
-        // The wet glass dulls what is behind it.
-        col = mix(col, u.horizon.rgb, 0.12 * u.rain.x);
+        return mix(col, u.horizon.rgb, 0.12 * u.rain.x);
     }
-    if (DROPS) {
-        col = col * drop.shade + u.cloud_lit.rgb * 0.6 * drop.shine;
-    }
-    return encode(col);
+    return col;
+}
+
+// The frame at point `p` of the glass, seen through `drop`.
+fn glass(p: vec2<f32>, drop: Drop) -> vec4<f32> {
+    let bent = p * (1.0 + 0.05 * smoothstep(BEVEL, 1.0, length(p))) + drop.bend;
+    let col = dulled(sighted(view_at(bent, ray(bent), EITHER), bent));
+    return encode(col * drop.shade + u.cloud_lit.rgb * 0.6 * drop.shine);
 }

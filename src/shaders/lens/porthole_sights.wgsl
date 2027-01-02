@@ -1829,6 +1829,10 @@ fn fs_sight_back(in: SightVarying) -> @location(0) vec4<f32> {
     let height = s.b.z * length_;
     let head = -chord * 0.5 + s.b.y * (chord + length_);
     let along = (head - q.x) / length_;
+    // Nothing of it under the water, ahead of its nose, or past its flukes.
+    if (q.y < -w || along < -0.05 || along > 1.3) {
+        return vec4<f32>(0.0);
+    }
     let arc = height * (1.0 - pow(q.x / (chord * 0.5), 2.0)) - s.c.w * length_;
     var dist = 1e3;
     if (along > 0.0 && along < 1.0) {
