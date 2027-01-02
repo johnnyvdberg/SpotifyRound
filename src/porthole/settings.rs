@@ -534,9 +534,10 @@ impl Hours {
     }
 
     /// The season at stop `stop` of the visit `seed`: on the voyage's own, each
-    /// of its days the next, the first whichever the visit has.
+    /// of its days the next, the first whichever the visit has. One weather for
+    /// all the stops has a season it comes in.
     pub(super) fn season(self, seed: u64, stop: i64) -> Season {
-        match self.year {
+        let season = match self.year {
             Year::Auto => {
                 let day = stop.div_euclid((DAY / HOLD) as i64);
                 let first = (seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 62) as i64;
@@ -547,7 +548,12 @@ impl Hours {
             Year::Summer => Season::Summer,
             Year::Autumn => Season::Autumn,
             Year::Winter => Season::Winter,
+        };
+        let has = |s: &Season| self.weather.is_none_or(|w| w.seasons() & s.bit() != 0);
+        if has(&season) {
+            return season;
         }
+        SEASONS.into_iter().find(has).unwrap_or(season)
     }
 
     /// Those hours with `weather` at every stop, if there is one.

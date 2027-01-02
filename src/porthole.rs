@@ -4304,16 +4304,17 @@ mod tests {
         let (nth, of): (usize, usize) = (nth.parse().unwrap_or(1), of.parse().unwrap_or(1));
         let seed = 11;
         let mut scene = Porthole::new(&gpu).expect("a porthole");
-        let moments = scene.benchmark(seed);
+        scene.params(0.0, seed);
         let mut took: Vec<(f64, f64, String)> = Vec::new();
-        for moment in moments.iter().skip(nth - 1).step_by(of) {
-            scene.forced = moment.sight;
-            scene.arrived = moment.fresh.then_some((moment.at / HOLD).floor() as i64);
-            scene.planned_for = None;
+        for step in (nth - 1..).step_by(of) {
+            let Some((label, clock)) = scene.diagnose(step) else {
+                break;
+            };
+            let clock = clock.expect("a clock");
             let mut some = Vec::new();
             for frame in 0..30 {
                 let begun = std::time::Instant::now();
-                let at = moment.at + f64::from(frame) / 60.0;
+                let at = clock + f64::from(frame) / 60.0;
                 let mut params = scene.params(at, seed);
                 scene.draw(&gpu, &mut params, 0).expect("a frame");
                 gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
@@ -4323,11 +4324,7 @@ mod tests {
                 }
             }
             some.sort_by(f64::total_cmp);
-            took.push((
-                some[some.len() / 2],
-                some[some.len() - 2],
-                moment.label.clone(),
-            ));
+            took.push((some[some.len() / 2], some[some.len() - 2], label));
         }
         took.sort_by(|a, b| b.0.total_cmp(&a.0));
         let over = took.iter().filter(|t| t.0 > BUDGET).count();
