@@ -1024,7 +1024,7 @@ impl Planned {
         let Some((level, _)) = eye.see(scale3(sun, 1e3)) else {
             return;
         };
-        let half = eclipsed_radius(near) * 9.0 / LENS;
+        let half = sun_radius(near, 1.0) * 9.0 / LENS;
         if let Some(shape) = eye.shape(
             level,
             [half, half],
@@ -1111,8 +1111,10 @@ impl Planned {
 
 /// The sun's radius when an eclipse has it loom by `near`: larger than life,
 /// or the corona's detail would be lost.
-pub fn eclipsed_radius(near: f32) -> f32 {
-    SUN_RADIUS * (1.0 + 0.8 * near)
+/// So it is as it rises and sets, at `elevation`, as it looks to the eye.
+pub fn sun_radius(near: f32, elevation: f32) -> f32 {
+    let low = smooth(0.22, 0.0, elevation) * (1.0 - near);
+    SUN_RADIUS * (1.0 + 0.8 * near + 0.7 * low)
 }
 
 /// The middle and half the size, on the level glass, of all of the view from
@@ -2758,7 +2760,9 @@ fn waterspout(
 /// The green flash, for the second the sun's last (or first) sliver
 /// shows over the sea.
 fn green_flash(sun: [f32; 3], eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
-    let top = sun[1].asin() + SUN_RADIUS;
+    // (Flattened as the shader has it, `sun_disc`.)
+    let radius = sun_radius(0.0, sun[1].asin());
+    let top = sun[1].asin() + radius / 1.3;
     let strength = smooth(-0.002, 0.0, top) * smooth(0.008, 0.003, top);
     if strength <= 0.0 {
         return;
@@ -2766,7 +2770,7 @@ fn green_flash(sun: [f32; 3], eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let Some((level, _)) = eye.see(scale3(sun, 1e3)) else {
         return;
     };
-    let half = SUN_RADIUS * 3.0 / LENS;
+    let half = radius * 3.0 / LENS;
     if let Some(shape) = eye.shape(
         level,
         [half, half],

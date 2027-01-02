@@ -94,12 +94,20 @@ fn strewn(n: u32) -> f32 {
 fn vs_star(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> StarVarying {
     let n = (i % MANY) * 4u;
     let h = vec2<f32>(strewn(n), strewn(n + 1u));
-    let g = vec2<f32>(strewn(n + 2u), strewn(n + 3u));
+    var g = vec2<f32>(strewn(n + 2u), strewn(n + 3u));
     // The tangent of half its angle from overhead.
     let r = sqrt(mix(0.1975, 1.0, h.x));
     let az = (h.y - 0.5) * 1.2;
     let size = 2.0 / (1.0 + r * r);
-    let d = vec3<f32>(vec2<f32>(sin(az), cos(az)) * r * size, size - 1.0).xzy;
+    var d = vec3<f32>(vec2<f32>(sin(az), cos(az)) * r * size, size - 1.0).xzy;
+    // The first is the evening star, and the morning's: out before the others,
+    // over where the sun is.
+    let venus = n == 0u && u.dusk.x > 0.0;
+    if (venus) {
+        let over = vec2<f32>(atan2(u.sun.x, u.sun.z) * 0.45, u.sun.y + 0.40);
+        d = vec3<f32>(sin(over.x) * sqrt(1.0 - over.y * over.y), over.y, cos(over.x) * sqrt(1.0 - over.y * over.y));
+        g = vec2<f32>(1.0, 1.0);
+    }
     // On the level glass: `way` undone.
     let ahead = d.y * u.view.w + d.z * u.view.z;
     let q = vec2<f32>(d.x, d.y * u.view.z - d.z * u.view.w) / (ahead * u.optics.x);
@@ -107,7 +115,10 @@ fn vs_star(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> St
     // From faint to a rare brilliant one, blue-white to amber.
     let bright = g.x;
     let much = g.y * g.y * g.y;
-    let amount = bright * bright * (0.25 * g.y + 1.6 * much * g.y) * smoothstep(0.0, 0.1, d.y) * u.zenith.w;
+    var amount = bright * bright * (0.25 * g.y + 1.6 * much * g.y) * smoothstep(0.0, 0.1, d.y) * u.zenith.w;
+    if (venus) {
+        amount = 4.0 * min(u.zenith.w * 5.0, 1.0) * u.dusk.x;
+    }
     var out: StarVarying;
     out.position = vec4<f32>(0.0);
     if (amount < 0.004 || dot(q, q) > 1.08 || dot(m, m) < 1.1) {

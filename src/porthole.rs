@@ -304,6 +304,7 @@ pub(crate) struct Params {
     heaves: [f32; 4],
     sets: [f32; 4],
     layer: [f32; 4],
+    dusk: [f32; 4],
     shapes: [Shape; sights::SHAPES],
 }
 
@@ -822,8 +823,9 @@ fn part_of_day(f: f32) -> u8 {
     }
 }
 
-/// When the sun rises and sets, as fractions of the day.
-const SUNRISE: f32 = 0.05;
+/// When the sun rises and sets, as fractions of the day: in the middle of the
+/// day's first stop and of its evening's, for each to have all of it.
+const SUNRISE: f32 = 0.5 * (HOLD / DAY) as f32;
 const SUNSET: f32 = 0.75;
 
 /// The sun's bearing off the view's middle and its elevation, radians, at
@@ -1734,10 +1736,12 @@ struct Heaven {
     turning: bool,
     /// Whether there are banks of fog, its own or the other's.
     banks: bool,
+    /// Whether the sun rises or sets in it.
+    dusk: bool,
 }
 
 impl Heaven {
-    fn of(condition: Condition, strip: usize, beside: Option<Condition>) -> Self {
+    fn of(condition: Condition, strip: usize, beside: Option<Condition>, dusk: bool) -> Self {
         let turning = beside.is_some();
         let veiled = condition.weather().rain > 0.0 || condition == Condition::Snow;
         let like = match condition {
@@ -1754,6 +1758,7 @@ impl Heaven {
             strip: if turning { 0 } else { strip },
             turning,
             banks: condition == fog || beside == Some(fog),
+            dusk,
         }
     }
 
@@ -1761,25 +1766,28 @@ impl Heaven {
     fn all() -> Vec<Self> {
         let mut out = Vec::new();
         for condition in WEATHERS.iter().map(|w| w.condition) {
-            let settled = [0, 1].map(|strip| Self::of(condition, strip, None));
-            let turning = WEATHERS
-                .iter()
-                .map(|w| Self::of(condition, 0, Some(w.condition)));
-            for heaven in settled.into_iter().chain(turning) {
-                if !out.contains(&heaven) {
-                    out.push(heaven);
+            for dusk in [false, true] {
+                let settled = [0, 1].map(|strip| Self::of(condition, strip, None, dusk));
+                let turning = WEATHERS
+                    .iter()
+                    .map(|w| Self::of(condition, 0, Some(w.condition), dusk));
+                for heaven in settled.into_iter().chain(turning) {
+                    if !out.contains(&heaven) {
+                        out.push(heaven);
+                    }
                 }
             }
         }
         out
     }
 
-    fn constants(self) -> [(&'static str, f64); 4] {
+    fn constants(self) -> [(&'static str, f64); 5] {
         [
             ("CONDITION", self.like.index() as f64),
             ("TURNING", f64::from(u8::from(self.turning))),
             ("BANKS", f64::from(u8::from(self.banks))),
             ("STRIP_ROW", f64::from(STRIPS[self.strip])),
+            ("DUSK", f64::from(u8::from(self.dusk))),
         ]
     }
 }
@@ -1905,6 +1913,11 @@ struct Light {
     day: f32,
     cloud_shade: [f32; 3],
     cloud_lit: [f32; 3],
+    /// The sun's disc, which one can look at as it rises and sets.
+    disc: [f32; 3],
+    /// The sunrise or the sunset (`dusk` in the uniforms): how much there is of
+    /// it, whether it rises (0) or sets (1), its hue and its rays.
+    dusk: [f32; 4],
 }
 
 fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
@@ -2072,6 +2085,8 @@ impl Light {
             day: to(self.day, next.day),
             cloud_shade: mix3(self.cloud_shade, next.cloud_shade, t),
             cloud_lit: mix3(self.cloud_lit, next.cloud_lit, t),
+            disc: mix3(self.disc, next.disc, t),
+            dusk: [0, 1, 2, 3].map(|i| to(self.dusk[i], next.dusk[i])),
         }
     }
 
@@ -2088,6 +2103,7 @@ impl Light {
         self.sun = mix3(self.sun, [1.6, 1.7, 2.0], dark);
         self.cloud_lit = mix3(self.cloud_lit, [0.10, 0.07, 0.07], dark);
         self.cloud_shade = mix3(self.cloud_shade, [0.02, 0.02, 0.035], dark);
+        self.disc = self.sun;
         self.day *= 1.0 - 0.95 * dark;
     }
 
@@ -2144,7 +2160,30 @@ impl Light {
             day,
             cloud_shade,
             cloud_lit,
+            // White hot by day; low, its light comes through so much air that
+            // it is gold, then red, and gone as it is under the sea.
+            disc: scale3(
+                mix3([1.0, 0.36, 0.07], [1.0, 0.92, 0.82], smooth(0.02, 0.3, s)),
+                (3.2 + 36.8 * smooth(0.05, 0.3, s)) * smooth(-0.06, -0.045, s),
+            ),
+            dusk: [0.0; 4],
         }
+    }
+
+    /// The sunrise or the sunset with the sun at elevation `sun`, under
+    /// `overcast`, as `dice` have it: no two are of the same hue, and in some
+    /// the sun's rays fan out over the sky.
+    fn dusk(sun: f32, sets: bool, overcast: f32, dice: &mut Dice) -> [f32; 4] {
+        let s = sun.sin();
+        let much = smooth(0.20, 0.05, s) * smooth(-0.24, -0.10, s);
+        let hue = dice.next();
+        let rays = smooth(0.25, 0.7, dice.next()) * smooth(0.14, 0.02, s) * smooth(-0.13, -0.05, s);
+        [
+            much * smooth(0.85, 0.25, overcast),
+            f32::from(u8::from(sets)),
+            hue,
+            rays,
+        ]
     }
 }
 
@@ -2761,7 +2800,12 @@ impl Porthole {
         let beside = self
             .beside
             .map(|stop| Self::condition_in(seed, stop, self.hours));
-        let heaven = Heaven::of(self.condition, Self::strip_of(self.stop), beside);
+        let heaven = Heaven::of(
+            self.condition,
+            Self::strip_of(self.stop),
+            beside,
+            params.dusk[0] > 0.0,
+        );
         let shot = crate::lens::Shot {
             variant: None,
             shapes: if hidden { &[] } else { &self.drawn },
@@ -2918,7 +2962,8 @@ impl Porthole {
                 .then(|| Ride::at(sea, self.settings.showings.seas()))
         };
         let ride = great_seas(condition);
-        let air = |condition: Condition, into: f32| {
+        let sets = (0.4..0.87).contains(&f);
+        let air = |stop: i64, condition: Condition, into: f32| {
             let weather = condition.weather();
             // A squall comes in over the stop: the cloud closing, the rain
             // starting, and passing on at its end.
@@ -2928,7 +2973,13 @@ impl Porthole {
                 weather.overcast
             };
             let moon = moon_up(condition);
-            let light = Light::new(sun_elevation, moon, weather, overcast);
+            let mut light = Light::new(sun_elevation, moon, weather, overcast);
+            let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0xd05c_5e75_ca1e_d0c5));
+            light.dusk = Light::dusk(sun_elevation, sets, overcast, &mut dice);
+            if condition == Condition::Fog {
+                light.dusk[0] *= 0.35;
+                light.dusk[3] = 0.0;
+            }
             let (glint, strength) = if sun_elevation > -0.03 {
                 (light.sun, 0.05)
             } else {
@@ -2979,7 +3030,7 @@ impl Porthole {
                 light,
             }
         };
-        let mut now = air(condition, into);
+        let mut now = air(stop, condition, into);
         let mut tiles = travelled(weather.waves, sea);
         // How far the next weather's sky has come, and how soft its edge is.
         let mut front = [0.0, 1.0];
@@ -2990,7 +3041,7 @@ impl Porthole {
             None => self.behind = None,
             Some((side, over)) => {
                 let beside = if side > 0 { near.next } else { near.was };
-                let there = air(beside, into - side as f32 * HOLD as f32);
+                let there = air(stop + side, beside, into - side as f32 * HOLD as f32);
                 let theirs = travelled(beside.weather().waves, sea);
                 let forward = side > 0;
                 let sea_clock = sea;
@@ -3390,11 +3441,16 @@ impl Porthole {
             // upwards; and how fast waves fade with the square of their
             // distance, as a pixel's footprint on the sea outgrows them.
             optics: [LENS, EYE, 1.0 / (haze * 250.0), 30.0 * LENS / (FIELD * EYE)],
-            sun: [sun[0], sun[1], sun[2], sights::eclipsed_radius(looms)],
+            sun: [
+                sun[0],
+                sun[1],
+                sun[2],
+                sights::sun_radius(looms, sun_elevation),
+            ],
             sun_light: [
-                light.sun[0] * lights,
-                light.sun[1] * lights,
-                light.sun[2] * lights,
+                light.disc[0] * lights,
+                light.disc[1] * lights,
+                light.disc[2] * lights,
                 1.6,
             ],
             // Larger than life, as it looks low over the sea.
@@ -3518,6 +3574,7 @@ impl Porthole {
             heaves: [heaves[0], heaves[1], up[0], up[1]],
             sets: [sx, sz, 1.0 / (long * 3.0 * SETS), CLINGS * slant],
             layer: [first as f32, rows as f32, 0.0, 0.0],
+            dusk: light.dusk,
         }
     }
 
@@ -4395,6 +4452,38 @@ mod tests {
         assert!(worst[0].0 < 1.0, "a seam: {:?}", worst[0]);
     }
 
+    /// Pictures of a few days' sunrises and sunsets from before to after, to
+    /// look at (`LENS_PREVIEW_DIR`; `LENS_STEPS`, of the form `1/2`, takes every
+    /// second of them, from the first).
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn the_sunrises_and_sunsets() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let dir = std::env::var_os("LENS_PREVIEW_DIR").map(std::path::PathBuf::from);
+        let part = std::env::var("LENS_STEPS").unwrap_or_default();
+        let (nth, of) = part.split_once('/').unwrap_or(("1", "1"));
+        let (nth, of): (usize, usize) = (nth.parse().unwrap_or(1), of.parse().unwrap_or(1));
+        let seed = 11;
+        let stops = (DAY / HOLD) as i64;
+        let mut scene = Porthole::new(&gpu).expect("a porthole");
+        let low = (1..7).flat_map(|day| [(day, 0, "rise"), (day, 13, "set")]);
+        for (day, stop, what) in low.skip(nth - 1).step_by(of) {
+            let stop = day * stops + stop;
+            let condition = Porthole::condition_of(seed, stop);
+            let begins = scene.seconds_for(stop as f64 * HOLD, seed);
+            for into in [14.0, 32.0, 42.0, 50.0, 58.0, 68.0, 84.0, 120.0] {
+                let pixels = scene.frame_at(&gpu, begins + into, seed);
+                if let Some(dir) = &dir {
+                    let name = format!("{what}-{day}-{condition:?}-{into:03}.png");
+                    let kind = image::ExtendedColorType::Rgba8;
+                    image::save_buffer(dir.join(name), &pixels, SIZE, SIZE, kind)
+                        .expect("a picture");
+                }
+            }
+        }
+        assert_eq!(scene.unmade, 0);
+    }
+
     /// Everything the benchmark has, settled, keeps to [`BUDGET`]: prints the
     /// slowest and fails by any over it. `LENS_STEPS`, of the form `1/2`, takes
     /// every second step, from the first.
@@ -4928,6 +5017,11 @@ mod tests {
         assert!(sun_at(0.9).1 < 0.0);
         assert!(moon_at(0.9).1 > 0.3);
         assert!(moon_at(0.4).1 < 0.0);
+        // Each in the middle of a stop, for all of it to be in one.
+        for f in [SUNRISE, SUNSET] {
+            let stops = f64::from(f) * DAY / HOLD;
+            assert!((stops.fract() - 0.5).abs() < 1e-3, "{stops}");
+        }
         // Continuous through sunrise and sunset.
         for f in [SUNRISE, SUNSET] {
             let a = direction(sun_at(f - 1e-4).0, sun_at(f - 1e-4).1);
