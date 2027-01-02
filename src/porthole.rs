@@ -114,11 +114,11 @@ const MIST_OUT: f32 = 5.0;
 /// bake.
 const HIDDEN: f32 = 0.62;
 /// Where a wave's line lies clear under the glass and clear over it, field
-/// units, however it laps (`fs_wave`).
+/// units, however it laps (`under_line`).
 const UNDER: f32 = -1.5;
 const OVER: f32 = 1.5;
 /// Where it first shows, its highest laps at the foot of the glass and what
-/// runs off it gone (`fs_wave`): under this it is not drawn.
+/// runs off it gone (`fs_wave_film`): under this it is not drawn.
 const SHOWS: f32 = -1.4;
 
 /// What hides an arrival: the weather closed in, or
@@ -1430,7 +1430,10 @@ struct Pipeline {
 /// over it all, and the window's rim.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Over {
-    Sea,
+    /// The sea's strips, each a pipeline with only what shows there (`ZONE`).
+    Far,
+    Middle,
+    Near,
     Sky,
     Bolts,
     Swell,
@@ -1438,8 +1441,10 @@ enum Over {
     Flakes,
     Drops,
     Mist,
-    /// The sea over the glass: under its line, and over it.
+    /// The sea over the glass: under its line; the spray over it as it comes,
+    /// and the film it leaves as it goes.
     Under,
+    Spray,
     Film,
     Rim,
 }
@@ -1666,7 +1671,9 @@ impl Pipeline {
             ..self.glass()
         };
         [
-            (!self.condition.towering(), Over::Sea, sea),
+            (!self.condition.towering(), Over::Far, sea),
+            (!self.condition.towering(), Over::Middle, sea),
+            (!self.condition.towering(), Over::Near, sea),
             (true, Over::Sky, sky),
             (self.events == 1, Over::Bolts, any),
             (self.condition.towering(), Over::Swell, sea),
@@ -1675,6 +1682,7 @@ impl Pipeline {
             (self.drops, Over::Drops, wet),
             (self.mist, Over::Mist, any),
             (self.mist || self.events == 2, Over::Under, any),
+            (self.mist || self.events == 2, Over::Spray, any),
             (self.mist || self.events == 2, Over::Film, any),
             // Snow lies on the window's ledge.
             (
@@ -2286,13 +2294,23 @@ impl Porthole {
         let heavens: Vec<&[(&str, f64)]> = heavens.iter().map(|c| &c[..]).collect();
         let overlays: Vec<_> = overlays
             .iter()
-            .map(|(what, p)| (*what, p.constants()))
+            .map(|(what, p)| {
+                let zone = match what {
+                    Over::Far => 1.0,
+                    Over::Middle => 2.0,
+                    Over::Near => 3.0,
+                    _ => 0.0,
+                };
+                let mut constants = p.constants().to_vec();
+                constants.push(("ZONE", zone));
+                (*what, constants)
+            })
             .collect();
         let overlays: Vec<_> = overlays
             .iter()
             .map(|(what, constants)| {
                 let (vertex, entry) = match what {
-                    Over::Sea => ("vs_sea", "fs_sea"),
+                    Over::Far | Over::Middle | Over::Near => ("vs_sea", "fs_sea"),
                     Over::Sky => ("vs_sky", "fs_sky"),
                     Over::Rim => ("vs_rim", "fs_rim"),
                     Over::Bolts => ("vs_bolt", "fs_bolt"),
@@ -2301,6 +2319,7 @@ impl Porthole {
                     Over::Drops => ("vs_drop", "fs_drop"),
                     Over::Mist => ("vs_mist", "fs_mist"),
                     Over::Under => ("vs_wave_under", "fs_wave_under"),
+                    Over::Spray => ("vs_wave_spray", "fs_wave_spray"),
                     Over::Film => ("vs_wave_film", "fs_wave_film"),
                     Over::Flakes => ("vs_flake", "fs_flake"),
                 };
@@ -2309,7 +2328,10 @@ impl Porthole {
                     entry,
                     // A drop redoes the frame it bends, but for its trail in a
                     // hurricane.
-                    blend: !matches!(what, Over::Sea | Over::Sky | Over::Swell),
+                    blend: !matches!(
+                        what,
+                        Over::Far | Over::Middle | Over::Near | Over::Sky | Over::Swell
+                    ),
                     constants,
                 }
             })
@@ -2695,7 +2717,9 @@ impl Porthole {
             .iter()
             .filter(|(what, _)| match what {
                 // Nothing shows behind what hides an arrival.
-                Over::Sea
+                Over::Far
+                | Over::Middle
+                | Over::Near
                 | Over::Sky
                 | Over::Bolts
                 | Over::Swell
@@ -2708,7 +2732,9 @@ impl Porthole {
                 }
                 Over::Rain => params.rain[0] > 0.0,
                 Over::Mist => params.wave[1] == 0.0,
-                Over::Under | Over::Film => params.green[0] > SHOWS,
+                Over::Under => params.green[0] > SHOWS,
+                Over::Spray => params.green[0] > SHOWS && params.wave[2] < 1.0,
+                Over::Film => params.green[0] > SHOWS && params.wave[2] > 0.0,
                 _ => true,
             })
             .map(|(what, at)| match what {
@@ -2717,9 +2743,15 @@ impl Porthole {
                 Over::Rain => (*at, STREAKS),
                 Over::Flakes => (*at, (FLAKES as f32 * self.falls) as u32),
                 Over::Drops => (*at, drops),
-                Over::Sea | Over::Sky | Over::Mist | Over::Under | Over::Film | Over::Rim => {
-                    (*at, RING)
-                }
+                Over::Far
+                | Over::Middle
+                | Over::Near
+                | Over::Sky
+                | Over::Mist
+                | Over::Under
+                | Over::Spray
+                | Over::Film
+                | Over::Rim => (*at, RING),
             })
             .collect();
         let beside = self

@@ -173,6 +173,18 @@ override BANKS: bool = false;
 // Whether the sea is turning to or from one with whitecaps, or with crests on
 // the horizon, that this weather's own has not.
 override ROUGH: bool = false;
+// Which strip of a flat sea it draws, each with a pipeline that has only what
+// shows there: far off, where its crests stand over the horizon and its sets
+// show; under the glass, where the hull's wash is; and what is between, with
+// neither. Or all of it, as in a drop.
+override ZONE: i32 = 0;
+const FAR: i32 = 1;
+const MIDDLE: i32 = 2;
+const NEAR: i32 = 3;
+// How steeply down it is to where the far strip ends, and to where the near one
+// begins (a little before the wash, as the bevel bends the view), sines.
+const FAR_DOWN: f32 = 0.15;
+const NEAR_DOWN: f32 = 0.22;
 override STRIP_ROW: f32 = 0.0;
 // The strip's share of the baked texture's height.
 const STRIP_ROWS: f32 = 512.0;
@@ -777,7 +789,7 @@ fn crest_at(at: vec2<f32>) -> f32 {
 // them, and the haze between.
 fn sea(towards: vec3<f32>) -> Sea {
     var d = towards;
-    if (heaving() && d.y > -0.15) {
+    if (heaving() && ZONE <= FAR && d.y > -FAR_DOWN) {
         // Seen as much lower as the seas there stand over the horizon, less
         // and less nearer by.
         d.y = min(d.y - lumps(d) * exp(min(d.y, 0.0) * 28.0), -1e-4);
@@ -817,7 +829,7 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
     // But the swell runs in sets, which show long after its waves do not: bands
     // of rougher water and smoother, and the whitecaps in patches on them.
     var far_foam = 0.0;
-    if (!calm() && !towering()) {
+    if (ZONE <= FAR && !calm() && !towering()) {
         let sets = far_waves(at * u.sets.z + u.sets.xy, u.sets.z, reach).w;
         var shown = exp(footprint * u.sets.z) * (1.0 - far_big);
         if (TURNING) {
@@ -882,7 +894,7 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
     }
     // The wash along the hull: water churned white in streaks streaming
     // past, and on a clear night glowing where it is broken.
-    var hull = select(smoothstep(16.0, 5.0, reach), 0.0, towering());
+    var hull = select(smoothstep(16.0, 5.0, reach), 0.0, towering() || ZONE == FAR || ZONE == MIDDLE);
     if (TURNING) {
         hull *= u.cloud_shade.w;
     }
@@ -973,17 +985,38 @@ fn round_glass(p: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(p * u.frame.z / u.frame.xy, 0.0, 1.0);
 }
 
+// How high on the level glass the view goes down by `down`, a sine.
+fn strip_at_down(down: f32) -> f32 {
+    let t = -down / sqrt(1.0 - down * down);
+    let k = u.view.w / u.view.z;
+    return (t - k) / ((1.0 + t * k) * u.optics.x);
+}
+
 // The sea and the sky are drawn apart, each by a shader with nothing of the
 // other in it: the glass's ring, what is past the horizon held back to it;
 // open in the middle where the mist is solid. The sea first, a little over
-// the line, and the sky over it, so no pixel is missed between them.
+// the line, and the sky over it, so no pixel is missed between them; likewise
+// the sea's strips (`ZONE`).
 fn part(index: u32, i: u32, sea: bool) -> vec4<f32> {
     var q = level(ring(index, i, max(u.mist_edge.w - 0.02, 0.0), 1.003));
     // Nor any under a wave, where its water lets nothing through.
     q.y = max(q.y, u.green.x - 0.75);
     let horizon = -u.view.w / (u.view.z * u.optics.x);
     // The sea as far over it as its crests stand there.
-    let line = horizon + select(0.0, 2.0 * u.frame.w + u.water.w * 1.4 / u.optics.x, sea);
+    var line = horizon + select(0.0, 2.0 * u.frame.w + u.water.w * 1.4 / u.optics.x, sea);
+    if (ZONE == MIDDLE) {
+        line = strip_at_down(FAR_DOWN) + 2.0 * u.frame.w;
+    } else if (ZONE == NEAR) {
+        line = strip_at_down(NEAR_DOWN) + 2.0 * u.frame.w;
+    }
+    if (sea && (ZONE == FAR || ZONE == MIDDLE)) {
+        // No lower than the next strip begins.
+        let low = strip_at_down(select(NEAR_DOWN, FAR_DOWN, ZONE == FAR));
+        if (q.y < low) {
+            let reach = sqrt(max(dot(q, q) - low * low, 0.0));
+            q = vec2<f32>(select(-reach, reach, q.x > 0.0), low);
+        }
+    }
     if ((q.y > line) == sea) {
         // To where its circle meets the horizon, so the two parts leave no
         // gap between them at the rim.
@@ -1622,7 +1655,7 @@ fn bubble(at: vec2<f32>, few: f32) -> f32 {
 // shafts and loses its red first, then its green; foam breaks up under the
 // line, and where it struck the water is white and clears; bubbles rise.
 // Over the line it leaves a film, running down in streaks, and beads. The two
-// have a pipeline each, which covers as much of the glass as its part may.
+// have pipelines of their own, which cover as much of the glass as each may.
 @vertex
 fn vs_wave_under(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
     var q = level(ring(index, i, 0.0, 1.0));
@@ -1631,37 +1664,40 @@ fn vs_wave_under(@builtin(vertex_index) index: u32, @builtin(instance_index) i: 
 }
 
 @vertex
+fn vs_wave_spray(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
+    return over_line(index, i, 0.55);
+}
+
+@vertex
 fn vs_wave_film(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> Varying {
+    return over_line(index, i, FILM_UP);
+}
+
+// From as low as its line laps to `up` over it.
+fn over_line(index: u32, i: u32, up: f32) -> Varying {
     var q = level(ring(index, i, 0.0, 1.0));
-    if (u.wave.z == 0.0) {
-        // Nor any so far over it that no spray gets there.
-        q.y = min(q.y, u.green.x + 1.0);
-    }
-    q.y = max(q.y, u.green.x - LAPS_DOWN);
+    q.y = clamp(q.y, u.green.x - LAPS_DOWN, u.green.x + up);
     return Varying(round_glass(unlevel(q)));
 }
+
+// How far over it there is a film left, less where the line laps.
+const FILM_UP: f32 = 1.3;
 
 // How far over its line and under it the water laps, at most, and as much more
 // as the edge of a ring's quad may cut off.
 const LAPS_UP: f32 = 0.50;
 const LAPS_DOWN: f32 = 0.43;
 
-// The wave at `q` of the level glass: how deep under the water's edge, its foam
-// and its murk (heaps of it, turning over as they rise), and the lace on them.
-struct Lapping {
-    depth: f32,
-    heaps: f32,
-    lace: vec4<f32>,
-};
-
-fn lapping(q: vec2<f32>) -> Lapping {
+// How deep `q` of the level glass is under the water's edge, which laps.
+fn under_line(q: vec2<f32>) -> f32 {
     let t = u.green.z;
-    let since = u.green.y;
     let laps = wave_tile(vec2<f32>(q.x * 0.17 + t * 0.040, 0.37 + t * 0.019));
-    let depth = u.green.x + (laps.w - 0.45) * mix(0.34, 0.70, u.wave.x) - q.y;
-    let heaps = billows(q * 0.42 + vec2<f32>(t * 0.031, -since * 0.10)).x;
-    let lace = wave_tile(q * vec2<f32>(0.62, 0.80) + vec2<f32>(-t * 0.040, -since * 0.13) + heaps * 0.10);
-    return Lapping(depth, heaps, lace);
+    return u.green.x + (laps.w - 0.45) * mix(0.34, 0.70, u.wave.x) - q.y;
+}
+
+// The lace of its foam, over `heaps`.
+fn lacing(q: vec2<f32>, heaps: f32) -> vec4<f32> {
+    return wave_tile(q * vec2<f32>(0.62, 0.80) + vec2<f32>(-u.green.z * 0.040, -u.green.y * 0.13) + heaps * 0.10);
 }
 
 // By night there is a little left of it.
@@ -1669,41 +1705,52 @@ fn light_in_water() -> vec3<f32> {
     return u.mist.rgb + vec3<f32>(0.006, 0.012, 0.014);
 }
 
+// What is over its line: spray thrown up ahead of it as it comes; and, as it
+// goes, the glass still running. Each has the lip of the water as much as it
+// has the wave.
+@fragment
+fn fs_wave_spray(in: Varying) -> @location(0) vec4<f32> {
+    let q = level(field_position(in.position.xy, u.frame));
+    let over = -under_line(q);
+    if (over <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let lace = lacing(q, 0.5);
+    let spray = smoothstep(0.50, 0.72, lace.z * 0.30 + lace.w * 0.75) * exp(-over * 7.0) * u.wave.x;
+    let lip = exp(-over * over * 9000.0);
+    return lying_on_glass((spray * 0.8 + lip * 0.5) * (1.0 - u.wave.z));
+}
+
 @fragment
 fn fs_wave_film(in: Varying) -> @location(0) vec4<f32> {
     let q = level(field_position(in.position.xy, u.frame));
-    let w = lapping(q);
-    if (w.depth >= 0.0) {
+    let over = -under_line(q);
+    if (over <= 0.0) {
         return vec4<f32>(0.0);
     }
-    let t = u.green.z;
-    let rough = u.wave.x;
-    let drains = u.wave.z;
-    let lace = w.lace;
-    // Above it: spray thrown up ahead of it as it comes; and as it goes
-    // the glass still running.
-    let over = -w.depth;
-    let spray = smoothstep(0.50, 0.72, lace.z * 0.30 + lace.w * 0.75) * exp(-over * 7.0) * rough * (1.0 - drains);
-    let run = wave_tile(vec2<f32>(q.x * 0.95 + 0.03 * sin(q.y * 9.0), 0.21 + q.y * 0.07 + t * 0.016)).w;
+    let run = wave_tile(vec2<f32>(q.x * 0.95 + 0.03 * sin(q.y * 9.0), 0.21 + q.y * 0.07 + u.green.z * 0.016)).w;
     // Dry by the time the wave is no longer drawn (`SHOWS`).
-    let film = smoothstep(0.42, 0.74, run) * exp(-over * 1.5) * drains * smoothstep(-1.4, -0.8, u.green.x);
+    let wet = exp(-over * 1.5) * smoothstep(FILM_UP - 0.4, 0.3, over) * smoothstep(-1.4, -0.8, u.green.x);
     let lip = exp(-over * over * 9000.0);
-    let cover_ = clamp(spray * 0.8 + film * 0.45 + lip * 0.5, 0.0, 1.0);
-    return vec4<f32>(encode(light_in_water() * vec3<f32>(0.86, 0.95, 0.96)).rgb, cover_);
+    return lying_on_glass((smoothstep(0.42, 0.74, run) * wet * 0.45 + lip * 0.5) * u.wave.z);
+}
+
+fn lying_on_glass(much: f32) -> vec4<f32> {
+    return vec4<f32>(encode(light_in_water() * vec3<f32>(0.86, 0.95, 0.96)).rgb, min(much, 1.0));
 }
 
 @fragment
 fn fs_wave_under(in: Varying) -> @location(0) vec4<f32> {
     let q = level(field_position(in.position.xy, u.frame));
-    let w = lapping(q);
-    if (w.depth < 0.0) {
+    let depth = under_line(q);
+    if (depth < 0.0) {
         return vec4<f32>(0.0);
     }
     let t = u.green.z;
     let rough = u.wave.x;
-    let depth = w.depth;
-    let heaps = w.heaps;
-    let lace = w.lace;
+    // Its foam and its murk: heaps of it, turning over as they rise.
+    let heaps = billows(q * 0.42 + vec2<f32>(t * 0.031, -u.green.y * 0.10)).x;
+    let lace = lacing(q, heaps);
     // What light is left of it, by colour; and how near the line it is.
     let fades = exp(-depth * vec4<f32>(3.4, 1.35, 1.05, 6.5));
     let shaft = wave_tile(vec2<f32>(q.x * 0.30 + q.y * 0.13 + t * 0.011, t * 0.019)).w;

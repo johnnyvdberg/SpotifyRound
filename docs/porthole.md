@@ -138,7 +138,9 @@ lightning and seas belong to its weather.
   (`SPOTIFY_ROUND_BAKE_CACHE=0` turns the keeping off).
 - **The stars.** 1,200 strewn over the sky ahead, a quad each, no larger than it shows, in the
   sights' layer: under every sight, dimmed by the clouds before them, hidden by the moon.
-- **The sea.** Each pixel's view ray meets the sea plane; two layers of a small repeating tile of
+- **The sea.** It is drawn in three strips, each by a pipeline with only what shows there (`ZONE`):
+  far off, where its crests stand over the horizon and its sets show; near by, where the hull's wash
+  is; and between. Each pixel's view ray meets the sea plane; two layers of a small repeating tile of
   waves, the swell and the chop across it, give its slope, which reflects the heavens, the sun's
   or moon's glitter and, where it is steep enough for the weather, foam. It ends
   7 km off, where it curves away, short of where the haze would hide it on a clear day; the waves
