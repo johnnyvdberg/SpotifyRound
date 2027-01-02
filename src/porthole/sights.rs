@@ -120,8 +120,9 @@ pub const KINDS: [(&str, &str); 38] = [
 
 /// The kinds that are all soft glow or smoke, which are drawn half as large
 /// and laid in the layer by one shape over them all.
-pub const SOFT: [usize; 8] = [
+pub const SOFT: [usize; 9] = [
     Kind::Fireball as usize,
+    Kind::Rocket as usize,
     Kind::Halo as usize,
     Kind::Bow as usize,
     Kind::Glow as usize,

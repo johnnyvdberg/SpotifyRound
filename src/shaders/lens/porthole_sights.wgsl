@@ -264,8 +264,15 @@ fn fs_sight_scenery(in: SightVarying) -> @location(0) vec4<f32> {
     // Below the horizon its image, broken into bands by the swell: read in
     // angle, wide across and fine down, as far-off water is too fine to read
     // in metres.
-    let t = wave_tile(vec2<f32>(az * 6.0, d.y * 120.0) + u.wave_shift.zw);
     let below = d.y < 0.0;
+    // Nothing stands so high over it, the swell in its image and all.
+    if (abs(d.y) > s.a.z * 1.35 + 4.0 * u.frame.w * u.optics.x + select(0.0, 0.8 * u.waves.y, below)) {
+        return vec4<f32>(0.0);
+    }
+    var t = vec4<f32>(0.0);
+    if (below) {
+        t = wave_tile(vec2<f32>(az * 6.0, d.y * 120.0) + u.wave_shift.zw);
+    }
     let tilt = select(vec2<f32>(0.0), t.xy * u.waves.y * vec2<f32>(0.4, 0.8), below);
     let shape = landmark(s.a, s.b.x, az + tilt.x, abs(d.y) + tilt.y);
     if (below) {
@@ -1775,7 +1782,10 @@ fn fs_sight_bolt(in: SightVarying) -> @location(0) vec4<f32> {
     var near = 1e3;
     var forks = 1e3;
     var last = top;
-    for (var k = 1; k <= 7; k++) {
+    // Only where it strikes, and while it does.
+    let strikes = s.b.z > 0.0 && p.y < top.y + 0.1 * spread && p.y > base.y - 0.1 * spread
+        && abs(p.x - mix(base.x, top.x, clamp((p.y - base.y) / (top.y - base.y), 0.0, 1.0))) < 0.6 * spread;
+    for (var k = 1; k <= 7 && strikes; k++) {
         let f = f32(k) / 7.0;
         let jitter = (hash21(vec2<f32>(f32(k), s.b.x)) - 0.5) * spread * 0.35 * (1.0 - abs(f - 0.5));
         let to = mix(top, base, f) + vec2<f32>(select(jitter, 0.0, k == 7), 0.0);
@@ -3020,8 +3030,12 @@ fn fs_sight_lighthouse(in: SightVarying) -> @location(0) vec4<f32> {
         let at = vec2<f32>(mix(-30.0, 24.0, h), 0.0);
         let rise = (20.0 + 16.0 * h) * (1.0 - exp(-since * 2.4)) - 2.0 * since * since;
         let c = (q - at) / vec2<f32>(6.0 + since * 5.0, max(rise, 1.0));
+        let from_ = length(c);
+        if (from_ >= 1.05) {
+            continue;
+        }
         let drops = wave_tile(q * vec2<f32>(0.035, 0.022) - vec2<f32>(0.0, since * 0.07) + h).w;
-        spray += smoothstep(1.05, 0.15, length(c)) * smoothstep(0.18, 0.5, drops) * exp(-since * 0.6) * 1.6 * rough;
+        spray += smoothstep(1.05, 0.15, from_) * smoothstep(0.18, 0.5, drops) * exp(-since * 0.6) * 1.6 * rough;
     }
     // The wash along the waterline, up the rock's gullies and back.
     let surge = 0.5 + 0.5 * sin(t * 0.9 + q.x * 0.13);

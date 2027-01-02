@@ -85,11 +85,11 @@ const HEAVENS: [u32; 2] = [BAKE[0], 512 + COAST_ROWS];
 /// Its last rows, which hold the stop's coast (`coast_ahead`), in two bands:
 /// as fine as the glass shows it.
 const COAST_ROWS: u32 = 320;
-const SLICES: u32 = 8;
+const SLICES: u32 = 16;
 /// How many columns of a cloud strip are baked a frame, in time for the stop
 /// it is for: unseen, behind what hides an arrival or as time rushes by; and
 /// while frames are shown that leave little time for it.
-const QUICKLY: u32 = 32;
+const QUICKLY: u32 = 24;
 const SLOWLY: u32 = 2;
 /// How far the clouds may drift from the strip's middle before it is.
 const DRIFT: f32 = 0.38;
@@ -112,7 +112,7 @@ const MIST_IN: f32 = 4.0;
 const MIST_OUT: f32 = 5.0;
 /// How long after it arrives all of the glass is hidden: long enough for the
 /// bake.
-const HIDDEN: f32 = 0.62;
+const HIDDEN: f32 = 0.75;
 /// Where a wave's line lies clear under the glass and clear over it, field
 /// units, however it laps (`under_line`).
 const UNDER: f32 = -1.5;
@@ -1455,9 +1455,9 @@ const FLAKES: u32 = 4200;
 /// the glass (`ring` in the shader).
 const STREAKS: u32 = 338 * 12;
 const RING: u32 = 64;
-/// The rings of them that the sea and the sky are drawn with, for the bevel's
-/// bend to be worked out at their corners (`part` in the shader).
-const RINGS: u32 = 5;
+/// The quads of the sea and the sky: four rings of 32, for the bevel's bend to
+/// be worked out at their corners (`part` in the shader).
+const PART: u32 = 4 * 32;
 /// The quads of the great seas (`vs_swell`), and the pieces `vs_bolt` makes a
 /// bolt and its branches of.
 const PATCHES: u32 = (SHEET[0] * SHEET[1]) as u32;
@@ -2736,7 +2736,8 @@ impl Porthole {
                 Over::Rain => params.rain[0] > 0.0,
                 Over::Mist => params.wave[1] == 0.0,
                 Over::Under => params.green[0] > SHOWS,
-                Over::Spray => params.green[0] > SHOWS && params.wave[2] < 1.0,
+                // (As the spray goes, `goes` in the shader.)
+                Over::Spray => params.green[0] > SHOWS && params.wave[2] * 3.0 < 1.0,
                 Over::Film => params.green[0] > SHOWS && params.wave[2] > 0.0,
                 _ => true,
             })
@@ -2746,7 +2747,7 @@ impl Porthole {
                 Over::Rain => (*at, STREAKS),
                 Over::Flakes => (*at, (FLAKES as f32 * self.falls) as u32),
                 Over::Drops => (*at, drops),
-                Over::Far | Over::Middle | Over::Near | Over::Sky => (*at, RING * RINGS),
+                Over::Far | Over::Middle | Over::Near | Over::Sky => (*at, PART),
                 Over::Mist | Over::Under | Over::Spray | Over::Film | Over::Rim => (*at, RING),
             })
             .collect();
@@ -4181,11 +4182,17 @@ mod tests {
                     break;
                 }
             }
-            assert_eq!(frames, BAKE[0] / QUICKLY, "frames for {condition:?}");
+            assert_eq!(
+                frames,
+                BAKE[0].div_ceil(QUICKLY),
+                "frames for {condition:?}"
+            );
             assert!(frames as f32 / 60.0 < HIDDEN);
             // And the next stop's, as the kiosk bakes them.
             for k in 0..BAKE[0] / SLOWLY + SLICES {
-                sliced.frame_at(&gpu, start + 20.0 + f64::from(k) / 60.0, seed);
+                // (Long enough before the frames below for their glass to be
+                // made afresh, as the other's is: `Glass::follow`.)
+                sliced.frame_at(&gpu, start + 12.0 + f64::from(k) / 60.0, seed);
             }
             let next = (seed, stop + 1, sliced.settings.hours_by());
             assert_eq!(sliced.baked(next), BAKE[0]);
@@ -4413,7 +4420,11 @@ mod tests {
                 }
             }
             some.sort_by(f64::total_cmp);
-            took.push((some[some.len() / 2], some[some.len() - 2], label));
+            took.push((
+                some[some.len() / 2],
+                some[some.len() - 2],
+                format!("{label} ({})", step + 1),
+            ));
         }
         took.sort_by(|a, b| b.0.total_cmp(&a.0));
         let over = took.iter().filter(|t| t.0 > BUDGET).count();
