@@ -209,16 +209,19 @@ fn landmark(s: vec4<f32>, i: f32, az: f32, e: f32) -> vec4<f32> {
     // peaked. First how high it stands here, rough along its top: the wave
     // tile's height, read along a line.
     let ice = s.w >= 0.5;
-    let rough = wave_tile(vec2<f32>(az * 9.0, i * 0.37)).w;
+    var rough = 0.5;
     let lean = 0.4 * sin(i * 2.7 + 1.0);
-    var h = s.z * smoothstep(1.0, 0.75, abs(x)) * mix(1.0, 1.0 - abs(x), s.w - 1.0) * (0.86 + 0.14 * rough) * (1.0 + 0.3 * lean * x);
+    var h = 0.0;
     var slope = 0.0;
-    if (!ice) {
+    if (ice) {
+        rough = wave_tile(vec2<f32>(az * 9.0, i * 0.37)).w;
+        h = s.z * smoothstep(1.0, 0.75, abs(x)) * mix(1.0, 1.0 - abs(x), s.w - 1.0) * (0.86 + 0.14 * rough) * (1.0 + 0.3 * lean * x);
+    } else {
         let big = wave_tile(vec2<f32>(az * 2.2, 0.71));
         let small = wave_tile(vec2<f32>(az * 4.7, 0.23));
         let hills = 0.25 + 0.75 * smoothstep(0.25, 0.7, 0.75 * big.w + 0.25 * small.w);
         let across = 1.0 - x * x;
-        h = s.z * across * (1.6 - 0.6 * across) * hills * (0.9 + 0.1 * rough);
+        h = s.z * across * (1.6 - 0.6 * across) * hills * (0.9 + 0.1 * small.w);
         slope = 0.75 * big.x + 0.5 * small.x;
     }
     let shown = smoothstep(h + pixel, h - pixel, e);
@@ -2235,7 +2238,7 @@ fn fs_sight_ash(in: SightVarying) -> @location(0) vec4<f32> {
     let up = max(vent.y, 0.0);
     let lean = vent.x - up * up * 1.1 - up * 0.10;
     // Nothing of it out here.
-    if (vent.y < -0.02 || abs(lean) > 0.040 + 0.62 * up + 0.010 * b.x) {
+    if (vent.y < -0.02 || up > 0.42 || abs(lean) > 0.040 + 0.62 * up + 0.010 * b.x) {
         return vec4<f32>(0.0);
     }
     // It climbs in heaps, some thicker, some nearly parted.
@@ -2260,9 +2263,11 @@ fn fs_sight_ash(in: SightVarying) -> @location(0) vec4<f32> {
     var heat = 0.0;
     // The first of it a jet; and a little spatter at the lip all the while.
     let jet = vent.x / (0.0035 + 0.16 * up);
-    let spatter = 0.6 + 0.8 * grit(vec2<f32>(vent.x * 420.0, vent.y * 260.0 - t * 5.0));
-    heat += exp(-jet * jet - up * 30.0 / max(b.y, 0.2)) * smoothstep(0.0, 0.1, b.x) * exp(-b.x * 1.7) * b.y * spatter * 1.5;
-    heat += exp(-jet * jet - up * 170.0) * 0.55 * spatter;
+    if (abs(jet) < 2.5) {
+        let spatter = 0.6 + 0.8 * grit(vec2<f32>(vent.x * 420.0, vent.y * 260.0 - t * 5.0));
+        heat += exp(-jet * jet - up * 30.0 / max(b.y, 0.2)) * smoothstep(0.0, 0.1, b.x) * exp(-b.x * 1.7) * b.y * spatter * 1.5;
+        heat += exp(-jet * jet - up * 170.0) * 0.55 * spatter;
+    }
     let light = colour * ash * (1.0 - min(0.5 * heat, 0.8)) + molten(min(heat, 1.25)) * smoothstep(-0.02, 0.0, vent.y);
     return vec4<f32>(light, ash * 0.85);
 }
@@ -2332,6 +2337,10 @@ fn fs_sight_volcano(in: SightVarying) -> @location(0) vec4<f32> {
     let t = s.a.w;
     let x = v.vent.x / s.a.y;
     let pixel = u.frame.w * u.optics.x;
+    // Well over its slope, or under the sea, there is none of it.
+    if (e < 0.0 || e > h * (1.1 * exp(-abs(x) * 3.4) + 0.12) + pixel) {
+        return vec4<f32>(0.0);
+    }
     let rough = grit(vec2<f32>(x * 21.0, s.b.x)) - 0.5 + 0.4 * (grit(vec2<f32>(x * 57.0, s.b.x + 5.0)) - 0.5);
     // A shoulder on one side, where it once broke out; a lip higher on the
     // other.
@@ -2353,8 +2362,8 @@ fn fs_sight_volcano(in: SightVarying) -> @location(0) vec4<f32> {
     let turned = 0.62 * large.xy + 0.38 * small.xy;
     let open_ = mix(0.45, 1.0, smoothstep(0.0, 0.22, large.z)) * (0.72 + 0.56 * grain);
     // The channels.
-    let sway = vec2<f32>(grit(vec2<f32>(depth * 2.6, s.b.x * 1.9)), grit(vec2<f32>(depth * 3.3 + 8.0, s.b.x * 0.7))) - 0.5;
-    let twist = 0.10 * (grit(vec2<f32>(depth * 11.0, s.b.x)) - 0.5);
+    let sway = 0.22 * sin(depth * vec2<f32>(7.0, 9.0) + s.b.x * vec2<f32>(1.9, 0.7)) + 0.10 * sin(depth * vec2<f32>(17.0, 15.0) + s.b.x);
+    let twist = 0.022 * sin(depth * 41.0 + s.b.x) + 0.014 * sin(depth * 73.0);
     let channel = x / (0.05 + 0.55 * depth) + 0.55 * sway.x + twist;
     let other = channel - 0.55 * sway.x + 0.65 * sway.y;
     let off = abs(vec3<f32>(channel + 0.28, other - 0.42, channel - 0.02 - 0.5 * depth));
