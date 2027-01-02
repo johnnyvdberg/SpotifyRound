@@ -12,6 +12,10 @@ struct SightVarying {
     @location(0) @interpolate(flat) index: u32,
 };
 
+// How many pixels of the glass one of this layer is, each way: 2 for the kinds
+// that are all soft (`sights::SOFT`), which have a smaller layer of their own.
+override SOFT: f32 = 1.0;
+
 // The quad of shape `i`: two triangles over its area.
 @vertex
 fn vs_sight(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> SightVarying {
@@ -31,6 +35,12 @@ fn unlevel(q: vec2<f32>) -> vec2<f32> {
 // Fades what a shape lays on the sea out before its quad's lower edge.
 fn runs_out(p: vec2<f32>, shape: Shape) -> f32 {
     return smoothstep(0.0, 0.16, p.y - shape.area.y);
+}
+
+// What the soft kinds have drawn, laid in this layer.
+@fragment
+fn fs_sight_soft(in: SightVarying) -> @location(0) vec4<f32> {
+    return textureSampleLevel(sights, baked_sampler, in.position.xy / (2.0 * u.frame.xy), 0.0);
 }
 
 // A shape of many quads (`Kind::quads`) numbers them from `MANY` times its
@@ -146,7 +156,7 @@ fn glimmer(p: vec2<f32>) -> vec3<f32> {
 
 // The pixel in a shape's own metres, from its anchor `a`.
 fn local(in: SightVarying, a: vec4<f32>) -> vec2<f32> {
-    let p = field_position(in.position.xy, u.frame);
+    let p = field_position(in.position.xy * SOFT, u.frame);
     return (level(p) - a.xy) / a.z;
 }
 
@@ -379,15 +389,25 @@ fn land_tile(at: vec2<f32>) -> vec4<f32> {
     return textureSampleLevel(baked, baked_sampler, uv, 0.0);
 }
 
+// Where the peaks' heights are read: aslant, or their tile would show twice
+// along a coast.
+fn ranges(o: f32, z: f32, n: f32) -> vec2<f32> {
+    return vec2<f32>(o * 1.15 + z * 0.22 + 7.0 * n, z * 0.60 - o * 0.43 + 3.0 * n);
+}
+
 // How high the land stands, of its height, at `o` radians along the coast and
 // `z` of the way in from the shore: `kind`, `sights::Coast`.
 fn land(s: Shape, kind: i32, o: f32, z: f32) -> f32 {
     let n = s.b.x;
     let x = o / s.a.y;
     if (kind == 13) {
-        // Peaks: foothills, and the ranges rising behind them.
-        let t = land_tile(vec2<f32>(o * 1.35 + 7.0 * n, z * 0.62 + 3.0 * n)).x;
-        return (0.10 + 1.25 * t * smoothstep(-0.15, 0.75, z)) * smoothstep(1.0, 0.45, abs(x)) * smoothstep(0.0, 0.05, z);
+        // Peaks: foothills, and the ranges rising behind them, here to
+        // summits and there to passes.
+        let t = land_tile(ranges(o, z, n)).x;
+        let massif = smoothstep(0.15, 0.45, land_tile(vec2<f32>(o * 0.31 + 3.0 * n, z * 0.11 + n)).x);
+        let hills = 0.42 * t * smoothstep(0.0, 0.30, z);
+        let range = 1.25 * t * (0.50 + 0.95 * t) * (0.66 + 0.34 * massif) * smoothstep(0.18, 0.72, z);
+        return (0.02 + max(hills, range)) * smoothstep(1.0, 0.45, abs(x)) * smoothstep(0.0, 0.05, z);
     }
     if (kind == 14) {
         // A volcano long asleep: its cone cut by gullies that run down from
@@ -400,11 +420,18 @@ fn land(s: Shape, kind: i32, o: f32, z: f32) -> f32 {
         return cone * (0.62 + 0.75 * t.x * smoothstep(0.0, 0.3, r)) * smoothstep(1.0, 0.93, r);
     }
     if (kind == 15) {
-        // Limestone towers, each out of the water by itself.
-        let c = rock_tile(vec2<f32>(o * 21.0, z * 9.0) / FACETS + 3.0 * n);
-        let there = step(0.34, c.y) * smoothstep(1.0, 0.8, abs(x));
-        let t = land_tile(vec2<f32>(o * 5.0, z * 2.0) + n).x;
-        return there * (0.28 + 0.66 * c.x) * smoothstep(0.03, 0.22, c.z) * (0.82 + 0.4 * t);
+        // Limestone towers, each out of the water by itself, in four rows: sheer,
+        // round on top, no two as high or as broad.
+        let row = floor(z * 4.0);
+        let along = o * 15.0 + 0.37 * row + 9.0 * n;
+        let h = hash22(vec2<f32>(floor(along), row + floor(n * 100.0)));
+        let g = hash21(vec2<f32>(row + 3.7, floor(along)));
+        let half = 0.24 + 0.24 * h.y;
+        let rough = land_tile(vec2<f32>(o * 4.0, z * 3.0) + n).x;
+        let p = vec2<f32>((fract(along) - 0.5 - (0.48 - half) * (2.0 * g - 1.0)) / half, (fract(z * 4.0) - 0.5) / 0.46);
+        let r = length(p) + 0.55 * (rough - 0.42);
+        let there = step(0.36, fract(g * 7.7)) * smoothstep(1.0, 0.8, abs(x));
+        return there * (0.30 + 0.70 * h.x) * smoothstep(1.0, 0.70, r) * (1.0 - 0.46 * r * r);
     }
     // Tablelands: the plain, a bench, and what is left of the old level.
     let t = land_tile(vec2<f32>(o * 0.85 + 7.0 * n, z * 0.42 + 2.0 * n));
@@ -470,7 +497,8 @@ fn terrain(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
     let dz = 0.006;
     let along = (land(s, kind, o + dx, z) - land(s, kind, o - dx, z)) * tall / (2.0 * dx);
     let inward = (land(s, kind, o, z + dz) - land(s, kind, o, z - dz)) * tall / (2.0 * dz * DEEP);
-    let normal = normalize(vec3<f32>(-along, 0.62, -inward));
+    // (Mountains further off than they are drawn: their slopes stand out more.)
+    let normal = normalize(vec3<f32>(-along, select(0.62, 0.42, kind == 13), -inward));
     let level_ = normal.y;
     // The lamp, and the shadow of what stands towards it.
     let lamp = u.light.xyz;
@@ -481,7 +509,7 @@ fn terrain(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         hides = max(hides, there - h - max(lamp.y, 0.03) * d / tall);
     }
     let direct = max(dot(normal, lamp), 0.0) * (1.0 - smoothstep(0.0, 0.10, hides)) * u.light.w;
-    let t = land_tile(vec2<f32>(o * 1.35 + 7.0 * s.b.x, z * 0.62 + 3.0 * s.b.x));
+    let t = land_tile(ranges(o, z, s.b.x));
     let side = sign(lamp.x - s.a.x);
     let worn = rubble(vec2<f32>(o, e) / pixel, 1.6, side);
     let coarse = grit(vec2<f32>(o * 70.0, h * 9.0 + z * 20.0));
@@ -494,10 +522,10 @@ fn terrain(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         let wood = mix(vec3<f32>(0.05, 0.09, 0.05), vec3<f32>(0.13, 0.17, 0.08), coarse);
         ground = mix(wood, stone, smoothstep(0.16, 0.34, h + 0.12 * (coarse - 0.5) + 0.25 * (0.6 - level_)));
         // Snow where it can lie, and lower down the gullies.
-        let line = select(0.44, 0.16, s.b.w > 0.5);
+        let line = select(0.36, 0.12, s.b.w > 0.5);
         let lies = smoothstep(line - 0.08, line + 0.12, h + 0.16 * (0.5 - t.w) + 0.1 * (coarse - 0.5))
-            * smoothstep(0.40, 0.62, level_ + 0.22 * worn);
-        ground = mix(ground, vec3<f32>(0.90, 0.93, 0.98), lies);
+            * smoothstep(0.20, 0.42, level_ + 0.25 * worn);
+        ground = mix(ground, vec3<f32>(1.08, 1.12, 1.18), lies);
     } else if (kind == 14) {
         let forest = mix(vec3<f32>(0.045, 0.10, 0.035), vec3<f32>(0.15, 0.23, 0.07), coarse * 0.6 + 0.5 * level_) * (1.0 + 0.5 * worn);
         let lava = vec3<f32>(0.20, 0.15, 0.13) * (0.8 + 0.5 * coarse + 0.5 * worn);
@@ -507,8 +535,9 @@ fn terrain(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
         // Pale rock stained down its face; jungle on all it can hold to.
         let stain = grit(vec2<f32>(o * 260.0, up * 2.2));
         let stone = mix(vec3<f32>(0.34, 0.32, 0.28), vec3<f32>(0.70, 0.67, 0.59), smoothstep(0.25, 0.7, stain)) * (1.0 + 0.45 * worn);
-        let jungle = mix(vec3<f32>(0.05, 0.11, 0.04), vec3<f32>(0.16, 0.25, 0.08), coarse) * (1.0 + 0.5 * worn);
-        ground = mix(stone, jungle, smoothstep(0.30, 0.55, level_ + 0.35 * (coarse - 0.5) + 0.12 * up));
+        let leaves = grit(vec2<f32>(o * 190.0 + 3.0, up * 14.0));
+        let jungle = mix(vec3<f32>(0.05, 0.11, 0.04), vec3<f32>(0.16, 0.25, 0.08), leaves) * (1.0 + 0.5 * worn);
+        ground = mix(stone, jungle, smoothstep(0.26, 0.48, level_ + 0.75 * (leaves - 0.5)));
         // Undercut by the sea.
         open_ *= smoothstep(-0.02, 0.07, up);
     } else {
@@ -524,7 +553,7 @@ fn terrain(s: Shape, kind: i32, o: f32, e: f32) -> vec4<f32> {
     var colour = ground * (shade * 0.72 * open_ + lit * (0.14 * open_ + 0.95 * direct));
     // Surf along its foot; and the haze, thicker low down and further in.
     colour = mix(colour, lit * 0.7, 0.35 * smoothstep(1.6 * pixel, 0.3 * pixel, e));
-    let haze = clamp(0.6 * s.b.y * (0.75 + 0.95 * z) + 0.13 * z + 0.14 * exp(-up / 0.3), 0.0, 0.94);
+    let haze = clamp(0.6 * s.b.y * (0.70 + 0.60 * z) + 0.10 * z + 0.14 * exp(-up / 0.3), 0.0, 0.94);
     return vec4<f32>(mix(colour, u.horizon.rgb, haze) * shown, shown);
 }
 
@@ -2097,7 +2126,7 @@ fn fs_sight_bow(in: SightVarying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sight_beams(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let f = field_position(in.position.xy, u.frame);
+    let f = field_position(in.position.xy * SOFT, u.frame);
     let p = level(f);
     let down = max(s.a.y - p.y, 0.05);
     // Where the shaft through here is bound.
@@ -2152,7 +2181,7 @@ fn burst(s: Shape) -> vec2<f32> {
 }
 
 fn eruption(in: SightVarying, s: Shape) -> Eruption {
-    let d = ray(field_position(in.position.xy, u.frame));
+    let d = ray(field_position(in.position.xy * SOFT, u.frame));
     let b = burst(s);
     // It smoulders, and flares up with each burst.
     let beat = 0.42 + 0.06 * sin(s.a.w * 1.9) + 0.75 * b.y * smoothstep(0.0, 0.18, b.x) * exp(-b.x * 0.85);

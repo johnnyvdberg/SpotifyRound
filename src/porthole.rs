@@ -2336,6 +2336,7 @@ impl Porthole {
             }),
             Some(crate::lens::Layering {
                 kinds: &sights::KINDS,
+                soft: Some((&sights::SOFT, sights::Kind::Soft as usize)),
             }),
             Some(crate::lens::Ahead {
                 entry: "fs_heavens",

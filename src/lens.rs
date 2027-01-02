@@ -73,6 +73,11 @@ pub struct Baking<'a> {
 /// ([`Lens::render_shot`]).
 pub struct Layering<'a> {
     pub kinds: &'a [(&'a str, &'a str)],
+    /// Those of them too soft to need every pixel, which are drawn half as
+    /// large, each way, into a layer of their own (`SOFT`, 2 in their
+    /// shaders); and the kind that reads that at binding 3 and lays it in the
+    /// layer.
+    pub soft: Option<(&'a [usize], usize)>,
 }
 
 /// What of a scene moves so slowly that it is drawn ahead, a slice a frame:
@@ -148,9 +153,19 @@ struct Layer {
     /// Binds a stand-in for the layer, which cannot be read while it is
     /// drawn into.
     group: wgpu::BindGroup,
+    soft: Option<Soft>,
     /// Whether it was left clear, so a frame with nothing in it need not
     /// clear it again.
     clear: std::cell::Cell<bool>,
+}
+
+/// Its soft shapes' ([`Layering::soft`]).
+struct Soft {
+    view: wgpu::TextureView,
+    kinds: Vec<usize>,
+    /// The kind that lays them, and what it reads them by.
+    laid: usize,
+    group: wgpu::BindGroup,
 }
 
 /// The repeating part's texture and its smaller copies, each half the last:
@@ -706,18 +721,36 @@ impl Lens {
             let pipelines = layering
                 .kinds
                 .iter()
-                .map(|&(vertex, entry)| {
+                .enumerate()
+                .map(|(i, &(vertex, entry))| {
+                    let soft = layering.soft.is_some_and(|(kinds, _)| kinds.contains(&i));
+                    let constants: &[(&str, f64)] = if soft { &[("SOFT", 2.0)] } else { &[] };
                     pipeline(
                         &format!("{label} {entry}"),
                         vertex,
                         entry,
                         BAKE_FORMAT,
                         Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        &[],
+                        constants,
                     )
                 })
                 .collect();
+            let soft = layering.soft.map(|(kinds, laid)| {
+                let view = texture(
+                    label,
+                    [SIZE / 2, SIZE / 2],
+                    BAKE_FORMAT,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                );
+                Soft {
+                    kinds: kinds.to_vec(),
+                    laid,
+                    group: group(baked, &view, &tile, drawn_ahead),
+                    view,
+                }
+            });
             Layer {
+                soft,
                 pipelines,
                 group: group(baked, &stand_in, &tile, drawn_ahead),
                 view,
@@ -1111,11 +1144,15 @@ impl Lens {
             .filter(|l| !(shapes.is_empty() && l.clear.get()))
         {
             layer.clear.set(shapes.is_empty());
-            gpu.profiled(&self.scopes[1], &mut encoder, |encoder| {
+            let is_soft = |kind: usize| {
+                let soft = layer.soft.as_ref();
+                soft.is_some_and(|soft| soft.kinds.contains(&kind))
+            };
+            let draw = |encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, soft| {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(self.label),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &layer.view,
+                        view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
@@ -1128,11 +1165,23 @@ impl Lens {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_bind_group(0, &layer.group, &[]);
                 for (kind, instances) in shapes {
+                    if is_soft(*kind) != soft {
+                        continue;
+                    }
+                    let laid = layer.soft.as_ref().filter(|soft| soft.laid == *kind);
+                    pass.set_bind_group(0, laid.map_or(&layer.group, |soft| &soft.group), &[]);
                     pass.set_pipeline(&layer.pipelines[*kind]);
                     pass.draw(0..6, instances.clone());
                 }
+            };
+            gpu.profiled(&self.scopes[1], &mut encoder, |encoder| {
+                if let Some(soft) = &layer.soft
+                    && shapes.iter().any(|(kind, _)| is_soft(*kind))
+                {
+                    draw(encoder, &soft.view, true);
+                }
+                draw(encoder, &layer.view, false);
             });
         }
         gpu.profiled(&self.scopes[2], &mut encoder, |encoder| {

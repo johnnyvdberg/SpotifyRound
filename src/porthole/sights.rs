@@ -43,6 +43,8 @@ pub enum Kind {
     Halo,
     Bow,
     Flash,
+    /// What the [`SOFT`] kinds have drawn.
+    Soft,
     Glow,
     Ash,
     Volcano,
@@ -75,7 +77,7 @@ pub enum Kind {
 }
 
 /// Each kind's vertex and fragment entry points, in [`Kind`]'s order.
-pub const KINDS: [(&str, &str); 37] = [
+pub const KINDS: [(&str, &str); 38] = [
     ("vs_star", "fs_sight_star"),
     ("vs_sight", "fs_sight_comet"),
     ("vs_sight", "fs_sight_eclipse"),
@@ -84,6 +86,7 @@ pub const KINDS: [(&str, &str); 37] = [
     ("vs_sight", "fs_sight_halo"),
     ("vs_sight", "fs_sight_bow"),
     ("vs_sight", "fs_sight_flash"),
+    ("vs_sight", "fs_sight_soft"),
     ("vs_sight", "fs_sight_glow"),
     ("vs_sight", "fs_sight_ash"),
     ("vs_sight", "fs_sight_volcano"),
@@ -113,6 +116,15 @@ pub const KINDS: [(&str, &str); 37] = [
     ("vs_bird", "fs_sight_bird"),
     ("vs_sight", "fs_sight_bottle"),
     ("vs_sight", "fs_sight_streak"),
+];
+
+/// The kinds that are all soft glow or smoke, which are drawn half as large
+/// and laid in the layer by one shape over them all.
+pub const SOFT: [usize; 4] = [
+    Kind::Glow as usize,
+    Kind::Ash as usize,
+    Kind::Beams as usize,
+    Kind::Sweep as usize,
 ];
 
 impl Kind {
@@ -3151,13 +3163,33 @@ pub fn band(shapes: &[Shape; SHAPES], drawn: &[(usize, std::ops::Range<u32>)]) -
     [(low + high) * 0.5, (high - low) * 0.5]
 }
 
-/// The first [`SHAPES`] of `shapes` (the scenery, then each sight in the
+/// The first of `shapes`, up to [`SHAPES`] with the one that lays the soft
+/// ones ([`SOFT`]), (the scenery, then each sight in the
 /// order planned, so a sight is never cut for a later one), in their kinds'
 /// order, and the range of them each kind draws.
 pub fn sorted(
     mut shapes: Vec<(Kind, Shape)>,
 ) -> ([Shape; SHAPES], Vec<(usize, std::ops::Range<u32>)>) {
-    shapes.truncate(SHAPES);
+    shapes.truncate(SHAPES - 1);
+    let soft = shapes
+        .iter()
+        .filter(|(kind, _)| SOFT.contains(&(*kind as usize)))
+        .map(|(_, shape)| shape.area)
+        .reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        });
+    if let Some(area) = soft {
+        let over = Shape {
+            area,
+            ..Shape::default()
+        };
+        shapes.push((Kind::Soft, over));
+    }
     shapes.sort_by_key(|(kind, _)| *kind);
     let mut out = [Shape::default(); SHAPES];
     let mut ranges: Vec<(usize, std::ops::Range<u32>)> = Vec::new();
