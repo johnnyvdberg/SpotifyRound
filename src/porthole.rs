@@ -4459,8 +4459,8 @@ mod tests {
         assert!(worst[0].0 < 1.0, "a seam: {:?}", worst[0]);
     }
 
-    /// Pictures of a few days' sunrises and sunsets from before to after, to
-    /// look at (`LENS_PREVIEW_DIR`; `LENS_STEPS`, of the form `1/2`, takes every
+    /// A few days' sunrises and sunsets from before to after, and one in the high
+    /// latitudes, keep to [`BUDGET`]; and pictures of them, to look at (`LENS_PREVIEW_DIR`; `LENS_STEPS`, of the form `1/2`, takes every
     /// second of them, from the first).
     #[test]
     #[ignore = "needs a GPU adapter"]
@@ -4474,21 +4474,44 @@ mod tests {
         let stops = (DAY / HOLD) as i64;
         let mut scene = Porthole::new(&gpu).expect("a porthole");
         let low = (1..7).flat_map(|day| [(day, 0, "rise"), (day, 13, "set")]);
+        let north = (7..400)
+            .find(|day| Porthole::condition_of(seed, day * stops + 13) == Condition::HighLatitude)
+            .expect("a sunset in the high latitudes");
+        let low = low.chain([(north, 13, "set")]);
+        let mut took: Vec<(f64, String)> = Vec::new();
         for (day, stop, what) in low.skip(nth - 1).step_by(of) {
             let stop = day * stops + stop;
             let condition = Porthole::condition_of(seed, stop);
             let begins = scene.seconds_for(stop as f64 * HOLD, seed);
             for into in [14.0, 32.0, 42.0, 50.0, 58.0, 68.0, 84.0, 120.0] {
                 let pixels = scene.frame_at(&gpu, begins + into, seed);
+                let name = format!("{what}-{day}-{condition:?}-{into:03}.png");
+                let mut some = Vec::new();
+                for frame in 1..30 {
+                    let begun = std::time::Instant::now();
+                    let at = begins + into + f64::from(frame) / 60.0;
+                    let mut params = scene.params(at, seed);
+                    scene.draw(&gpu, &mut params, 0).expect("a frame");
+                    gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+                    if frame >= 10 {
+                        some.push(begun.elapsed().as_secs_f64() * 1e3);
+                    }
+                }
+                some.sort_by(f64::total_cmp);
+                took.push((some[some.len() / 2], name.clone()));
                 if let Some(dir) = &dir {
-                    let name = format!("{what}-{day}-{condition:?}-{into:03}.png");
                     let kind = image::ExtendedColorType::Rgba8;
                     image::save_buffer(dir.join(name), &pixels, SIZE, SIZE, kind)
                         .expect("a picture");
                 }
             }
         }
+        took.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (usual, name) in took.iter().take(15) {
+            println!("  {usual:5.1} ms: {name}");
+        }
         assert_eq!(scene.unmade, 0);
+        assert!(took[0].0 <= BUDGET, "over the budget");
     }
 
     /// Everything the benchmark has, settled, keeps to [`BUDGET`]: prints the
