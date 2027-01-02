@@ -78,6 +78,10 @@ pub struct Layering<'a> {
     /// shaders); and the kind that reads that at binding 3 and lays it in the
     /// layer.
     pub soft: Option<(&'a [usize], usize)>,
+    /// How high besides [`SIZE`] the layer may be: clearing and keeping all of
+    /// it takes the GPU a fifth of a frame, and what is in it is mostly low
+    /// ([`Shot::band`]).
+    pub heights: &'a [u32],
 }
 
 /// What of a scene moves so slowly that it is drawn ahead, a slice a frame:
@@ -144,10 +148,16 @@ pub struct Shot<'a> {
     pub shapes: &'a [(usize, std::ops::Range<u32>)],
     pub over: &'a [(usize, u32)],
     pub ahead: Option<Drawing>,
+    /// The first of the frame's rows that the layer holds, and how many: one of
+    /// [`Layering::heights`]. Or all.
+    pub band: Option<[u32; 2]>,
 }
 
 struct Layer {
     view: wgpu::TextureView,
+    /// Likewise, for a part of the frame: how high each is, and what the frame
+    /// reads it by.
+    parts: Vec<(u32, wgpu::TextureView, wgpu::BindGroup)>,
     /// One a kind.
     pipelines: Vec<wgpu::RenderPipeline>,
     /// Binds a stand-in for the layer, which cannot be read while it is
@@ -749,7 +759,18 @@ impl Lens {
                     view,
                 }
             });
+            let parts = layering.heights.iter().map(|&high| {
+                let view = texture(
+                    label,
+                    [SIZE, high],
+                    BAKE_FORMAT,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                );
+                let read_by = group(baked, &view, &tile, drawn_ahead);
+                (high, view, read_by)
+            });
             Layer {
+                parts: parts.collect(),
                 soft,
                 pipelines,
                 group: group(baked, &stand_in, &tile, drawn_ahead),
@@ -1073,7 +1094,13 @@ impl Lens {
             shapes,
             over,
             ahead,
+            band,
         } = shot;
+        let part = band.and_then(|[from, high]| {
+            let layer = self.layer.as_ref().filter(|_| !shapes.is_empty())?;
+            let (_, view, read_by) = layer.parts.iter().find(|(h, ..)| *h == high)?;
+            Some((from, view, read_by))
+        });
         gpu.queue.write_buffer(&self.uniforms, 0, uniforms);
         let mut encoder = gpu
             .device
@@ -1143,7 +1170,9 @@ impl Lens {
             .as_ref()
             .filter(|l| !(shapes.is_empty() && l.clear.get()))
         {
-            layer.clear.set(shapes.is_empty());
+            if part.is_none() {
+                layer.clear.set(shapes.is_empty());
+            }
             let is_soft = |kind: usize| {
                 let soft = layer.soft.as_ref();
                 soft.is_some_and(|soft| soft.kinds.contains(&kind))
@@ -1165,6 +1194,10 @@ impl Lens {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                if let Some((from, ..)) = part.filter(|_| !soft) {
+                    let size = SIZE as f32;
+                    pass.set_viewport(0.0, -(from as f32), size, size, 0.0, 1.0);
+                }
                 for (kind, instances) in shapes {
                     if is_soft(*kind) != soft {
                         continue;
@@ -1181,7 +1214,11 @@ impl Lens {
                 {
                     draw(encoder, &soft.view, true);
                 }
-                draw(encoder, &layer.view, false);
+                draw(
+                    encoder,
+                    part.map_or(&layer.view, |(_, view, _)| view),
+                    false,
+                );
             });
         }
         gpu.profiled(&self.scopes[2], &mut encoder, |encoder| {
@@ -1203,7 +1240,8 @@ impl Lens {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &self.bind_group, &[]);
+            let group = part.map_or(&self.bind_group, |(.., read_by)| read_by);
+            pass.set_bind_group(0, group, &[]);
             if let Some(variant) = variant {
                 pass.set_pipeline(&self.pipelines[variant]);
                 pass.draw(0..SIDES * 3, 0..1);

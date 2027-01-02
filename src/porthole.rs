@@ -303,6 +303,7 @@ pub(crate) struct Params {
     next_sea: [f32; 4],
     heaves: [f32; 4],
     sets: [f32; 4],
+    layer: [f32; 4],
     shapes: [Shape; sights::SHAPES],
 }
 
@@ -1437,7 +1438,9 @@ enum Over {
     Flakes,
     Drops,
     Mist,
-    Wave,
+    /// The sea over the glass: under its line, and over it.
+    Under,
+    Film,
     Rim,
 }
 
@@ -1671,7 +1674,8 @@ impl Pipeline {
             (self.condition == Condition::Snow, Over::Flakes, any),
             (self.drops, Over::Drops, wet),
             (self.mist, Over::Mist, any),
-            (self.mist || self.events == 2, Over::Wave, any),
+            (self.mist || self.events == 2, Over::Under, any),
+            (self.mist || self.events == 2, Over::Film, any),
             // Snow lies on the window's ledge.
             (
                 true,
@@ -2296,7 +2300,8 @@ impl Porthole {
                     Over::Rain => ("vs_rain", "fs_rain"),
                     Over::Drops => ("vs_drop", "fs_drop"),
                     Over::Mist => ("vs_mist", "fs_mist"),
-                    Over::Wave => ("vs_wave", "fs_wave"),
+                    Over::Under => ("vs_wave_under", "fs_wave_under"),
+                    Over::Film => ("vs_wave_film", "fs_wave_film"),
                     Over::Flakes => ("vs_flake", "fs_flake"),
                 };
                 crate::lens::Overlay {
@@ -2337,6 +2342,7 @@ impl Porthole {
             Some(crate::lens::Layering {
                 kinds: &sights::KINDS,
                 soft: Some((&sights::SOFT, sights::Kind::Soft as usize)),
+                heights: &sights::HEIGHTS,
             }),
             Some(crate::lens::Ahead {
                 entry: "fs_heavens",
@@ -2702,7 +2708,7 @@ impl Porthole {
                 }
                 Over::Rain => params.rain[0] > 0.0,
                 Over::Mist => params.wave[1] == 0.0,
-                Over::Wave => params.green[0] > SHOWS,
+                Over::Under | Over::Film => params.green[0] > SHOWS,
                 _ => true,
             })
             .map(|(what, at)| match what {
@@ -2711,7 +2717,9 @@ impl Porthole {
                 Over::Rain => (*at, STREAKS),
                 Over::Flakes => (*at, (FLAKES as f32 * self.falls) as u32),
                 Over::Drops => (*at, drops),
-                Over::Sea | Over::Sky | Over::Mist | Over::Wave | Over::Rim => (*at, RING),
+                Over::Sea | Over::Sky | Over::Mist | Over::Under | Over::Film | Over::Rim => {
+                    (*at, RING)
+                }
             })
             .collect();
         let beside = self
@@ -2732,6 +2740,7 @@ impl Porthole {
                 part: if slice.is_some() { part } else { (0, 1) },
             }),
             over: &over,
+            band: Some([params.layer[0] as u32, params.layer[1] as u32]),
         };
         self.lens
             .render_shot(gpu, bytemuck::bytes_of(params), frame, shot)
@@ -3337,6 +3346,7 @@ impl Porthole {
         };
         let aurora = aurora * (1.0 + 1.5 * surge);
         let band = sights::band(&shapes, &self.drawn);
+        let [first, rows] = sights::rows(band);
         Params {
             frame: [SIZE as f32 * 0.5, SIZE as f32 * 0.5, FIELD, 1.0 / FIELD],
             view,
@@ -3471,6 +3481,7 @@ impl Porthole {
             next_sea: [next_steep[0], next_steep[1], seas[1][2], come],
             heaves: [heaves[0], heaves[1], up[0], up[1]],
             sets: [sx, sz, 1.0 / (long * 3.0 * SETS), CLINGS * slant],
+            layer: [first as f32, rows as f32, 0.0, 0.0],
         }
     }
 

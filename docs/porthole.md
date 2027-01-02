@@ -192,7 +192,9 @@ lightning and seas belong to its weather.
 - **A pipeline a kind of sight,** each shading only the quads of its kind into a half-float
   layer; at most 32 shapes a frame. With nothing in it the layer is not drawn again. What is
   all soft glow or smoke (`sights::SOFT`: a volcano's ash, a lighthouse's beams, shafts of sun) is
-  drawn half as large first, and laid in the layer by one quad.
+  drawn half as large first, and laid in the layer by one quad. The layer is
+  only as high as the band its shapes are in needs (`sights::HEIGHTS`): to clear and keep all of it
+  takes 2 ms.
 - **Baked once.** The wave tile, the moon's face, the mist's billows and the Milky Way.
 
 What did not pay: branches round small parts of a pixel's work. Geometry that leaves the pixels out

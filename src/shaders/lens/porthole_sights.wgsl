@@ -16,6 +16,12 @@ struct SightVarying {
 // that are all soft (`sights::SOFT`), which have a smaller layer of their own.
 override SOFT: f32 = 1.0;
 
+// Where on the glass the pixel at `at` of this layer is: it holds only the rows
+// of it that the shapes are in (`sights::rows`), a soft kind's all of them.
+fn spot(at: vec2<f32>) -> vec2<f32> {
+    return field_position(at * SOFT + vec2<f32>(0.0, select(u.layer.x, 0.0, SOFT > 1.0)), u.frame);
+}
+
 // The quad of shape `i`: two triangles over its area.
 @vertex
 fn vs_sight(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> SightVarying {
@@ -40,7 +46,7 @@ fn runs_out(p: vec2<f32>, shape: Shape) -> f32 {
 // What the soft kinds have drawn, laid in this layer.
 @fragment
 fn fs_sight_soft(in: SightVarying) -> @location(0) vec4<f32> {
-    return textureSampleLevel(sights, baked_sampler, in.position.xy / (2.0 * u.frame.xy), 0.0);
+    return textureSampleLevel(sights, baked_sampler, (in.position.xy + vec2<f32>(0.0, u.layer.x)) / (2.0 * u.frame.xy), 0.0);
 }
 
 // A shape of many quads (`Kind::quads`) numbers them from `MANY` times its
@@ -156,7 +162,7 @@ fn glimmer(p: vec2<f32>) -> vec3<f32> {
 
 // The pixel in a shape's own metres, from its anchor `a`.
 fn local(in: SightVarying, a: vec4<f32>) -> vec2<f32> {
-    let p = field_position(in.position.xy * SOFT, u.frame);
+    let p = spot(in.position.xy);
     return (level(p) - a.xy) / a.z;
 }
 
@@ -253,7 +259,7 @@ fn landmark(s: vec4<f32>, i: f32, az: f32, e: f32) -> vec4<f32> {
 @fragment
 fn fs_sight_scenery(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let d = ray(field_position(in.position.xy, u.frame));
+    let d = ray(spot(in.position.xy));
     let az = atan2(d.x, d.z);
     // Below the horizon its image, broken into bands by the swell: read in
     // angle, wide across and fine down, as far-off water is too fine to read
@@ -1389,7 +1395,7 @@ fn fs_mesas(in: Varying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sight_coast(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let d = ray(field_position(in.position.xy, u.frame));
+    let d = ray(spot(in.position.xy));
     var o = bearing(d) - s.a.x;
     var e = d.y;
     var much = s.c.x;
@@ -1731,7 +1737,7 @@ fn fs_sight_ship(in: SightVarying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sight_streak(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let f = field_position(in.position.xy, u.frame);
+    let f = spot(in.position.xy);
     let p = level(f);
     let head = s.a.xy;
     let tail = s.a.zw;
@@ -1757,7 +1763,7 @@ fn segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
 @fragment
 fn fs_sight_bolt(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let p = level(field_position(in.position.xy, u.frame));
+    let p = level(spot(in.position.xy));
     let base = s.a.xy;
     let top = s.a.zw;
     let spread = length(top - base);
@@ -1930,7 +1936,7 @@ fn fs_sight_floe(in: SightVarying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sight_halo(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let d = ray(field_position(in.position.xy, u.frame));
+    let d = ray(spot(in.position.xy));
     let angle = acos(clamp(dot(d, s.a.xyz), -1.0, 1.0));
     let out = angle - 0.384;
     let hue = mix(vec3<f32>(1.0, 0.45, 0.25), vec3<f32>(0.85, 0.92, 1.0), clamp(out / 0.03 + 0.3, 0.0, 1.0));
@@ -1973,7 +1979,7 @@ fn fs_sight_spout(in: SightVarying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sight_flash(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let d = ray(field_position(in.position.xy, u.frame));
+    let d = ray(spot(in.position.xy));
     let angle = acos(clamp(dot(d, u.sun.xyz), -1.0, 1.0));
     let r = u.sun.w;
     let above = smoothstep(-0.0005, 0.0015, d.y);
@@ -2015,7 +2021,7 @@ fn fs_sight_bottle(in: SightVarying) -> @location(0) vec4<f32> {
 fn fs_sight_eclipse(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
     let r0 = u.sun.w / u.optics.x;
-    let q = (level(field_position(in.position.xy, u.frame)) - s.a.xy) / r0;
+    let q = (level(spot(in.position.xy)) - s.a.xy) / r0;
     let r = length(q);
     let w = u.frame.w / r0;
     let moon_at = vec2<f32>(s.a.z, 0.25 * s.a.z);
@@ -2050,7 +2056,7 @@ fn fs_sight_eclipse(in: SightVarying) -> @location(0) vec4<f32> {
         light += vec3<f32>(1.0, 0.96, 0.9) * bead * (exp(-d2 * 6.0) * 9.0 + exp(-sqrt(d2) * 1.4) * 0.8 + rays * 0.9) * fade;
     }
     // The bead shines past the moon's edge; the corona is behind it.
-    let clear = beyond(ray(field_position(in.position.xy, u.frame)));
+    let clear = beyond(ray(spot(in.position.xy)));
     return vec4<f32>(light * (1.0 - hides * 0.99) + u.zenith.rgb * 0.12 * hides, hides) * clear;
 }
 
@@ -2059,7 +2065,7 @@ fn fs_sight_eclipse(in: SightVarying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sight_comet(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let p = level(field_position(in.position.xy, u.frame)) - s.a.xy;
+    let p = level(spot(in.position.xy)) - s.a.xy;
     let along = dot(p, s.a.zw) / s.b.x;
     let across = (p.x * s.a.w - p.y * s.a.z) / s.b.x;
     let r = length(p);
@@ -2086,7 +2092,7 @@ fn fs_sight_comet(in: SightVarying) -> @location(0) vec4<f32> {
         light += (vec3<f32>(0.22, 0.48, 1.0) * gas * 0.62 + vec3<f32>(1.0, 0.86, 0.62) * dust * 0.42) * from_head * end;
     }
     let sky = smoothstep(0.0, 0.1, p.y + s.a.y - level(vec2<f32>(0.0)).y + 0.25);
-    return vec4<f32>(light * shown * s.b.z * sky * beyond(ray(field_position(in.position.xy, u.frame))), 0.0);
+    return vec4<f32>(light * shown * s.b.z * sky * beyond(ray(spot(in.position.xy))), 0.0);
 }
 
 // The colours of a rainbow, `t` from its red edge (0) to its violet (1).
@@ -2104,7 +2110,7 @@ fn spectrum(t: f32) -> vec3<f32> {
 @fragment
 fn fs_sight_bow(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let d = ray(field_position(in.position.xy, u.frame));
+    let d = ray(spot(in.position.xy));
     let angle = acos(clamp(dot(d, s.a.xyz), -1.0, 1.0));
     let first = (0.752 - angle) / 0.052;
     let second = (angle - 0.872) / 0.075;
@@ -2126,7 +2132,7 @@ fn fs_sight_bow(in: SightVarying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sight_beams(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let f = field_position(in.position.xy * SOFT, u.frame);
+    let f = spot(in.position.xy);
     let p = level(f);
     let down = max(s.a.y - p.y, 0.05);
     // Where the shaft through here is bound.
@@ -2181,7 +2187,7 @@ fn burst(s: Shape) -> vec2<f32> {
 }
 
 fn eruption(in: SightVarying, s: Shape) -> Eruption {
-    let d = ray(field_position(in.position.xy * SOFT, u.frame));
+    let d = ray(spot(in.position.xy));
     let b = burst(s);
     // It smoulders, and flares up with each burst.
     let beat = 0.42 + 0.06 * sin(s.a.w * 1.9) + 0.75 * b.y * smoothstep(0.0, 0.18, b.x) * exp(-b.x * 0.85);
@@ -2369,7 +2375,7 @@ fn fs_sight_volcano(in: SightVarying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sight_ember(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let f = field_position(in.position.xy, u.frame);
+    let f = spot(in.position.xy);
     let v = eruption(in, s);
     let w = shine(f);
     let x = (v.vent.x + w.x * 0.10) / (0.022 - v.e * 0.35);
@@ -2387,7 +2393,7 @@ fn fs_sight_ember(in: SightVarying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sight_ghost(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let f = field_position(in.position.xy, u.frame);
+    let f = spot(in.position.xy);
     var q = (level(f) - s.a.xy) / s.a.z;
     let w = u.frame.w / s.a.z;
     let L = s.b.z;
@@ -2533,7 +2539,7 @@ fn berg_top(x: f32, broad: f32, fine: f32) -> f32 {
 @fragment
 fn fs_sight_berg(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let f = field_position(in.position.xy, u.frame);
+    let f = spot(in.position.xy);
     var q = (level(f) - s.a.xy) / s.a.z;
     let w = u.frame.w / s.a.z;
     let below = q.y < 0.0;
@@ -2595,7 +2601,7 @@ fn fs_sight_berg(in: SightVarying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sight_town(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let p = level(field_position(in.position.xy, u.frame)) - s.a.xy;
+    let p = level(spot(in.position.xy)) - s.a.xy;
     let x = p.x / 0.46;
     let ends = smoothstep(1.0, 0.55, abs(x));
     // The hill it climbs.
@@ -2625,7 +2631,7 @@ fn fs_sight_town(in: SightVarying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sight_shine(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let f = field_position(in.position.xy, u.frame);
+    let f = spot(in.position.xy);
     let p = level(f);
     let age = s.a.w;
     let life = exp(-age * 1.15) * smoothstep(3.2, 2.2, age);
@@ -2732,7 +2738,7 @@ fn vs_lantern(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) ->
 fn fs_sight_lanterns(in: BitVarying) -> @location(0) vec4<f32> {
     let o = in.at;
     if (in.look.z > 0.5) {
-        let f = field_position(in.position.xy, u.frame);
+        let f = spot(in.position.xy);
         let w = glimmer(f);
         let x = o.x + w.x * 2.0;
         let light = exp(-x * x * 3.0) * smoothstep(1.0, 0.2, abs(o.y)) * (0.05 + 1.3 * w.z * w.z);
@@ -2814,7 +2820,7 @@ fn fs_sight_airship(in: SightVarying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sight_rocket(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let p = level(field_position(in.position.xy, u.frame));
+    let p = level(spot(in.position.xy));
     var y = p.y - s.a.y;
     let up = s.a.z;
     let seed = s.b.z;
@@ -2822,10 +2828,10 @@ fn fs_sight_rocket(in: SightVarying) -> @location(0) vec4<f32> {
     let bright = 1.0 - smoothstep(1.0, 1.35, up) * 0.6;
     if (y < 0.0) {
         let near = -y;
-        let w = glimmer(field_position(in.position.xy, u.frame));
+        let w = glimmer(spot(in.position.xy));
         let x = (p.x - s.a.x - 0.35 * (head.x - s.a.x) + w.x * 0.35) / (0.035 + near * 0.3);
         let light = exp(-x * x) * exp(-near * 4.2) * (0.08 + 1.4 * w.z * w.z) * smoothstep(0.0, 0.01, near);
-        return vec4<f32>(vec3<f32>(1.0, 0.68, 0.36) * light * 1.3 * bright * s.b.y * runs_out(field_position(in.position.xy, u.frame), s), 0.0);
+        return vec4<f32>(vec3<f32>(1.0, 0.68, 0.36) * light * 1.3 * bright * s.b.y * runs_out(spot(in.position.xy), s), 0.0);
     }
     // The trail: older, and so wider, the further below the rocket.
     let old = max(up - y, 0.0);
@@ -2857,7 +2863,7 @@ fn fs_sight_rocket(in: SightVarying) -> @location(0) vec4<f32> {
         light += (vec3<f32>(0.30, 0.52, 1.0) * bell * 0.34 * rings + vec3<f32>(0.70, 0.86, 1.0) * rim * 0.42) * high;
     }
     // A thick cloud before it still glows a little.
-    let clear = mix(0.12, 1.0, beyond(ray(field_position(in.position.xy, u.frame))));
+    let clear = mix(0.12, 1.0, beyond(ray(spot(in.position.xy))));
     return vec4<f32>(light * s.b.y, trail * 0.35 * s.b.y * (1.0 - hot)) * clear;
 }
 
@@ -2904,7 +2910,7 @@ fn fs_sight_sweep(in: SightVarying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sight_swept(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let f = field_position(in.position.xy, u.frame);
+    let f = spot(in.position.xy);
     let d = ray(f);
     let w = glimmer(f);
     let at = vec2<f32>(bearing(d) - s.a.x + 0.5 * w.x, -d.y - s.a.y + 0.25 * w.y);
@@ -2920,7 +2926,7 @@ fn fs_sight_swept(in: SightVarying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sight_lighthouse(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let f = field_position(in.position.xy, u.frame);
+    let f = spot(in.position.xy);
     let on = (level(f) - s.a.xy) / s.a.z;
     let w = u.frame.w / s.a.z;
     let t = s.b.z;
@@ -3065,7 +3071,7 @@ fn vs_arm(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Bit
 @fragment
 fn fs_sight_arm(in: BitVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let q = (level(field_position(in.position.xy, u.frame)) - s.a.xy) / s.a.z;
+    let q = (level(spot(in.position.xy)) - s.a.xy) / s.a.z;
     let w = u.frame.w / s.a.z;
     let tall = s.b.x;
     let foam = mix(u.horizon.rgb, u.cloud_lit.rgb, 0.6) * 1.15;
@@ -3106,7 +3112,7 @@ fn fs_sight_arm(in: BitVarying) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sight_fireball(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
-    let p = level(field_position(in.position.xy, u.frame));
+    let p = level(spot(in.position.xy));
     let t = s.b.x;
     let head = s.c.xy;
     let g = s.c.z;
@@ -3116,7 +3122,7 @@ fn fs_sight_fireball(in: SightVarying) -> @location(0) vec4<f32> {
     let sea = p.y < s.b.w;
     if (sea) {
         let near = s.b.w - p.y;
-        let w = glimmer(field_position(in.position.xy, u.frame));
+        let w = glimmer(spot(in.position.xy));
         let x = (p.x - head.x + w.x * 0.35) / (0.05 + near * 0.35);
         let light = (exp(-x * x) * exp(-near * 2.4) * 1.7 + 0.07) * (0.06 + 1.2 * w.z * w.z);
         return vec4<f32>(vec3<f32>(0.55, 0.95, 0.9) * light * flare * 0.9, 0.0);
@@ -3140,6 +3146,6 @@ fn fs_sight_fireball(in: SightVarying) -> @location(0) vec4<f32> {
         light += ember * exp(-d * d) * knots * (cool * 1.8 + exp(-since * 0.42) * 0.22) * smoothstep(0.0, 0.12, been);
     }
     // Bright enough to glow through a cloud.
-    let clear = mix(0.15, 1.0, beyond(ray(field_position(in.position.xy, u.frame))));
+    let clear = mix(0.15, 1.0, beyond(ray(spot(in.position.xy))));
     return vec4<f32>(light * clear, 0.0);
 }

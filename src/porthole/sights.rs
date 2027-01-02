@@ -3163,6 +3163,25 @@ pub fn band(shapes: &[Shape; SHAPES], drawn: &[(usize, std::ops::Range<u32>)]) -
     [(low + high) * 0.5, (high - low) * 0.5]
 }
 
+/// How high the layer may be, besides all of the glass ([`rows`]).
+pub const HEIGHTS: [u32; 3] = [270, 540, 810];
+
+/// The first of the frame's rows the layer has for shapes in `band`, and how
+/// many, the fewest of [`HEIGHTS`] that will do, a little to spare about them.
+pub fn rows(band: [f32; 2]) -> [u32; 2] {
+    let size = crate::lens::SIZE;
+    let [middle, half] = band;
+    if half < 0.0 {
+        return [0, size];
+    }
+    let row = |p: f32| (0.5 - 0.5 * p.clamp(-1.0, 1.0)) * size as f32;
+    let first = (row(middle + half) as u32).saturating_sub(2);
+    let last = (row(middle - half) as u32 + 3).min(size);
+    let rows = HEIGHTS.into_iter().find(|&h| h >= last - first);
+    let rows = rows.unwrap_or(size);
+    [first.min(size - rows), rows]
+}
+
 /// The first of `shapes`, up to [`SHAPES`] with the one that lays the soft
 /// ones ([`SOFT`]), (the scenery, then each sight in the
 /// order planned, so a sight is never cut for a later one), in their kinds'
@@ -3429,6 +3448,23 @@ mod tests {
         assert_eq!(band(&stars, &drawn), [0.5, 0.5]);
         let (many, drawn) = sorted(vec![(Kind::Burst, at(0.1, 0.2))]);
         assert_eq!(band(&many, &drawn), [0.0, 2.0]);
+    }
+
+    #[test]
+    fn the_layer_holds_the_band() {
+        let size = crate::lens::SIZE;
+        for middle in [-1.0f32, -0.7, 0.0, 0.33, 1.0] {
+            for half in [0.0f32, 0.1, 0.24, 0.3, 0.49, 0.7, 2.0] {
+                let [first, rows] = rows([middle, half]);
+                assert!(HEIGHTS.contains(&rows) || rows == size);
+                assert!(first + rows <= size);
+                let row = |p: f32| (0.5 - 0.5 * p.clamp(-1.0, 1.0)) * size as f32;
+                assert!(first as f32 <= (row(middle + half) - 1.0).max(0.0));
+                assert!((first + rows) as f32 >= (row(middle - half) + 1.0).min(size as f32));
+            }
+        }
+        assert_eq!(rows([0.0, -1.0]), [0, size]);
+        assert_eq!(rows([0.0, 0.1])[1], HEIGHTS[0]);
     }
 
     #[test]
