@@ -1449,7 +1449,9 @@ impl Pipeline {
                             }
                         };
                         // (The rain comes in after its cloud.)
-                        add(false, 0);
+                        if turning || mist || !condition.lightning() || condition.towering() {
+                            add(false, 0);
+                        }
                         if w.rain > 0.0 {
                             add(true, 0);
                         }
@@ -3121,7 +3123,7 @@ impl Porthole {
         // a flat sea.)
         let flat = near.keeps(|c| !c.towering());
         let heaves = seas.map(|sea| sea[3] * flat);
-        let up = ride.as_ref().map_or([0.0; 2], |r| r.up);
+        let up = ride.as_ref().map_or([flat, 0.0], |r| r.up);
         let heave = heaves[0].max(heaves[1]);
         // Smoothed over as the mist comes, which hides what is small.
         let steep = |sea: [f32; 4]| {
@@ -4556,6 +4558,27 @@ mod tests {
                     }
                     scene.arrived = fresh.then_some(stop as i64);
                     scene.params(start + clock, seed);
+                    seen[scene.pipeline] = true;
+                }
+            }
+        }
+        // Some come rarely: the stops of more voyages whose weather has any
+        // left.
+        for seed in 8..400 {
+            let left = |condition| {
+                let mut all = pipelines.iter().zip(&seen);
+                all.any(|(p, s)| !s && p.condition == condition)
+            };
+            let stops: Vec<i64> = (0..(3.0 * DAY / HOLD) as i64)
+                .filter(|&k| left(Porthole::condition_of(seed, k)))
+                .collect();
+            if seen.iter().all(|s| *s) {
+                break;
+            }
+            let start = scene.seconds_for(0.0, seed);
+            for stop in stops {
+                for k in 0..HOLD as usize {
+                    scene.params(start + stop as f64 * HOLD + k as f64 + 0.5, seed);
                     seen[scene.pipeline] = true;
                 }
             }

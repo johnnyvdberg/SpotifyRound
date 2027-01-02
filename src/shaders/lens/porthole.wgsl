@@ -116,7 +116,8 @@ struct Params {
     strips: vec4<f32>,
     // The next weather's sea as it comes: `waves.xy`, `foam.w`; how far it has
     // come, 0 to 1. How far over the horizon the seas of each heave; how far a
-    // hurricane's have got up, and whether they come (1) or go (0).
+    // hurricane's have got up, and whether they come (1) or go (0), or for any
+    // other how far it is from being one.
     next_sea: vec4<f32>,
     heaves: vec4<f32>,
     // The sets the swell runs in: where their tile is, and tiles a metre.
@@ -735,19 +736,19 @@ fn sea_come(d: vec3<f32>) -> f32 {
 // far off, half a wave apart, whichever stands highest. So they run as waves
 // do, and as the ship sails the near ones fall astern faster than the far.
 fn lumps(d: vec3<f32>) -> f32 {
-    let far = d.xz * (900.0 * u.waves.z) + u.wave_shift.xy;
-    let near = crest_at(d.xz * (300.0 * u.waves.z) + u.wave_shift.xy);
-    let high = max(near, 0.85 * max(crest_at(far), crest_at(far + vec2<f32>(0.37, 0.167))));
+    let far = d.xz * (260.0 * u.waves.z) + u.wave_shift.xy;
+    let near = crest_at(d.xz * (110.0 * u.waves.z) + u.wave_shift.xy);
+    let high = max(near, 0.9 * max(crest_at(far), crest_at(far + vec2<f32>(0.37, 0.167))));
     var most = u.water.w;
     if (TURNING) {
         most = mix(u.heaves.x, u.heaves.y, sea_come(vec3<f32>(d.x, 0.0, d.z)));
     }
-    return most * smoothstep(0.25, 0.95, high);
+    return most * smoothstep(0.2, 0.68, high);
 }
 
-// (Of a smaller copy of the tile: a pixel there is some texels wide.)
+// (Of a much smaller copy of the tile: rounded, without the chop's tips.)
 fn crest_at(at: vec2<f32>) -> f32 {
-    return textureSampleLevel(waves, repeating, at, 1.5).w;
+    return textureSampleLevel(waves, repeating, at, 3.5).w;
 }
 
 // The sea at `d` (looking down): its waves, glitter where they catch the
@@ -797,7 +798,11 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
     var far_foam = 0.0;
     if (!calm() && !towering()) {
         let sets = far_waves(at * u.sets.z + u.sets.xy, u.sets.z, reach).w;
-        let shown = exp(footprint * u.sets.z) * (1.0 - far_big);
+        var shown = exp(footprint * u.sets.z) * (1.0 - far_big);
+        if (TURNING) {
+            // (A hurricane has none.)
+            shown *= u.heaves.z;
+        }
         lost *= 1.0 + shown * (1.6 * sets - 0.8);
         far_foam = 0.3 * shown * smoothstep(0.0, 0.5, 1.6 * sets - steep.z);
     }
@@ -1650,7 +1655,12 @@ fn seen(p: vec2<f32>, which: i32) -> vec4<f32> {
 // It, seen through `drop`.
 fn glass(p: vec2<f32>, drop: Drop, which: i32) -> vec4<f32> {
     // The bevel bends the view a little outwards at the edge.
-    var bent = p * (1.0 + 0.05 * smoothstep(0.88, 1.0, length(p)));
+    var bends = 0.05;
+    if (TURNING && which == SEA) {
+        // (But not a hurricane's sheet of seas.)
+        bends *= u.heaves.z;
+    }
+    var bent = p * (1.0 + bends * smoothstep(0.88, 1.0, length(p)));
     if (DROPS) {
         bent += drop.bend;
     }
