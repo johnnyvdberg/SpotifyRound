@@ -2660,12 +2660,19 @@ impl Porthole {
         });
         // (Not while the strip they go in still shows the last stop's.)
         if !hidden && sky.heavens >= SLICES && self.beside.is_none() {
+            let soon = (seed, self.soon, by);
             let columns = if self.passage.under_way() {
                 QUICKLY
             } else {
-                SLOWLY
+                // Done well before the change, late in the stop as it may be,
+                // at as few as 30 frames a second.
+                let left = (self.stop + 1) as f64 * HOLD - f64::from(TURN) - self.clock;
+                let frames = (left * 30.0).max(1.0) as u32;
+                (BAKE[0] - self.baked(soon))
+                    .div_ceil(frames)
+                    .clamp(SLOWLY, QUICKLY)
             };
-            self.bake_clouds(gpu, params, (seed, self.soon, by), columns);
+            self.bake_clouds(gpu, params, soon, columns);
         }
         // The next slice of the heavens; all of them if some are not drawn
         // yet for this sky, or were too long ago, and show.

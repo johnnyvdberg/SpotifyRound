@@ -1391,7 +1391,11 @@ fn fs_swell(in: Swell) -> @location(0) vec4<f32> {
     let reach = length(in.at.xz);
     let water = water_at(normalize(in.at), in.at.xz, reach, in.lean.xy, in.lean.z);
     // So torn a sea mirrors no cloud: only how bright the sky is that way.
-    let reflected = mix(u.horizon.rgb, u.zenith.rgb, min(water.reflects.y * 1.4, 1.0)) * 0.9;
+    var reflected = mix(u.horizon.rgb, u.zenith.rgb, min(water.reflects.y * 1.4, 1.0)) * 0.9;
+    if (TURNING) {
+        // The sea it grows from does.
+        reflected = mix(sky(water.reflects, false, p), reflected, u.glow.w);
+    }
     var col = sea_over(water, reflected);
     // The sides turned from the light, those towards the ship and to the
     // left, darker than the backs, but for the haze before them.

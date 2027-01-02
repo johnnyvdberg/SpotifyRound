@@ -2904,10 +2904,10 @@ fn fs_sight_sweep(in: SightVarying) -> @location(0) vec4<f32> {
     let comes = s.c.w * sign(o.x);
     let wide = 1.0 + run * (0.034 + 0.016 * comes);
     let spread = o.y / wide;
-    // Rain and spindrift in them, coarse and fine, sheeting down.
-    let sheet = wave_tile(vec2<f32>(o.x * 0.010 + s.b.z * 0.05, o.y * 0.022 + s.b.z * 0.20)).w;
-    let fine = wave_tile(vec2<f32>(o.x * 0.041 + s.b.z * 0.11, o.y * 0.060 + s.b.z * 0.47)).w;
-    let rain = 0.25 + 0.95 * sheet + 0.50 * fine;
+    // Rain and spindrift in them, sheeting down.
+    let sheets = wave_tile(vec2<f32>(o.x * 0.013 + s.b.z * 0.05, o.y * 0.028 + s.b.z * 0.20));
+    let sheet = sheets.w;
+    let rain = 0.25 + 0.95 * sheet + 0.50 * sheets.z;
     // Its light thins out as it opens and is scattered on the way.
     let beam = exp(-spread * spread - run / (95.0 + 45.0 * comes)) * rain * (1.0 + 0.4 * comes)
         * smoothstep(0.03, 0.3, across) * smoothstep(0.5, 3.0, abs(o.x)) * 2.1 / (wide + 1.1);
@@ -2937,6 +2937,17 @@ fn fs_sight_swept(in: SightVarying) -> @location(0) vec4<f32> {
 // The lighthouse itself (`a`, `b` as its beams', and a seed): a white tower
 // banded red on a ragged rock, lit by its own lamp off the rain; the seas
 // bursting on it.
+// Where `q` is in the sea that bursts up the rock, the one or the other (`g`),
+// from its middle to its edge 1; how long since it struck, and its dice.
+fn burst_at(q: vec2<f32>, t: f32, g: f32) -> vec4<f32> {
+    let every = 5.3 + 1.9 * g;
+    let beat = t / every + 0.5 * g;
+    let since = fract(beat) * every;
+    let h = hash21(vec2<f32>(floor(beat), 3.0 + g));
+    let rise = (20.0 + 16.0 * h) * (1.0 - exp(-since * 2.4)) - 2.0 * since * since;
+    return vec4<f32>((q - vec2<f32>(mix(-30.0, 24.0, h), 0.0)) / vec2<f32>(6.0 + since * 5.0, max(rise, 1.0)), since, h);
+}
+
 @fragment
 fn fs_sight_lighthouse(in: SightVarying) -> @location(0) vec4<f32> {
     let s = u.shapes[in.index];
@@ -2948,7 +2959,14 @@ fn fs_sight_lighthouse(in: SightVarying) -> @location(0) vec4<f32> {
     // How rough the sea about it is, 0..1; and the waterline, which the
     // swell lifts and drops along the rock.
     let rough = smoothstep(0.05, 0.35, u.waves.y);
-    let lap = wave_tile(vec2<f32>(on.x * 0.011 + t * 0.013, 0.61)).w + wave_tile(vec2<f32>(on.x * 0.037 - t * 0.021, 0.17)).w;
+    // Most of its quad is the sky over the rock: nothing there but the tower
+    // and what bursts over it, and nothing so deep under it.
+    let slopes = 17.5 - 0.5 * sqrt((on.x + 3.0) * (on.x + 3.0) + 30.0);
+    if (on.y < -21.0 || (on.y > max(slopes * 1.47, 0.0) + 6.0 && abs(on.x - LAMP.x) > 5.5
+        && min(length(burst_at(on, t, 0.0).xy), length(burst_at(on, t, 1.0).xy)) >= 1.05)) {
+        return vec4<f32>(0.0);
+    }
+    let lap = 0.9 + 0.16 * sin(on.x * 0.17 + t * 0.21) + 0.12 * sin(on.x * 0.43 - t * 0.37 + 1.0) + 0.06 * sin(on.x * 1.13 + t * 0.9);
     let line = (lap - 0.9) * mix(1.6, 5.0, rough);
     let below = on.y < line;
     var q = on;
@@ -3011,8 +3029,7 @@ fn fs_sight_lighthouse(in: SightVarying) -> @location(0) vec4<f32> {
         let x = (on.x - LAMP.x + sea_.x * 30.0) / (4.5 + deep * 0.22);
         let light = exp(-x * x) * (0.1 + 1.3 * sea_.z * sea_.z) * exp(-deep * 0.075);
         let round = length(vec2<f32>(out / mix(31.0, 38.0, rough), deep / mix(1.8, 5.0, rough)));
-        let laced = wave_tile(vec2<f32>(on.x * 0.03 - t * 0.012, deep * 0.16 + t * 0.02) + s.b.w).w;
-        let lying = smoothstep(1.0, 0.45, round) * smoothstep(0.32, 0.62, laced + 0.18 * rough) * mix(0.55, 0.9, rough);
+        let lying = smoothstep(1.0, 0.45, round) * smoothstep(0.32, 0.62, face.w + 0.18 * rough) * mix(0.55, 0.9, rough);
         let ends = smoothstep(21.0, 13.0, -on.y);
         let image = alpha * mix(0.85, 0.35, rough) * exp(-deep * 0.06) * (0.55 + 0.6 * sea_.z) * ends;
         let white = mix(u.horizon.rgb, u.cloud_lit.rgb, 0.6);
@@ -3023,14 +3040,10 @@ fn fs_sight_lighthouse(in: SightVarying) -> @location(0) vec4<f32> {
     // Seas bursting up the rock, one after another, as rough as it is.
     var spray = 0.0;
     for (var k = 0; k < 2; k++) {
-        let g = f32(k);
-        let beat = t / (5.3 + 1.9 * g) + 0.5 * g;
-        let since = fract(beat) * (5.3 + 1.9 * g);
-        let h = hash21(vec2<f32>(floor(beat), 3.0 + g));
-        let at = vec2<f32>(mix(-30.0, 24.0, h), 0.0);
-        let rise = (20.0 + 16.0 * h) * (1.0 - exp(-since * 2.4)) - 2.0 * since * since;
-        let c = (q - at) / vec2<f32>(6.0 + since * 5.0, max(rise, 1.0));
-        let from_ = length(c);
+        let c = burst_at(q, t, f32(k));
+        let since = c.z;
+        let h = c.w;
+        let from_ = length(c.xy);
         if (from_ >= 1.05) {
             continue;
         }
