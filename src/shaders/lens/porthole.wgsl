@@ -153,9 +153,13 @@ override DROPS: bool = false;
 // For the gale, what is happening: lightning (1) and green water over the
 // glass (2), a bit each; otherwise left out.
 override EVENTS: u32 = 0u;
-// Whether the heavens are two weathers', one turning to the other: then they
-// have what any may, each by how much there is of it.
+// Whether one weather is turning to another. Only then is there any blending:
+// a settled weather's pipelines have none of it (`porthole::Pipeline`). The
+// heavens then are of both, and have a fog's banks if either has (`BANKS`);
+// settled, their clouds' strip starts at row `STRIP_ROW` (`porthole::Heaven`).
 override TURNING: bool = false;
+override BANKS: bool = false;
+override STRIP_ROW: f32 = 0.0;
 // The strip's share of the baked texture's height.
 const STRIP_ROWS: f32 = 512.0;
 // The heavens' rows: the strip's, and below them the coast's
@@ -256,6 +260,15 @@ fn snow() -> bool {
 
 fn stars_shown() -> bool {
     return STARS;
+}
+
+// What is `flat_` on a flat sea and `tall` where a hurricane's stand, as far as
+// they do; likewise what only a clear night's sea has, by how much.
+fn stood(flat_: f32, tall: f32) -> f32 {
+    if (TURNING) {
+        return mix(flat_, tall, u.glow.w);
+    }
+    return tall;
 }
 
 // Point `p` of the glass on the level: turned back by the roll.
@@ -482,9 +495,11 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
     if (high_latitude() && u.scene_look.y > 0.0) {
         col += aurora(az, e);
     }
-    var c = strip_at(px, u.strips.xy);
+    var c: vec4<f32>;
     if (TURNING) {
-        c = turned(c, strip_at(px, u.strips.zw), come(az, e));
+        c = turned(strip_at(px, u.strips.xy), strip_at(px, u.strips.zw), come(az, e));
+    } else {
+        c = strip_at(px, vec2<f32>(STRIP_ROW, 0.0));
     }
     if (c.x > 0.002) {
         // Baked with the light on them and in them; here its colour.
@@ -493,7 +508,11 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
         if (!sunless()) {
             let mu = max(dot(d, u.light.xyz), 0.0);
             let near = mu * mu * mu * mu * mu * mu;
-            cloud += u.cloud_lit.rgb * (0.12 * near + 1.1 * pow(near, 8.0)) * c.w * u.light.w * u.bake.w;
+            var shines = u.light.w;
+            if (TURNING) {
+                shines *= u.bake.w;
+            }
+            cloud += u.cloud_lit.rgb * (0.12 * near + 1.1 * pow(near, 8.0)) * c.w * shines;
         }
         // Low clouds sink into the haze.
         cloud = mix(u.horizon.rgb, cloud, smoothstep(-0.01, 0.085, e));
@@ -501,13 +520,22 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
     }
     // The haze thickens towards the horizon, to fog over everything.
     var haze = u.horizon.rgb;
-    if (fog() || TURNING) {
+    if (BANKS) {
         // Fog drifting past in banks, thicker and thinner.
-        haze *= 1.0 + u.turn.w * (0.28 * noise(vec2<f32>(az * 5.0 - u.rain.y * 0.08, e * 14.0)) - 0.14);
+        let bank = 0.86 + 0.28 * noise(vec2<f32>(az * 5.0 - u.rain.y * 0.08, e * 14.0));
+        if (TURNING) {
+            haze *= mix(1.0, bank, u.turn.w);
+        } else {
+            haze *= bank;
+        }
     }
     // Rain and snow veil the cloud they fall from less than what is as far
     // off over the sea.
-    let clear = 1.0 - exp(-e * u.optics.z * u.cloud_lit.w);
+    var veil = select(1.0, 3.0, rain_shown() || snow());
+    if (TURNING) {
+        veil = u.cloud_lit.w;
+    }
+    let clear = 1.0 - exp(-e * u.optics.z * veil);
     let through = select(1.0 - c.x, 0.2 + 0.8 * c.x, lightning_shown());
     return vec4<f32>(mix(haze, col, clear), through * clear);
 }
@@ -742,11 +770,10 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
     out.body = u.water.rgb * (0.5 + 0.6 * cos_v + 0.9 * big.w * far_big);
     if (towering()) {
         // Dark in the hollows; the light green through the top of a sea.
-        // (As far as they stand: `glow.w`, here and below.)
-        out.body = out.body * mix(1.0, 0.35 + 0.8 * crest, u.glow.w)
-            + u.cloud_lit.rgb * vec3<f32>(0.03, 0.15, 0.13) * (u.glow.w * crest * crest * crest * (0.3 + 0.9 * big.w));
+        out.body = out.body * stood(1.0, 0.35 + 0.8 * crest)
+            + u.cloud_lit.rgb * vec3<f32>(0.03, 0.15, 0.13) * stood(0.0, crest * crest * crest * (0.3 + 0.9 * big.w));
         // And less of the sky in them.
-        out.fresnel *= mix(1.0, 0.45 + 0.55 * crest, u.glow.w);
+        out.fresnel *= stood(1.0, 0.45 + 0.55 * crest);
     }
     // Glitter: the light's highlight, rougher further off, where the sea's
     // many small slopes blur it into a path.
@@ -765,7 +792,10 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
     if (gale() && !towering()) {
         // Foam blown into long streaks down the wind, over the backs of
         // the waves; lost in the mist as it comes over them.
-        let clear = u.green.w;
+        var clear = 1.0 - smoothstep(0.2, 0.5, u.mist.w);
+        if (TURNING) {
+            clear = u.green.w;
+        }
         // Nor any so far off that the foam fades out.
         if (clear * far_big > 0.06) {
             let streak = wave_tile(at * vec2<f32>(0.08, 0.6) * u.waves.w + u.wave_shift.zw * 0.3);
@@ -780,11 +810,14 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
         let lace = 0.45 * torn.z + 0.30 * small.z + 0.35 * small.w;
         let breaks = smoothstep(0.64, 0.88, crest + 0.50 * (torn.w - 0.5));
         let trails = smoothstep(0.52, 0.78, torn.w) * smoothstep(0.35, 0.75, lace) * 0.55;
-        out.foam = mix(out.foam, max(breaks * (0.35 + 0.65 * smoothstep(0.15, 0.6, lace)), trails), u.glow.w);
+        out.foam = stood(out.foam, max(breaks * (0.35 + 0.65 * smoothstep(0.15, 0.6, lace)), trails));
     }
     // The wash along the hull: water churned white in streaks streaming
     // past, and on a clear night glowing where it is broken.
-    let hull = select(smoothstep(16.0, 5.0, reach) * u.cloud_shade.w, 0.0, towering());
+    var hull = select(smoothstep(16.0, 5.0, reach), 0.0, towering());
+    if (TURNING) {
+        hull *= u.cloud_shade.w;
+    }
     var lit = 0.0;
     if (hull > 0.0) {
         let churn = wave_tile(at * vec2<f32>(0.10, 0.5) + u.wave_shift.xy * vec2<f32>(12.0, 0.0));
@@ -799,7 +832,7 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
         // chop, and in clouds under them, dying away into the distance.
         let stirred = smoothstep(0.36, 0.66, small.w) * (0.25 + 0.75 * small.z) + 0.16 * smoothstep(0.25, 0.7, big.w);
         lit += stirred * exp(-reach * 0.020) * far_small * 0.7;
-        out.over += vec3<f32>(0.02, 0.44, 0.62) * (lit * u.glow.w);
+        out.over += vec3<f32>(0.02, 0.44, 0.62) * stood(0.0, lit);
     }
     // The sea ends where it curves away, short of where the haze hides it on
     // a clear day; its edge is soft over a pixel or two.
@@ -812,7 +845,7 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
 fn sea_over(s: Sea, reflected: vec3<f32>) -> vec3<f32> {
     let sky_over = mix(u.horizon.rgb, u.zenith.rgb, 0.45);
     var col = mix(s.body, mix(reflected, sky_over, s.strewn), s.fresnel) + s.over;
-    col = mix(col, u.foam.rgb * select(1.0, 1.0 + 0.35 * u.glow.w, towering()), s.foam);
+    col = mix(col, u.foam.rgb * select(1.0, stood(1.0, 1.35), towering()), s.foam);
     return mix(col, u.horizon.rgb, s.haze);
 }
 
@@ -1202,7 +1235,12 @@ fn fs_swell(in: Swell) -> @location(0) vec4<f32> {
     let side = clamp(1.0 - 0.85 * in.lean.y - 0.65 * in.lean.x, 0.35, 2.0);
     // What light the clouds shed on rough water, whatever it reflects.
     let shed = u.horizon.rgb * vec3<f32>(0.13, 0.19, 0.19) * side * (0.45 + 1.1 * water.reflects.y);
-    col = mix(col, mix(col * side + shed * (1.0 - water.foam), col, water.haze), u.glow.w);
+    if (TURNING) {
+        let near = u.glow.w * (1.0 - water.haze);
+        col = col * (1.0 + (side - 1.0) * near) + shed * (near * (1.0 - water.foam));
+    } else {
+        col = mix(col * side + shed * (1.0 - water.foam), col, water.haze);
+    }
     // The wet glass dulls what is behind it.
     col = mix(col, u.horizon.rgb, 0.12 * u.rain.x);
     return encode(col);

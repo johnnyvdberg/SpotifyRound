@@ -1338,6 +1338,9 @@ struct Pipeline {
     events: u32,
     mist: bool,
     aurora: bool,
+    /// Whether its weather is turning to the next or from the last: only then
+    /// has it any of the blending.
+    turning: bool,
 }
 
 /// What a frame is made of, one over another in this order: the sea and the
@@ -1390,9 +1393,10 @@ impl Pipeline {
                     let f = ((stop as f64 * HOLD + into as f64) / DAY) as f32;
                     let (sun, moon, stars) = Self::sky(condition, f.rem_euclid(1.0));
                     let misted = into <= MIST_OUT;
+                    let turns = into < TURN || into > HOLD as f32 - TURN;
                     let aurora = stars && condition == Condition::HighLatitude;
-                    for mist in [false, true] {
-                        if mist && !misted {
+                    for (mist, turning) in [(false, false), (true, false), (false, true)] {
+                        if mist && !misted || turning && !turns {
                             continue;
                         }
                         let mut add = |drops: bool, events: u32| {
@@ -1406,6 +1410,7 @@ impl Pipeline {
                                 events,
                                 mist,
                                 aurora,
+                                turning,
                             };
                             if !out.contains(&p) {
                                 out.push(p);
@@ -1451,6 +1456,7 @@ impl Pipeline {
         let covers = |p: &Pipeline| {
             p.condition == wanted.condition
                 && p.events == wanted.events
+                && p.turning == wanted.turning
                 && p.sun >= wanted.sun
                 && p.moon >= wanted.moon
                 && p.stars >= wanted.stars
@@ -1500,6 +1506,7 @@ impl Pipeline {
             (self.events == 1, "lightning"),
             (self.events == 2, "green water"),
             (self.mist, "mist"),
+            (self.turning, "turning"),
         ]
         .iter()
         .filter(|(shown, _)| *shown)
@@ -1530,6 +1537,7 @@ impl Pipeline {
             events: 0,
             mist: false,
             aurora: false,
+            turning: false,
         };
         let wet = Pipeline {
             drops: true,
@@ -1544,7 +1552,15 @@ impl Pipeline {
         };
         [
             (!self.condition.towering(), Over::Sea, sea),
-            (true, Over::Sky, self.glass()),
+            // (What of it turns is in the heavens, or its light's strength.)
+            (
+                true,
+                Over::Sky,
+                Pipeline {
+                    turning: false,
+                    ..self.glass()
+                },
+            ),
             (self.events == 1, Over::Bolts, any),
             (self.condition.towering(), Over::Swell, sea),
             (self.condition.weather().rain > 0.0, Over::Rain, any),
@@ -1560,7 +1576,7 @@ impl Pipeline {
         .collect()
     }
 
-    fn constants(self) -> [(&'static str, f64); 6] {
+    fn constants(self) -> [(&'static str, f64); 7] {
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         [
             ("CONDITION", self.condition.index() as f64),
@@ -1569,6 +1585,68 @@ impl Pipeline {
             ("STARS", flag(self.stars)),
             ("DROPS", flag(self.drops)),
             ("EVENTS", self.events as f64),
+            ("TURNING", flag(self.turning)),
+        ]
+    }
+}
+
+/// What the heavens are drawn with (`fs_heavens`): a pipeline for each kind of
+/// sky and strip its clouds are in, which has nothing else in it; and one for
+/// each kind turning to another, or from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Heaven {
+    /// A weather whose sky is drawn the same.
+    like: Condition,
+    /// The strip its clouds are in, if it is settled.
+    strip: usize,
+    turning: bool,
+    /// Whether there are banks of fog, its own or the other's.
+    banks: bool,
+}
+
+impl Heaven {
+    fn of(condition: Condition, strip: usize, beside: Option<Condition>) -> Self {
+        let turning = beside.is_some();
+        let veiled = condition.weather().rain > 0.0 || condition == Condition::Snow;
+        let like = match condition {
+            Condition::HighLatitude | Condition::Fog => condition,
+            _ if condition.lightning() => Condition::Gale,
+            // (How much is veiled is blended as it turns.)
+            _ if veiled && !turning => Condition::Snow,
+            _ => Condition::CalmDawn,
+        };
+        let fog = Condition::Fog;
+        Self {
+            like,
+            strip: if turning { 0 } else { strip },
+            turning,
+            banks: condition == fog || beside == Some(fog),
+        }
+    }
+
+    /// Every one that comes up.
+    fn all() -> Vec<Self> {
+        let mut out = Vec::new();
+        for condition in WEATHERS.iter().map(|w| w.condition) {
+            let settled = [0, 1].map(|strip| Self::of(condition, strip, None));
+            let turning = WEATHERS
+                .iter()
+                .map(|w| Self::of(condition, 0, Some(w.condition)));
+            for heaven in settled.into_iter().chain(turning) {
+                if !out.contains(&heaven) {
+                    out.push(heaven);
+                }
+            }
+        }
+        out
+    }
+
+    fn constants(self) -> [(&'static str, f64); 4] {
+        [
+            ("CONDITION", self.like.index() as f64),
+            ("TURNING", f64::from(u8::from(self.turning))),
+            ("BANKS", f64::from(u8::from(self.banks))),
+            ("STRIP_ROW", f64::from(STRIPS[self.strip])),
         ]
     }
 }
@@ -1924,6 +2002,8 @@ pub struct Porthole {
     stop: i64,
     condition: Condition,
     sky: Option<Sky>,
+    /// What the heavens may be drawn with, in the order of the lens's variants.
+    skies: Vec<Heaven>,
     /// The clouds baked in each of the strips, and how many columns of them.
     strips: [Option<(Clouded, u32)>; 2],
     /// The stop the ship arrived at at once, while it is there; the one beside
@@ -2008,13 +2088,8 @@ impl Porthole {
                     .collect()
             })
             .collect();
-        // Each weather's, and after them any two's, one turning to the other:
-        // with an aurora, if there is one.
-        let heavens: Vec<[(&str, f64); 2]> = (0..WEATHERS.len())
-            .map(|c| (c, 0.0))
-            .chain([(Condition::HighLatitude.index(), 1.0)])
-            .map(|(c, turning)| [("CONDITION", c as f64), ("TURNING", turning)])
-            .collect();
+        let skies = Heaven::all();
+        let heavens: Vec<_> = skies.iter().map(|h| h.constants()).collect();
         let heavens: Vec<&[(&str, f64)]> = heavens.iter().map(|c| &c[..]).collect();
         let overlays: Vec<_> = overlays
             .iter()
@@ -2099,6 +2174,7 @@ impl Porthole {
             ahead: Vec::new(),
             pipelines,
             drawn_with,
+            skies,
             seed: None,
             shift: 0.0,
             pending: 0,
@@ -2417,15 +2493,19 @@ impl Porthole {
                 Over::Sea | Over::Sky | Over::Mist | Over::Wave | Over::Rim => (*at, RING),
             })
             .collect();
+        let beside = self
+            .beside
+            .map(|stop| Self::condition_in(seed, stop, self.hours));
+        let heaven = Heaven::of(self.condition, Self::strip_of(self.stop), beside);
         let shot = crate::lens::Shot {
             variant: None,
             shapes: if hidden { &[] } else { &self.drawn },
             ahead: slice.map(|slice| crate::lens::Drawing {
-                variant: if self.beside.is_some() {
-                    WEATHERS.len()
-                } else {
-                    self.condition.index()
-                },
+                variant: self
+                    .skies
+                    .iter()
+                    .position(|h| *h == heaven)
+                    .expect("every kind of sky has its pipeline"),
                 slice,
                 below,
                 part: if slice.is_some() { part } else { (0, 1) },
@@ -2841,6 +2921,7 @@ impl Porthole {
             },
             mist: misted,
             aurora: stars_shown && condition == Condition::HighLatitude,
+            turning: turning.is_some(),
         };
         self.falls = near.keeps(|c| c == Condition::Snow);
         self.pipeline = Pipeline::nearest(&self.pipelines, wanted).unwrap_or_else(|| {
@@ -2995,7 +3076,12 @@ impl Porthole {
             ],
             // Larger than life, as it looks low over the sea.
             moon: moon_on_glass,
-            moon_phase,
+            moon_phase: [
+                moon_phase[0],
+                moon_phase[1],
+                moon_phase[2],
+                stars * near.keeps(|c| c == Condition::StarryNight),
+            ],
             moon_light: [
                 light.moon[0] * lights,
                 light.moon[1] * lights,

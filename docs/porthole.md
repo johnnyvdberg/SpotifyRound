@@ -172,7 +172,10 @@ lightning and seas belong to its weather.
 
 - **A pipeline a part.** Each part's shader is specialised to the condition and to what of it is
   in view at that hour (the sun's disc, the moon, the stars, the gale's lightning or green
-  water); a frame takes those with the least that covers it. What decides a part's cost on the
+  water); a frame takes those with the least that covers it. The blending of one weather
+  into the next has pipelines of its own (`TURNING`), so a settled weather's have none of it: the
+  heavens have a small one for each kind of sky, each strip of clouds, and each kind that turns to
+  another (`porthole::Heaven`). What decides a part's cost on the
   V3D is its instructions, and whether it keeps to 32 registers, past which it runs two threads
   instead of four; `deploy/v3d-shaderdb/baseline.txt` has both for every shader.
 - **A pipeline a kind of sight,** each shading only the quads of its kind into a half-float
