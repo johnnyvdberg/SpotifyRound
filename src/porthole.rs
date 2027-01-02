@@ -290,14 +290,18 @@ impl Gale {
             ((2.0, 8.0), (4.0, 14.0), 1.4)
         };
         let mut t = strikes.range(first.0, first.1) * apart;
-        let mut n = 0;
         while t < HOLD as f32 {
             let mut strike = Dice::new(t.to_bits() as u64 ^ 0x11_9e37);
             let age = into - t;
-            if (0.0..STRIKES_FOR).contains(&age) {
+            if (0.0..STRIKES_FOR + 2.0 * STAGGER.1).contains(&age) {
+                // Each a while after the one before it, never two at once.
+                let mut since = age;
                 for _ in 0..1 + (strike.next() * most) as usize {
-                    out.bolts[n % BOLTS] = Bolt::strike(&mut strike, age, wild);
-                    n += 1;
+                    let bolt = Bolt::strike(&mut strike, since, wild);
+                    if (0.0..STRIKES_FOR).contains(&since) {
+                        out.show(bolt);
+                    }
+                    since -= strike.range(STAGGER.0, STAGGER.1);
                 }
                 let flash = (-age / 0.16).exp() * strike.range(0.10, 0.24);
                 out.flash = out.flash.max(flash);
@@ -308,10 +312,24 @@ impl Gale {
         out.bolts.sort_by(|a, b| b.bright.total_cmp(&a.bright));
         out
     }
+
+    /// `bolt` in the sky too: in the place of the faintest, if that is fainter.
+    fn show(&mut self, bolt: Bolt) {
+        let light = |b: &Bolt| b.bright + b.branches;
+        let faintest = self
+            .bolts
+            .iter_mut()
+            .min_by(|a, b| light(a).total_cmp(&light(b)));
+        if let Some(place) = faintest.filter(|b| light(b) < light(&bolt)) {
+            *place = bolt;
+        }
+    }
 }
 
-/// How long a strike shows, seconds.
+/// How long a bolt shows, seconds.
 const STRIKES_FOR: f32 = 0.7;
+/// How long after one bolt of a strike its next comes, seconds: between these.
+const STAGGER: (f32, f32) = (0.06, 0.4);
 
 /// The hurricane's great seas, which cross and heap up into hills with valleys
 /// between: each its length and height (metres), its way
@@ -3633,6 +3651,33 @@ mod tests {
         assert!(usual >= 5 && wild > 6 * usual, "{usual} and {wild} bolts");
         assert!(count(true, Often::Frequent) > wild);
         assert_eq!(count(true, Often::Off), 0);
+    }
+
+    /// A strike's bolts come one after another, at odd times apart, each at
+    /// its brightest as it comes.
+    #[test]
+    fn a_strikes_bolts_are_staggered() {
+        let dice = Dice::new(5);
+        let mut seen: Vec<(u32, u32)> = Vec::new();
+        let mut came = Vec::new();
+        for k in 0..(HOLD * 200.0) as usize {
+            let t = k as f32 / 200.0;
+            let gale = Gale::at(t, &dice, Often::Normal, Often::Normal, true);
+            for bolt in gale.bolts.iter().filter(|b| b.bright > 0.0) {
+                let which = (bolt.seed.to_bits(), bolt.top[0].to_bits());
+                if !seen.contains(&which) {
+                    assert!(bolt.bright > 0.9, "{} at {t}", bolt.bright);
+                    seen.push(which);
+                    came.push(t);
+                }
+            }
+        }
+        let apart: Vec<f32> = came.windows(2).map(|w| w[1] - w[0]).collect();
+        // Two strikes' may meet by chance, a strike's own never.
+        let together = apart.iter().filter(|&&a| a < 0.004).count();
+        assert!(together * 20 < came.len(), "{together} of {}", came.len());
+        let close = apart.iter().filter(|a| (0.05..0.4).contains(*a));
+        assert!(close.count() * 4 > came.len());
     }
 
     /// The hurricane's ship dips under every so often and comes up again, as
