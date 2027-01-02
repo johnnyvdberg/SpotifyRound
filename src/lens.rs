@@ -417,7 +417,10 @@ impl Lens {
                     module: &module,
                     entry_point: Some(vs),
                     buffers: &[],
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants,
+                        ..Default::default()
+                    },
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &module,

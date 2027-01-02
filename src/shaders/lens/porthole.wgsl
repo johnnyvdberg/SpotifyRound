@@ -120,7 +120,8 @@ struct Params {
     // other how far it is from being one.
     next_sea: vec4<f32>,
     heaves: vec4<f32>,
-    // The sets the swell runs in: where their tile is, and tiles a metre.
+    // The sets the swell runs in: where their tile is, and tiles a metre. Last,
+    // how far along a drop on the glass runs for as far as it does down.
     sets: vec4<f32>,
     // The shapes drawn into the sight layer (`porthole_sights.wgsl`).
     shapes: array<Shape, SHAPES>,
@@ -1198,9 +1199,11 @@ struct Drop {
 // above it) over `p`; no shade (0) outside it.
 fn drop_at(p: vec2<f32>, drop: vec4<f32>) -> Drop {
     let q = p - drop.xy;
-    let along = clamp(q.y / max(drop.w, 1e-4), 0.0, 1.0) * step(1e-4, drop.w);
+    // (Its trail is back along the way it ran.)
+    let trail = vec2<f32>(-u.sets.w, 1.0) * drop.w;
+    let along = clamp(dot(q, trail) / max(dot(trail, trail), 1e-8), 0.0, 1.0) * step(1e-4, drop.w);
     let w = drop.z * (1.0 - 0.65 * along);
-    let off = q - vec2<f32>(0.0, along * drop.w);
+    let off = q - along * trail;
     let dist = length(off);
     if (dist >= w) {
         return Drop(vec2<f32>(0.0), 0.0, 0.0);
@@ -1268,7 +1271,7 @@ const SWELL_COLUMNS: u32 = 28u;
 // How high they stand `x` along from the ship and `z` out, of their height, as
 // she sails into them or out of them (`porthole::Ride::stands`).
 fn stands(x: f32, z: f32) -> f32 {
-    let late = 0.7 * 12.0 / (12.0 + z) + 0.3 * clamp(0.5 - 0.6 * x / (z + 3.0), 0.0, 1.0);
+    let late = 0.7 * 30.0 / (30.0 + z) + 0.3 * clamp(0.5 - 0.6 * x / (z + 15.0), 0.0, 1.0);
     let much = select(1.0 - u.heaves.z, u.heaves.z, u.heaves.w > 0.5);
     let come = smoothstep(0.0, 1.0, (much * 1.5 - late) / 0.5);
     return select(1.0 - come, come, u.heaves.w > 0.5);
@@ -1535,9 +1538,13 @@ struct DropVarying {
 fn vs_drop(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) -> DropVarying {
     let drop = u.drops[i];
     let side = quad_corner(index);
-    let low = drop.xy - drop.z - u.frame.w;
-    let high = drop.xy + vec2<f32>(drop.z, drop.z + drop.w) + u.frame.w;
-    let at = mix(low, high, side) * u.frame.z / u.frame.xy;
+    // Along its trail and across it, no more than they cover.
+    let trail = vec2<f32>(-u.sets.w, 1.0);
+    let long = length(trail);
+    let up = trail / long;
+    let wide = drop.z + u.frame.w;
+    let put = up * mix(-wide, drop.w * long + wide, side.y) + vec2<f32>(up.y, -up.x) * mix(-wide, wide, side.x);
+    let at = (drop.xy + put) * u.frame.z / u.frame.xy;
     return DropVarying(vec4<f32>(at, 0.0, 1.0), drop);
 }
 

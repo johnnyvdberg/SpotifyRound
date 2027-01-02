@@ -150,7 +150,8 @@ lightning and seas belong to its weather.
   on the horizon ahead first, comes nearer and passes (`sea_come`, in the turning pipelines alone); a
   hurricane's hills too, which lie down from afar as she leaves them (`stands`).
 - **The glass.** The sea and the sky are drawn apart, each up to the horizon, and the window's
-  rim over them as a thin ring. Raindrops, simulated on the CPU, are a quad each, the scene drawn
+  rim over them as a thin ring. Raindrops, simulated on the CPU, run down and
+  astern, as the ship runs through the rain (`blown`), are a quad each, the scene drawn
   again in it, bent and upside down. The rain's streaks and the snow's flakes are small quads too.
 - **The wave.** Laid over all of it, in a gale and at some arrivals: a waterline lapping along
   the glass, the light going from turquoise to deep blue under it, shafts, foam and bubbles. The

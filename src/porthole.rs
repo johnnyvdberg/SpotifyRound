@@ -198,7 +198,7 @@ impl Near {
         much
     }
 
-    /// How hard it rains and the wind's slant on the drops: a squall's rain
+    /// How hard it rains and the slant of the drops ([`blown`]): a squall's rain
     /// comes in a while after its cloud and eases as it passes. Rain is over,
     /// and the glass dry, before a weather without comes.
     fn rain(&self) -> (f32, f32) {
@@ -209,11 +209,11 @@ impl Near {
             } else {
                 1.0
             };
-            (weather.rain * squall, weather.slant)
+            (weather.rain * squall, blown(condition))
         };
         let wet = |c: Condition| c.weather().rain > 0.0;
         if !wet(self.now) {
-            return (0.0, self.now.weather().slant);
+            return (0.0, blown(self.now));
         }
         let (mut rain, mut slant) = of(self.now, self.into);
         if !self.fresh && !wet(self.was) {
@@ -558,6 +558,18 @@ impl Ride {
         self.up = [much, f32::from(u8::from(coming))];
         let here = self.stands(0.0, 0.0);
         self.eye = EYE + (self.eye - EYE) * here;
+        // Nor is what stands a little way off over her head before she is up.
+        for (x, z) in [
+            (-3.0, 0.2),
+            (0.0, 0.2),
+            (3.0, 0.2),
+            (-4.0, 4.0),
+            (0.0, 4.0),
+            (4.0, 4.0),
+        ] {
+            let clear = self.height(x, z) * self.stands(x, z) + 1.5 - 30.0 * here * here;
+            self.eye = self.eye.max(clear);
+        }
         self.line = UNDER + (self.line - UNDER) * here;
     }
 
@@ -566,13 +578,22 @@ impl Ride {
     /// (`stands` in the shader).
     fn stands(&self, x: f32, z: f32) -> f32 {
         let [much, coming] = self.up;
-        let late = 0.7 * 12.0 / (12.0 + z) + 0.3 * (0.5 - 0.6 * x / (z + 3.0)).clamp(0.0, 1.0);
+        let late = 0.7 * 30.0 / (30.0 + z) + 0.3 * (0.5 - 0.6 * x / (z + 15.0)).clamp(0.0, 1.0);
         let come = |much: f32| smooth(0.0, 1.0, (much * 1.5 - late) / 0.5);
         if coming > 0.5 {
             come(much)
         } else {
             1.0 - come(1.0 - much)
         }
+    }
+
+    /// How high the sheet of them is there, all of them up (`vs_swell`).
+    fn height(&self, x: f32, z: f32) -> f32 {
+        let of = |&[a, b, phase, height]: &[f32; 4]| {
+            let there = (-z * z * (a * a + b * b) / 570.0).exp();
+            height * there * Self::profile(a * x + b * z + phase)[0]
+        };
+        self.seas.iter().map(of).sum()
     }
 
     /// Which quads of the sheet (`vs_swell`) nearer ones hide, a bit each in
@@ -597,15 +618,7 @@ impl Ride {
             let high: Vec<f32> = (0..=columns)
                 .map(|k| {
                     let x = (k as f32 / columns as f32 * 2.0 - 1.0) * wide * z;
-                    let sum: f32 = self
-                        .seas
-                        .iter()
-                        .map(|&[a, b, phase, height]| {
-                            let there = (-z * z * (a * a + b * b) / 570.0).exp();
-                            height * there * Self::profile(a * x + b * z + phase)[0]
-                        })
-                        .sum();
-                    (sum * self.stands(x, z) - self.eye) / z
+                    (self.height(x, z) * self.stands(x, z) - self.eye) / z
                 })
                 .collect();
             (wide, high)
@@ -652,6 +665,17 @@ impl Ride {
         [w - 1.025, w * phase.cos()]
     }
 }
+
+/// How far along rain is blown for as far as it falls, to the right: always
+/// astern, to the left, as the ship runs through it, and the further the harder
+/// it blows.
+fn blown(condition: Condition) -> f32 {
+    -(0.45 + condition.weather().slant)
+}
+
+/// How much less than the rain in the air the drops on the glass are blown
+/// along: they cling to it.
+const CLINGS: f32 = 0.5;
 
 /// Drops on the glass, at most.
 const DROPS: usize = 64;
@@ -711,7 +735,7 @@ impl Glass {
                 }
             } else {
                 d.speed = (d.speed + 0.25 * dt).min(0.32);
-                d.at[0] += slant * d.speed * dt + 0.004 * (dice.next() - 0.5);
+                d.at[0] += CLINGS * slant * d.speed * dt + 0.004 * (dice.next() - 0.5);
                 d.at[1] -= d.speed * dt;
                 d.trail = (d.trail + d.speed * dt).min(0.22);
                 // It leaves water behind it.
@@ -1439,6 +1463,11 @@ impl Pipeline {
     fn all() -> Vec<Pipeline> {
         let mut out: Vec<Pipeline> = Vec::new();
         let stops = (DAY / HOLD) as i64;
+        let may_be_rough = |stop: i64| {
+            let part = part_of_day(middle_of(stop));
+            let comes = WEATHERS.iter().filter(|w| w.when & part != 0);
+            comes.map(|w| w.condition).any(Condition::is_rough)
+        };
         for w in &WEATHERS {
             let condition = w.condition;
             for stop in 0..stops {
@@ -1459,6 +1488,11 @@ impl Pipeline {
                         (false, true, true),
                     ] {
                         if rough && !condition.roughens() {
+                            continue;
+                        }
+                        // (Only calm weather comes at some hours.)
+                        let beside = stop + if into < TURN { -1 } else { 1 };
+                        if rough && !may_be_rough(beside) {
                             continue;
                         }
                         if mist && !misted || turning && !turns {
@@ -1815,6 +1849,11 @@ impl Condition {
 
     fn heaves(self) -> bool {
         self.weather().force >= 4 && !self.towering()
+    }
+
+    /// Whether its sea has what [`Pipeline::rough`] adds to a calmer one's.
+    fn is_rough(self) -> bool {
+        self.heaves() || self.breaks()
     }
 
     /// Whether its sea lacks something of a rough one's that it has as it turns
@@ -2958,6 +2997,14 @@ impl Porthole {
                     first[i] + (then[i] - behind[i] - first[i]) * f64::from(sea)
                 });
                 seas = [from.sea(), to.sea()];
+                // A hurricane's break on its hills. The flat sea it grows from
+                // has no more foam than the other's.
+                let towers = [condition, beside].map(Condition::towering);
+                if towers[usize::from(!forward)] {
+                    seas[0][2] = seas[1][2];
+                } else if towers[usize::from(forward)] {
+                    seas[1][2] = seas[0][2];
+                }
                 come = over.powf(slow);
                 let mut mixed = from.mix(to, air, sea);
                 // There is a path of light on the sea from when the sky it
@@ -3142,7 +3189,7 @@ impl Porthole {
             rough: condition.roughens()
                 && turning.is_some_and(|(side, _)| {
                     let beside = if side > 0 { near.next } else { near.was };
-                    beside.heaves() || beside.breaks()
+                    beside.is_rough()
                 }),
         };
         // Snow comes in flurries.
@@ -3430,7 +3477,7 @@ impl Porthole {
             strips,
             next_sea: [next_steep[0], next_steep[1], seas[1][2], come],
             heaves: [heaves[0], heaves[1], up[0], up[1]],
-            sets: [sx, sz, 1.0 / (long * 3.0 * SETS), 0.0],
+            sets: [sx, sz, 1.0 / (long * 3.0 * SETS), CLINGS * slant],
         }
     }
 
@@ -3725,7 +3772,7 @@ impl Porthole {
         // sun and the moon both in view), so for many days if need be.
         let mut aurora = None;
         let quarters = HOLD as usize * 4;
-        for k in 0..days as usize * 16 * quarters {
+        for k in 0..days as usize * 48 * quarters {
             if k % quarters == 0 && seen.iter().all(|&s| s) {
                 break;
             }
