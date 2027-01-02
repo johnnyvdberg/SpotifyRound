@@ -1,11 +1,12 @@
 //! The sights: what passes the porthole now and then, scheduled from each
 //! stop's dice and drawn into the sight layer (`porthole_sights.wgsl`).
 //!
-//! A stop has two to four, chosen among those that suit its condition and
-//! hour, the rare less often, the first within its first minute, no two
-//! big ones at once. Every pose is worked out here each frame from simple
-//! curves, and each moving part becomes a [`Shape`]: a quad over the part
-//! of the glass it covers, drawn by its kind's own small pipeline, so a
+//! A stop is dealt two to four, chosen among those that suit its condition
+//! and hour, the rare less often, no two big ones at once, and each of them
+//! comes by an even chance ([`COMES`]), so some stops have none. Every pose
+//! is worked out here each frame from simple curves, and each moving part
+//! becomes a [`Shape`]: a quad over the part of the glass it covers, drawn
+//! by its kind's own small pipeline, so a
 //! sight costs pixels only where it is and no pipeline holds every kind.
 
 use super::{
@@ -260,6 +261,10 @@ pub enum Sight {
 pub fn every() -> impl Iterator<Item = Sight> {
     ABOUT.iter().map(|a| a.sight)
 }
+
+/// How many of the sights dealt to the stops come, of every kind alike: the
+/// baseline that the settings and a scene's pace go by.
+const COMES: f32 = 0.5;
 
 /// How likely a sight is to be there to be seen at all, where it suits: all
 /// always, but for what should stay a legend.
@@ -770,10 +775,10 @@ fn fills_the_sky(sight: Sight) -> bool {
 }
 
 /// The sights of stop `stop` of the visit with `seed`, under `condition`
-/// at the part of the day `part`: two to four that suit it, the first in
-/// its first minute, no two big ones at once nor two that fill the sky, all
-/// between the mists; and
-/// on a moonlit night the glowing wake, all the stop.
+/// at the part of the day `part`: two to four that suit it, no two big ones
+/// at once nor two that fill the sky, all between the mists; and on a
+/// moonlit night the glowing wake, all the stop. Of all these [`COMES`] is
+/// the share that does come.
 ///
 /// `sun` is how high the sun stands in the stop's middle, and `showings` how
 /// often each sight is to show.
@@ -872,6 +877,8 @@ pub fn plan(
         wanted -= 1;
         at += dice.range(8.0, 30.0) / closer;
     }
+    // Last, so that every kind is thinned alike, however few suit the stop.
+    out.retain(|_| dice.next() < COMES);
     out
 }
 
@@ -3396,7 +3403,28 @@ mod tests {
             .any(|p| p.sight == Sight::IceTower && p.length >= 78.0)
         });
         let there = there.count();
-        assert!(there > 50, "{there} of 500");
+        assert!(there > 25, "{there} of 500");
+    }
+
+    /// A stop has one or two sights as they come, some none, and a scene with
+    /// many has more.
+    #[test]
+    fn sights_leave_the_sea_to_itself_at_times() {
+        let count = |showings: &Showings| -> Vec<usize> {
+            (0..2000)
+                .map(|stop| plan(5, stop, Condition::TradeWinds, MIDDAY, 0.8, showings).len())
+                .collect()
+        };
+        let usual = count(&Showings::default());
+        let mean = usual.iter().sum::<usize>() as f32 / 2000.0;
+        assert!((1.0..1.8).contains(&mean), "{mean} a stop");
+        let none = usual.iter().filter(|&&n| n == 0).count();
+        assert!((100..700).contains(&none), "{none} of 2000 with none");
+        let mut settings = crate::porthole::scene::Pages::default();
+        settings.scene.choose(4, 3);
+        settings.show(true);
+        let many = count(&settings.drawn().showings);
+        assert!(many.iter().sum::<usize>() > usual.iter().sum::<usize>() * 3 / 2);
     }
 
     #[test]

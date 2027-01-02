@@ -53,8 +53,9 @@ lightning, fireworks and all else that flashes is left out until time runs as us
 
 ## The sights
 
-Two to four sights pass in each stop, chosen from those that suit its weather and hour, the rare
-less often; none comes in the changes of stop, and no two that fill the view come at once. Each enters the
+One or two sights pass in most stops, now and then up to four and at times none, chosen from those
+that suit its weather and hour, the rare less often (two to four are dealt to a stop, and half of
+all come: `sights::COMES`); none comes in the changes of stop, and no two that fill the view come at once. Each enters the
 log, in the ship's time, when it is first seen. The kraken is mostly not there to be chosen, however
 little else suits a storm.
 
