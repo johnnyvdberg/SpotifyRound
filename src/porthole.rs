@@ -3334,7 +3334,9 @@ impl Porthole {
                         1.0 + dice.next(),
                     ]);
                 }
-                aurora = (1.0 - light.day)
+                // (Not before the sun is well down.)
+                aurora = smooth(-0.05, -0.18, sun_elevation)
+                    * (1.0 - light.day)
                     * dice.range(0.6, 1.0)
                     * near.keeps(|c| c == Condition::HighLatitude);
             }

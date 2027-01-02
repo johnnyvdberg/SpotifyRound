@@ -667,8 +667,8 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
     if (high_latitude() && DUSK) {
         // Ice in the air stands the sun's light up in a pillar.
         let off = (az - atan2(u.sun.x, u.sun.z)) / 0.016;
-        let pillar = exp(-off * off - max(e - u.sun.y, 0.0) * 6.5) * u.dusk.x * smoothstep(-0.16, -0.02, u.sun.y);
-        col += vec3<f32>(1.0, 0.45, 0.16) * (0.75 * pillar);
+        let pillar = exp(-off * off - max(e - u.sun.y, 0.0) * 4.0) * u.dusk.x * smoothstep(-0.16, -0.02, u.sun.y);
+        col += vec3<f32>(1.0, 0.45, 0.16) * (1.5 * pillar);
     }
     if (BANKS) {
         // Fog drifting past in banks, thicker and thinner.
