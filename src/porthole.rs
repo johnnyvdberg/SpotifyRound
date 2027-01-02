@@ -40,7 +40,7 @@ pub mod scene;
 pub mod settings;
 mod sights;
 use passage::Passage;
-use settings::{Detail, Hours, Often, Settings, Showings, Time};
+use settings::{Detail, Hours, HoursBy, Often, Settings, Showings, Time};
 use sights::{Coast, Eye, Kind, Look, Planned, Shape, Sight};
 
 /// Seconds in a day.
@@ -95,6 +95,9 @@ const SLOWLY: u32 = 8;
 const DRIFT: f32 = 0.38;
 /// The sine of the highest elevation the strip holds.
 const STRIP_TOP: f32 = 0.72;
+/// What a frame may take on the Pi, milliseconds, whatever it shows.
+#[cfg(test)]
+const BUDGET: f64 = 12.0;
 /// One weather turns to the next this long before the change of stop and after
 /// it, seconds. What only one of them has (rain, bolts, foam blown in streaks)
 /// is gone at the change itself, so the pipelines may change there unseen.
@@ -860,6 +863,37 @@ fn part_name(part: u8) -> &'static str {
     }
 }
 
+/// The season, as the north has it: each has weathers of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Season {
+    Spring,
+    Summer,
+    Autumn,
+    Winter,
+}
+
+const SEASONS: [Season; 4] = [
+    Season::Spring,
+    Season::Summer,
+    Season::Autumn,
+    Season::Winter,
+];
+
+impl Season {
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Season::Spring => "Spring",
+            Season::Summer => "Summer",
+            Season::Autumn => "Autumn",
+            Season::Winter => "Winter",
+        }
+    }
+}
+
 /// The weather, which shapes the sky, the sea and the ship's motion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Condition {
@@ -1167,7 +1201,7 @@ const WEATHERS: [Weather; 15] = [
         condition: Condition::Doldrums,
         name: "Doldrums",
         what: "Not a breath of wind",
-        when: MIDDAY | AFTERNOON,
+        when: MORNING | MIDDAY | AFTERNOON,
         clouds: &[Clouds::Towers, Clouds::Fair, Clouds::Clear],
         overcast: 0.0,
         force: 0,
@@ -1217,7 +1251,7 @@ const WEATHERS: [Weather; 15] = [
         force: 6,
         wind: "NNE",
         sea: "Moderate",
-        visibility: 4_000.0,
+        visibility: 2_600.0,
         roll: 2.8,
         period: 8.0,
         pressure: 999.0,
@@ -1604,7 +1638,19 @@ impl Pipeline {
             (self.drops, Over::Drops, wet),
             (self.mist, Over::Mist, any),
             (self.mist || self.events == 2, Over::Wave, any),
-            (true, Over::Rim, any),
+            // Snow lies on the window's ledge.
+            (
+                true,
+                Over::Rim,
+                if self.condition == Condition::Snow {
+                    Pipeline {
+                        condition: self.condition,
+                        ..any
+                    }
+                } else {
+                    any
+                },
+            ),
         ]
         .into_iter()
         .filter(|(shown, ..)| *shown)
@@ -1646,10 +1692,11 @@ impl Heaven {
         let turning = beside.is_some();
         let veiled = condition.weather().rain > 0.0 || condition == Condition::Snow;
         let like = match condition {
-            Condition::HighLatitude | Condition::Fog => condition,
+            // (Of snow there are sheets in it.)
+            Condition::HighLatitude | Condition::Fog | Condition::Snow => condition,
             _ if condition.lightning() => Condition::Gale,
             // (How much is veiled is blended as it turns.)
-            _ if veiled && !turning => Condition::Snow,
+            _ if veiled && !turning => Condition::Squall,
             _ => Condition::CalmDawn,
         };
         let fog = Condition::Fog;
@@ -1702,6 +1749,34 @@ impl Condition {
     /// coming green over the glass (`gale()` in the shader).
     fn gale(self) -> bool {
         matches!(self, Condition::Gale | Condition::Hurricane)
+    }
+
+    /// The seasons it comes in, a bit each ([`Season::bit`]).
+    fn seasons(self) -> u8 {
+        let [spring, summer, autumn, winter] = SEASONS.map(Season::bit);
+        match self {
+            // The warm, settled half of the year.
+            Condition::TradeWinds | Condition::Squall => spring | summer | autumn,
+            // The north's stormy half, its ice and its aurora.
+            Condition::Gale | Condition::HighLatitude => autumn | winter | spring,
+            Condition::Snow => winter,
+            // Thunder takes warm air, and the wildest the hottest; calms too.
+            Condition::Thunderstorm => spring | summer | autumn,
+            Condition::Thunderhead => spring | summer,
+            Condition::LightningStorm | Condition::Doldrums => summer,
+            // June to November.
+            Condition::Hurricane => summer | autumn,
+            Condition::CalmDawn
+            | Condition::Fog
+            | Condition::MoonlitNight
+            | Condition::Landfall
+            | Condition::StarryNight => spring | summer | autumn | winter,
+        }
+    }
+
+    /// Whether it comes in `season`, at the part `part` of the day.
+    fn comes(self, season: Season, part: u8) -> bool {
+        self.seasons() & season.bit() != 0 && self.weather().when & part != 0
     }
 
     /// Whether its sky shows the sun's disc, the moon and the stars.
@@ -2105,8 +2180,8 @@ pub struct Porthole {
 }
 
 /// What is made ready for a stop is made for: the visit, the stop, and the
-/// time of day and weather set, which give it another hour and weather.
-type Stop = (u64, i64, (Time, Option<Condition>));
+/// time of day, season and weather set, which give it another hour and weather.
+type Stop = (u64, i64, HoursBy);
 
 /// A stop's clouds, as they are baked: all of it told by the stop.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2283,68 +2358,97 @@ impl Porthole {
 
     /// The condition of stop `stop` when the stops have the hours `hours`:
     /// on the voyage's own, [`Self::condition_of`]; at an hour that stands,
-    /// those that suit it, each once before any again, in a new order every
-    /// round; or the one set for all of them.
+    /// those that suit it and the season, each once before any again, in a new
+    /// order every round; or the one set for all of them.
     fn condition_in(seed: u64, stop: i64, hours: Hours) -> Condition {
         if let Some(weather) = hours.weather() {
             return weather;
         }
         if !hours.stands() {
-            return Self::condition_of(seed, stop);
+            return Self::condition_under(seed, stop, hours);
         }
-        let part = part_of_day(middle_of(hours.of(stop)));
-        let suits = WEATHERS.iter().filter(|w| w.when & part != 0);
-        let pool: Vec<Condition> = suits.map(|w| w.condition).collect();
+        let day = (DAY / HOLD) as i64;
+        let pool_at = |stop: i64| -> Vec<Condition> {
+            let part = part_of_day(middle_of(hours.of(stop)));
+            let season = hours.season(seed, stop);
+            let all = WEATHERS.iter().map(|w| w.condition);
+            all.filter(|c| c.comes(season, part)).collect()
+        };
+        let pool = pool_at(stop);
         let n = pool.len() as i64;
-        let (round, at) = (stop.div_euclid(n), stop.rem_euclid(n) as usize);
+        // The rounds begin anew with a season, which has other weathers.
+        let begins = if hours.turns() {
+            stop.div_euclid(day) * day
+        } else {
+            0
+        };
+        // What the last season ended with is not what this one begins with.
+        let before = |ends: i64| Self::condition_in(seed, ends, hours);
         if n < 3 {
-            return pool[at];
+            // By turns; from the other one if need be.
+            let turn = |stop: i64| pool[stop.rem_euclid(n) as usize];
+            let again = hours.turns()
+                && pool_at(begins - 1).len() >= 3
+                && before(begins - 1) == turn(begins);
+            return turn(stop + i64::from(again));
         }
+        let (round, at) = ((stop - begins).div_euclid(n), (stop - begins).rem_euclid(n));
         let shuffled = |round: i64| {
-            Dice::new(seed ^ (round as u64).wrapping_mul(0x2545_f491_4f6c_dd1d)).order(pool.len())
+            let round = (begins + round) as u64;
+            Dice::new(seed ^ round.wrapping_mul(0x2545_f491_4f6c_dd1d)).order(pool.len())
         };
         let mut order = shuffled(round);
         // Never the round before's last first: its last is not moved by this.
-        if shuffled(round - 1).last() == order.first() {
+        let again = if hours.turns() && round == 0 {
+            at < 2 && before(begins - 1) == pool[order[0]]
+        } else {
+            shuffled(round - 1).last() == order.first()
+        };
+        if again {
             order.swap(0, 1);
         }
-        pool[order[at]]
+        pool[order[at as usize]]
     }
 
-    /// The condition of stop `stop`: one that suits the hour at its middle,
+    /// The condition of stop `stop` on a voyage left to itself.
+    fn condition_of(seed: u64, stop: i64) -> Condition {
+        Self::condition_under(seed, stop, Hours::default())
+    }
+
+    /// The condition of stop `stop` on the voyage's own time, in the seasons of
+    /// `hours`: one that suits the hour at its middle and the season,
     /// never the one before it. Each day's are worked out from its first
     /// stop on, which is only kept from the dice's choice for the stop
     /// before it; the last stop of the day keeps from the next day's first.
-    fn condition_of(seed: u64, stop: i64) -> Condition {
+    fn condition_under(seed: u64, stop: i64, hours: Hours) -> Condition {
+        let choose =
+            |stop, not: &[Condition]| Self::choose(seed, stop, hours.season(seed, stop), not);
         let stops = (DAY / HOLD) as i64;
         let first = stop.div_euclid(stops) * stops;
         let opening = |first: i64| {
-            let before = Self::choose(seed, first - 1, &[]);
-            Self::choose(seed, first, &[before])
+            let before = choose(first - 1, &[]);
+            choose(first, &[before])
         };
         let mut c = opening(first);
         for k in first + 1..=stop {
             c = if k == first + stops - 1 {
-                Self::choose(seed, k, &[c, opening(first + stops)])
+                choose(k, &[c, opening(first + stops)])
             } else {
-                Self::choose(seed, k, &[c])
+                choose(k, &[c])
             };
         }
         c
     }
 
     /// The dice's choice of weather for stop `stop` of those that suit its
-    /// hour, keeping from `not` where there are others.
-    fn choose(seed: u64, stop: i64, not: &[Condition]) -> Condition {
+    /// hour and `season`, keeping from `not` where there are others.
+    fn choose(seed: u64, stop: i64, season: Season, not: &[Condition]) -> Condition {
         let part = part_of_day(middle_of(stop));
-        let suits = WEATHERS.iter().filter(|w| w.when & part != 0);
-        let fresh: Vec<Condition> = suits
-            .clone()
-            .map(|w| w.condition)
-            .filter(|c| !not.contains(c))
-            .collect();
+        let all = WEATHERS.iter().map(|w| w.condition);
+        let suits = all.filter(|c| c.comes(season, part));
+        let fresh: Vec<Condition> = suits.clone().filter(|c| !not.contains(c)).collect();
         let pool = if fresh.is_empty() {
-            suits.map(|w| w.condition).collect()
+            suits.collect()
         } else {
             fresh
         };
@@ -2907,7 +3011,13 @@ impl Porthole {
 
         let water = scale3(now.water, 0.24 + 0.76 * light.day);
         let water = mix3(water, scale3(light.horizon, 0.08), 0.3);
-        let haze = 3.0 / now.sees.exp() * (1.0 + 2.0 * rain);
+        // How thick the snow is, 0 to 1, as its flurries come and go.
+        let flurry = {
+            let of = |period: f32, at: f32| (t * std::f32::consts::TAU / period + at).sin();
+            0.5 + 0.3 * of(31.0, 0.0) + 0.2 * of(13.0, 2.0)
+        };
+        let snowy = flurry * near.keeps(|c| c == Condition::Snow);
+        let haze = 3.0 / now.sees.exp() * (1.0 + 2.0 * rain + 0.9 * snowy);
         self.glass.follow(sea, |at| {
             let clock = at + skipped;
             let begins = stop as f64 * HOLD;
@@ -3026,7 +3136,9 @@ impl Porthole {
                     beside.heaves() || beside.breaks()
                 }),
         };
-        self.falls = near.keeps(|c| c == Condition::Snow);
+        // Snow comes in flurries.
+        let snows = near.keeps(|c| c == Condition::Snow);
+        self.falls = snows * (0.6 + 0.4 * flurry);
         self.pipeline = Pipeline::nearest(&self.pipelines, wanted).unwrap_or_else(|| {
             if self.unmade == 0 {
                 tracing::warn!(?wanted, "no porthole pipeline for the frame");
@@ -3238,7 +3350,7 @@ impl Porthole {
             light: [lamp[0], lamp[1], lamp[2], lamp_strength],
             strip: [drift, 1.0 / STRIP, 1.0 / STRIP_TOP, 0.0],
             // (The bake has its own: `bake_clouds`.)
-            bake: [0.0, 0.0, 0.0, sunny],
+            bake: [0.0, snows, 0.0, sunny],
             bake_seed: [0.0; 4],
             cloud_sun: [0.0; 4],
             waves: [steep[0], steep[1], 1.0 / (long * 3.0), 1.0 / (short * 3.0)],
@@ -3571,6 +3683,7 @@ impl Porthole {
     ///   itself, where all of the heavens are drawn in a frame, and after it;
     /// - the barometer open over an aurora.
     fn benchmark(&mut self, seed: u64) -> Vec<Moment> {
+        // (Two years of it.)
         let days = (DAY / HOLD) as i64 * 8;
         let mut conditions: Vec<Condition> =
             (0..days).map(|k| Self::condition_of(seed, k)).collect();
@@ -3822,7 +3935,14 @@ impl Visual for Porthole {
         }
         let mut lines = vec![
             (weather.name.to_string(), weather.what.to_string()),
-            ("Ship's time".into(), self.hours.words(f)),
+            (
+                "Ship's time".into(),
+                format!(
+                    "{} · {}",
+                    self.hours.words(f),
+                    self.hours.season(self.seed.unwrap_or(0), self.stop).name()
+                ),
+            ),
             ("Position".into(), self.position()),
             (
                 "Course".into(),
@@ -3875,25 +3995,34 @@ mod tests {
         for time in [Time::Dawn, Time::Noon, Time::Evening, Time::Night] {
             let hours = Hours::new(time);
             let part = part_of_day(middle_of(hours.of(0)));
-            let at = |stop| Porthole::condition_in(5, stop, hours);
+            let at = |stop: i64| Porthole::condition_in(5, stop, hours);
             let mut seen = Vec::new();
-            for stop in 0..60 {
+            for stop in 0..(DAY / HOLD) as i64 * 4 {
                 assert!(at(stop).weather().when & part != 0);
+                let season = hours.season(5, stop);
+                assert!(at(stop).comes(season, part), "{time:?} {stop}");
                 assert_ne!(at(stop), at(stop + 1), "{time:?} {stop}");
                 if !seen.contains(&at(stop)) {
                     seen.push(at(stop));
                 }
             }
-            let suits = WEATHERS.iter().filter(|w| w.when & part != 0).count();
-            assert_eq!(seen.len(), suits, "{time:?}");
+            // (Of sixty stops' seasons: all there are.)
+            let seasons = SEASONS.iter().fold(0, |all, s| all | s.bit());
+            let suits = WEATHERS
+                .iter()
+                .filter(|w| w.when & part != 0 && w.condition.seasons() & seasons != 0);
+            assert_eq!(seen.len(), suits.count(), "{time:?}");
         }
     }
 
     #[test]
     fn every_part_of_the_day_has_weather() {
         for part in [DAWN, MORNING, MIDDAY, AFTERNOON, DUSK, NIGHT] {
-            let suits = WEATHERS.iter().filter(|w| w.when & part != 0).count();
-            assert!(suits >= 2, "part {part}: {suits} conditions");
+            for season in SEASONS {
+                let suits = WEATHERS.iter().filter(|w| w.condition.comes(season, part));
+                let suits = suits.count();
+                assert!(suits >= 2, "{season:?}, part {part}: {suits} conditions");
+            }
         }
         for (i, w) in WEATHERS.iter().enumerate() {
             assert_eq!(w.condition.index(), i);
@@ -3990,7 +4119,7 @@ mod tests {
     #[test]
     fn a_strip_of_clouds_lasts_its_stop() {
         for stop in 0..200 {
-            let of = (3, stop, (Time::Auto, None));
+            let of = (3, stop, Settings::default().hours_by());
             let (clouded, _) = Porthole::clouded(of, Hours::default());
             for into in [-TURN, HOLD as f32 + TURN] {
                 let drifted = clouded.drifted(into);
@@ -4161,6 +4290,52 @@ mod tests {
         }
         assert_eq!(scene.unmade, 0);
         assert!(worst[0].0 < 1.0, "a seam: {:?}", worst[0]);
+    }
+
+    /// Everything the benchmark has, settled, keeps to [`BUDGET`]: prints the
+    /// slowest and fails by any over it. `LENS_STEPS`, of the form `1/2`, takes
+    /// every second step, from the first.
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn everything_keeps_its_time() {
+        let gpu = crate::gpu::headless().expect("a GPU adapter");
+        let part = std::env::var("LENS_STEPS").unwrap_or_default();
+        let (nth, of) = part.split_once('/').unwrap_or(("1", "1"));
+        let (nth, of): (usize, usize) = (nth.parse().unwrap_or(1), of.parse().unwrap_or(1));
+        let seed = 11;
+        let mut scene = Porthole::new(&gpu).expect("a porthole");
+        let moments = scene.benchmark(seed);
+        let mut took: Vec<(f64, f64, String)> = Vec::new();
+        for moment in moments.iter().skip(nth - 1).step_by(of) {
+            scene.forced = moment.sight;
+            scene.arrived = moment.fresh.then_some((moment.at / HOLD).floor() as i64);
+            scene.planned_for = None;
+            let mut some = Vec::new();
+            for frame in 0..30 {
+                let begun = std::time::Instant::now();
+                let at = moment.at + f64::from(frame) / 60.0;
+                let mut params = scene.params(at, seed);
+                scene.draw(&gpu, &mut params, 0).expect("a frame");
+                gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+                // (The sky is drawn whole in the first.)
+                if frame >= 10 {
+                    some.push(begun.elapsed().as_secs_f64() * 1e3);
+                }
+            }
+            some.sort_by(f64::total_cmp);
+            took.push((
+                some[some.len() / 2],
+                some[some.len() - 2],
+                moment.label.clone(),
+            ));
+        }
+        took.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let over = took.iter().filter(|t| t.0 > BUDGET).count();
+        println!("{over} of {} over {BUDGET} ms", took.len());
+        for (usual, most, label) in took.iter().take(over.max(25)) {
+            println!("  {usual:5.1} mostly, {most:5.1} at most: {label}");
+        }
+        assert_eq!(over, 0, "over the budget");
     }
 
     /// Every frame of a few changes of weather, as the kiosk draws them: prints
@@ -4598,6 +4773,35 @@ mod tests {
         assert!(glass_point([0.0, 0.0, -1.0], view).is_none());
     }
 
+    /// Every season comes round, a day of it at a time; a season set stays; and
+    /// what is a season's own keeps to it.
+    #[test]
+    fn the_seasons_have_their_weather() {
+        let day = (DAY / HOLD) as i64;
+        let own = Hours::default();
+        let year: Vec<Season> = (0..4).map(|d| own.season(7, d * day)).collect();
+        assert!(SEASONS.iter().all(|s| year.contains(s)), "{year:?}");
+        assert_eq!(own.season(7, 0), own.season(7, day - 1));
+        assert_eq!(own.season(7, 0), own.season(7, 4 * day));
+        assert_ne!(own.season(7, -1), own.season(7, 0));
+        for (set, season) in [
+            (settings::Year::Summer, Season::Summer),
+            (settings::Year::Winter, Season::Winter),
+        ] {
+            for time in [Time::Auto, Time::Noon, Time::Night] {
+                let hours = Hours::new(time).in_year(set);
+                for stop in -40..200 {
+                    assert_eq!(hours.season(3, stop), season);
+                    let c = Porthole::condition_in(3, stop, hours);
+                    let part = part_of_day(middle_of(hours.of(stop)));
+                    assert!(c.comes(season, part), "{season:?} {time:?} {c:?}");
+                }
+            }
+        }
+        assert_eq!(Condition::Snow.seasons(), Season::Winter.bit());
+        assert_eq!(Condition::Hurricane.seasons() & Season::Winter.bit(), 0);
+    }
+
     #[test]
     fn the_weather_suits_the_hour_and_changes() {
         for seed in 0..4 {
@@ -4605,7 +4809,8 @@ mod tests {
             for stop in 0..(DAY / HOLD) as i64 * 3 {
                 let c = Porthole::condition_of(seed, stop);
                 let f = ((stop as f64 + 0.5) * HOLD / DAY).rem_euclid(1.0) as f32;
-                assert!(c.weather().when & part_of_day(f) != 0, "{c:?} at {f}");
+                let season = Hours::default().season(seed, stop);
+                assert!(c.comes(season, part_of_day(f)), "{c:?} at {f}, {season:?}");
                 assert_ne!(Some(c), last, "seed {seed} stop {stop}");
                 last = Some(c);
             }

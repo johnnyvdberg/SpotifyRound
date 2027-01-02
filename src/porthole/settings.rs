@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use super::scene::{Cast, Land, Pace};
 use super::sights::Sight;
-use super::{Condition, DAY, HOLD, SUNRISE, SUNSET, middle_of, part_of_day, ship_time};
+use super::{
+    Condition, DAY, HOLD, SEASONS, SUNRISE, SUNSET, Season, middle_of, part_of_day, ship_time,
+};
 
 /// The settings' file, in the configuration directory.
 const FILE: &str = "porthole.toml";
@@ -40,6 +42,24 @@ pub enum Time {
     Evening,
     Night,
 }
+
+/// What season it is out there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Year {
+    /// The voyage's own: a day of each, one after another.
+    #[default]
+    Auto,
+    /// The calendar's.
+    System,
+    Spring,
+    Summer,
+    Autumn,
+    Winter,
+}
+
+/// What the stops' hours and weather go by.
+pub(super) type HoursBy = (Time, Year, Option<Condition>);
 
 /// How often something shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,6 +317,7 @@ impl Showings {
 pub struct Settings {
     pub details: Detail,
     pub time: Time,
+    pub season: Year,
     pub showings: Showings,
     /// The one weather of the scene shown, and which showing of a scene it
     /// is: another begins at a new stop. Not saved.
@@ -325,6 +346,14 @@ const TIMES: [Time; 6] = [
     Time::Evening,
     Time::Night,
 ];
+const YEARS: [Year; 6] = [
+    Year::Auto,
+    Year::System,
+    Year::Spring,
+    Year::Summer,
+    Year::Autumn,
+    Year::Winter,
+];
 const OFTEN: [Often; 4] = [Often::Off, Often::Rare, Often::Normal, Often::Frequent];
 
 /// What a row of the page sets.
@@ -332,6 +361,7 @@ enum Sets {
     Nothing,
     Details,
     Time,
+    Year,
     Showing(&'static str),
 }
 
@@ -340,6 +370,7 @@ fn page() -> impl Iterator<Item = (Sets, &'static str, &'static str)> {
     let top = [
         (Sets::Details, "Details pill", "At the top of the glass"),
         (Sets::Time, "Time of day", "Auto runs a day in half an hour"),
+        (Sets::Year, "Season", "Auto has a day of each"),
         (Sets::Nothing, "HOW OFTEN", ""),
     ];
     let others = OTHERS.map(|(name, label, hint)| (Sets::Showing(name), label, hint));
@@ -354,11 +385,13 @@ fn place<T: PartialEq>(all: &[T], it: &T) -> usize {
 impl Settings {
     /// The hours the stops have by them, and what those go by.
     pub(super) fn hours(&self) -> Hours {
-        Hours::new(self.time).under(self.weather)
+        Hours::new(self.time)
+            .in_year(self.season)
+            .under(self.weather)
     }
 
-    pub(super) fn hours_by(&self) -> (Time, Option<Condition>) {
-        (self.time, self.weather)
+    pub(super) fn hours_by(&self) -> HoursBy {
+        (self.time, self.season, self.weather)
     }
 
     /// Those saved in `dir`; as they come where there are none, or none that
@@ -395,6 +428,10 @@ impl Settings {
                         &["Auto", "System", "Dawn", "Noon", "Evening", "Night"],
                         place(&TIMES, &self.time),
                     ),
+                    Sets::Year => (
+                        &["Auto", "System", "Spring", "Summer", "Autumn", "Winter"],
+                        place(&YEARS, &self.season),
+                    ),
                     Sets::Showing(name) => (
                         &["Off", "Rare", "Normal", "Often"],
                         place(&OFTEN, &self.showings.of(name)),
@@ -417,6 +454,9 @@ impl Settings {
                 self.details = DETAILS.get(choice).copied().unwrap_or(self.details);
             }
             Some((Sets::Time, ..)) => self.time = TIMES.get(choice).copied().unwrap_or(self.time),
+            Some((Sets::Year, ..)) => {
+                self.season = YEARS.get(choice).copied().unwrap_or(self.season);
+            }
             Some((Sets::Showing(name), ..)) => {
                 if let Some(&often) = OFTEN.get(choice) {
                     self.showings.set(name, often);
@@ -431,7 +471,7 @@ impl Settings {
 /// stops one after another; else the same one over and over, its hundred
 /// seconds played again behind each change of stop. Under one weather for all
 /// of them, only those it comes in.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hours {
     time: Time,
     /// The stretch until stop `from`, and from it on.
@@ -439,6 +479,16 @@ pub struct Hours {
     now: i64,
     from: i64,
     weather: Option<Condition>,
+    year: Year,
+    /// The calendar's season until stop `next_from`, and from it on.
+    seasons: [Season; 2],
+    next_from: i64,
+}
+
+impl Default for Hours {
+    fn default() -> Self {
+        Self::new(Time::Auto)
+    }
 }
 
 impl Hours {
@@ -458,6 +508,45 @@ impl Hours {
             now,
             from: i64::MIN,
             weather: None,
+            year: Year::Auto,
+            seasons: [Season::Spring; 2],
+            next_from: i64::MIN,
+        }
+    }
+
+    /// Those hours in the seasons `year`.
+    pub(super) fn in_year(self, year: Year) -> Self {
+        let seasons = if year == Year::System {
+            [season_on(local_time().day); 2]
+        } else {
+            self.seasons
+        };
+        Self {
+            year,
+            seasons,
+            ..self
+        }
+    }
+
+    /// Whether the seasons turn, each day of the voyage another.
+    pub(super) fn turns(self) -> bool {
+        self.year == Year::Auto
+    }
+
+    /// The season at stop `stop` of the visit `seed`: on the voyage's own, each
+    /// of its days the next, the first whichever the visit has.
+    pub(super) fn season(self, seed: u64, stop: i64) -> Season {
+        match self.year {
+            Year::Auto => {
+                let day = stop.div_euclid((DAY / HOLD) as i64);
+                let first = (seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 62) as i64;
+                SEASONS[(day + first).rem_euclid(4) as usize]
+            }
+            Year::System => self.seasons[usize::from(stop >= self.next_from)],
+            Year::Spring => Season::Spring,
+            Year::Summer => Season::Summer,
+            Year::Autumn => Season::Autumn,
+            Year::Winter => Season::Winter,
         }
     }
 
@@ -478,6 +567,12 @@ impl Hours {
     /// Keep up with the clock on the wall, at stop `stop`: from the stop
     /// after next, as what comes next has been announced.
     pub fn follow(&mut self, stop: i64) {
+        if self.year == Year::System && stop >= self.next_from {
+            let now = season_on(local_time().day);
+            if now != self.seasons[1] {
+                (self.seasons, self.next_from) = ([self.seasons[1], now], stop + 2);
+            }
+        }
         if self.time == Time::System && stop >= self.from {
             let now = stretch(local_time());
             if now != self.now {
@@ -581,6 +676,17 @@ fn local_time() -> Wall {
     }
 }
 
+/// The season on day `day` of the year (0 the first of January), as the
+/// weather has it in the north: whole months, winter from December on.
+fn season_on(day: i32) -> Season {
+    match day {
+        59..=150 => Season::Spring,
+        151..=242 => Season::Summer,
+        243..=333 => Season::Autumn,
+        _ => Season::Winter,
+    }
+}
+
 /// The stretch of the voyage's day that goes with `wall`: its sunrise and
 /// sunset put where they are at that time of the year in the middle of
 /// Europe.
@@ -661,6 +767,21 @@ mod tests {
         let own = Hours::new(Time::Auto);
         assert_eq!(own.of(12), 12);
         assert!((own.through(DAY * 3.25) - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_calendar_has_its_seasons() {
+        for (day, season) in [
+            (1, Season::Winter),
+            (100, Season::Spring),
+            (200, Season::Summer),
+            (290, Season::Autumn),
+            (350, Season::Winter),
+        ] {
+            assert_eq!(season_on(day), season, "day {day}");
+        }
+        let hours = Hours::new(Time::Auto).in_year(Year::System);
+        assert_eq!(hours.season(1, 0), hours.season(9, 500));
     }
 
     #[test]

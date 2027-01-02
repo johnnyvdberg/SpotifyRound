@@ -28,7 +28,7 @@ twice running:
 | Sunset landfall | dusk | orange | gold; an island or a coast, a ship hull down off it |
 | Doldrums | midday, afternoon | hazy, fair cumulus | glassy, mirroring the clouds |
 | Starry night | night | no moon; the Milky Way overhead | black |
-| Snow showers | morning to afternoon | grey, low | snow falling over the sea, large close by and small far off; icebergs |
+| Snow showers | morning to afternoon | grey, low | snow blown past in gusts and flurries, large and blurred close by and small far off, sheets of it hanging from the clouds, and heaped on the window's ledge; icebergs |
 | Thunderhead | afternoon, dusk, night | a storm towering far off, its anvil drawn out; lightning in it at night | slight |
 | Thunderstorm | afternoon, dusk, night | black overhead | rough; rain in sheets, lightning |
 | Lightning storm | afternoon, dusk, night | bolt upon bolt, forking down to the sea and crawling along the cloud | rough; rain |
@@ -94,6 +94,7 @@ The barometer's third page. Each choice is taken up at once and kept in `porthol
 | --- | --- |
 | Details pill | `off`; `short`: the weather, the time and the latest sights; `full` |
 | Time of day | `auto`: a day in half an hour; `system`: the clock on the wall, sunrise and sunset where they are at the time of the year in the middle of Europe; `dawn`, `noon`, `evening` or `night` |
+| Season | `auto`: a day of each, one after another; `system`: the calendar's, as the north has it; `spring`, `summer`, `autumn` or `winter`. Snow comes in winter alone; gales, ice and aurora in all but summer; the doldrums and lightning storms in summer; hurricanes in summer and autumn; thunderheads in spring and summer; trade winds, squalls and thunderstorms in all but winter; the rest in any (`Condition::seasons`). A scene with a weather of its own has it in any season |
 | How often | for each sight, the coastlines, the seas over the glass and the storms' lightning: `off`, `rare`, `normal` or `often` |
 
 At an hour that is set, each stop plays the same hundred seconds of the day again,

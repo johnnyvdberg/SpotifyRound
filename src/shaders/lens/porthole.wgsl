@@ -50,8 +50,8 @@ struct Params {
     // For the bake: its middle, in the drifting clouds' azimuth, and the
     // kind of cloud (`porthole::Clouds`); the stop's seed (x, y and w) and
     // the thunderhead's bearing; where the light is from, by the clouds'
-    // bearings. For the bake too, the strip's first row; for the heavens, how
-    // much the sun or the moon shines through the clouds.
+    // bearings. For the bake too, the strip's first row; for a frame, how hard
+    // it snows (y) and how much the sun or the moon shines through the clouds.
     bake: vec4<f32>,
     bake_seed: vec4<f32>,
     cloud_sun: vec4<f32>,
@@ -387,6 +387,8 @@ struct Flake {
     // Its colour, encoded, and how much it covers; how sharp it is.
     @location(1) @interpolate(flat) colour: vec4<f32>,
     @location(2) @interpolate(flat) sharp: f32,
+    // What it is lumped by, no two alike.
+    @location(3) @interpolate(flat) lump: f32,
 };
 
 @vertex
@@ -395,15 +397,16 @@ fn vs_flake(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) 
     let h = hash22(vec2<f32>(f32(i), 3.7));
     let g = hash22(vec2<f32>(11.3, f32(i)));
     // How far off: more of them the further, as more of the air is seen.
-    let z = 1.8 + 34.0 * pow(h.x, 1.3);
+    let z = 0.9 + 35.0 * pow(h.x, 1.35);
     // What of the air is in view there, half its width and half its height,
     // which it crosses over and over; metres a second along and down, no two
     // alike, and swirling.
     let wide = z * u.optics.x * 1.12 + 0.4;
     let high = z * (u.optics.x * 1.12 + 0.12) + 0.4;
-    let along = 1.1 + 0.7 * g.x;
-    let down = 1.0 + 0.7 * g.y;
-    let gust = 0.35 * sin(t * 0.37 + z * 0.21);
+    let along = 2.0 + 1.1 * g.x;
+    let down = 0.9 + 0.8 * g.y;
+    // The wind comes in gusts, which reach the far ones later.
+    let gust = 1.9 * sin(t * 0.53 + z * 0.13) + 0.5 * sin(t * 1.37 + z * 0.4);
     var at = vec3<f32>(
         (fract(h.y + (gust - along * t) / (2.0 * wide)) * 2.0 - 1.0) * wide,
         (fract(g.x * 7.31 + g.y - down * t / (2.0 * high)) * 2.0 - 1.0) * high,
@@ -422,19 +425,21 @@ fn vs_flake(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) 
     let faint = min(real / least, 1.0);
     let far = smoothstep(4.0, 45.0, z);
     // Out of what is sharp close by the glass.
-    let near = smoothstep(5.0, 1.8, z);
+    let near = smoothstep(4.5, 1.2, z);
     let corner = (quad_corner(index) * 2.0 - 1.0) * 1.35;
     // Drawn out a little along the way it falls, the nearest most.
     let fall = normalize(vec2<f32>(-along, -down));
-    let long = 1.0 + 0.5 * near;
+    let long = 1.0 + 0.9 * near;
     let put = q + (fall * corner.y * long + vec2<f32>(-fall.y, fall.x) * corner.x) * size;
     var out: Flake;
     out.off = corner;
     out.colour = vec4<f32>(
-        encode(mix(u.cloud_lit.rgb * 1.15, u.horizon.rgb * 1.08, 0.75 * far)).rgb,
-        mix(0.85, 0.45, far) * mix(1.0, 0.6, near) * (0.45 + 0.55 * faint),
+        // White before the dark sea, dull before the light sky.
+        encode(mix(u.cloud_lit.rgb * mix(1.3, 0.95, smoothstep(-0.12, 0.3, at.y / z)), u.horizon.rgb * 1.08, 0.75 * far)).rgb,
+        mix(0.95, 0.4, far) * mix(1.0, 0.42, near) * (0.45 + 0.55 * faint),
     );
-    out.sharp = 0.35 - 0.35 * near;
+    out.sharp = 0.25 - 0.55 * near;
+    out.lump = g.x * 40.0;
     // Nothing of one that has met the sea, or is all past the rim.
     let shown = at.y > -u.optics.y && length(q) < 1.04 + 2.0 * size;
     let p = vec2<f32>(u.view.x * put.x - u.view.y * put.y, u.view.y * put.x + u.view.x * put.y);
@@ -444,7 +449,9 @@ fn vs_flake(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) 
 
 @fragment
 fn fs_flake(in: Flake) -> @location(0) vec4<f32> {
-    let cover = 1.0 - smoothstep(in.sharp, 1.35, length(in.off));
+    // A clump, not a ball.
+    let lumps = 1.0 + 0.16 * sin(in.off.x * 4.3 + in.lump) + 0.16 * sin(in.off.y * 3.7 + in.lump * 1.7);
+    let cover = 1.0 - smoothstep(in.sharp, 1.3, length(in.off) * lumps);
     return vec4<f32>(in.colour.rgb, in.colour.a * cover * inside(in.position.xy));
 }
 
@@ -528,6 +535,14 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
         // Low clouds sink into the haze.
         cloud = mix(u.horizon.rgb, cloud, smoothstep(-0.01, 0.085, e));
         col = mix(col, cloud, c.x);
+    }
+    if (snow()) {
+        // Sheets of snow hang from the clouds, blown aslant, and drift by.
+        let t = u.scene_look.w;
+        let sheet = smoothstep(0.34, 0.78, noise(vec2<f32>(az * 6.0 - e * 2.5 + t * 0.035, e * 1.7 + 5.0)));
+        let streaks = noise(vec2<f32>(az * 46.0 - e * 21.0 + t * 0.22, e * 3.0));
+        let hangs = sheet * (0.45 + 0.55 * streaks) * (1.0 - smoothstep(0.06, 0.55, e));
+        col = mix(col, u.horizon.rgb * 1.06, 0.8 * hangs * u.bake.y);
     }
     // The haze thickens towards the horizon, to fog over everything.
     var haze = u.horizon.rgb;
@@ -907,7 +922,8 @@ fn vs_rim(@builtin(vertex_index) index: u32, @builtin(instance_index) i: u32) ->
 
 @fragment
 fn fs_rim(in: Varying) -> @location(0) vec4<f32> {
-    let r = length(field_position(in.position.xy, u.frame));
+    let p = field_position(in.position.xy, u.frame);
+    let r = length(p);
     let pixel = u.frame.w;
     let shown = 1.0 - smoothstep(1.0 - 2.5 * pixel, 1.0, r);
     let thick = smoothstep(0.86, 1.0, r);
@@ -916,6 +932,18 @@ fn fs_rim(in: Varying) -> @location(0) vec4<f32> {
     let dark = 1.0 - pow(1.0 - 0.32 * thick, 0.42);
     let bevel = 0.2 * exp(-b * b);
     let cover = mix(1.0, dark + bevel - dark * bevel, shown);
+    if (snow()) {
+        // Snow lies on the ledge at the foot of the glass, heaped unevenly.
+        let heap = noise(vec2<f32>(p.x * 7.0, 2.0)) * 0.7 + noise(vec2<f32>(p.x * 23.0, 9.0)) * 0.3;
+        let high = u.bake.y * 0.125 * smoothstep(0.35, 0.95, -p.y) * (0.35 + heap);
+        let deep = 1.0 - r;
+        let lies = smoothstep(high, high - 5.0 * pixel - 0.15 * high, deep) * smoothstep(0.0, 0.01, high);
+        // Lit along its top, blue in its shade below.
+        let lit = u.cloud_lit.rgb * mix(vec3<f32>(0.62, 0.7, 0.82), vec3<f32>(1.2), smoothstep(0.2, 1.0, deep / max(high, 1e-3)));
+        let white = encode(lit).rgb * lies * (1.0 - cover);
+        let all = 1.0 - (1.0 - lies) * (1.0 - cover);
+        return vec4<f32>((white + vec3<f32>(0.85 * bevel * shown)) / max(all, 1e-4), all);
+    }
     return vec4<f32>(vec3<f32>(0.85 * bevel * shown) / max(cover, 1e-4), cover);
 }
 
