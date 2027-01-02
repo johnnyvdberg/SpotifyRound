@@ -94,13 +94,13 @@ fn fs_soft(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 }
 
 // The colour and how much of it to lay over the frame, encoded as it is, for it
-// to show `new` where it shows `old`, as far as `shown`.
-fn laid_over(old: vec3<f32>, new: vec3<f32>, shown: f32) -> vec4<f32> {
-    let from = encode(old).rgb;
-    let by = encode(new).rgb - from;
-    let most = max(by / max(1.0 - from, vec3<f32>(1e-3)), -by / max(from, vec3<f32>(1e-3)));
+// to show `then` where it shows `now`, as far as `shown`.
+fn laid_over(now: vec3<f32>, then: vec3<f32>, shown: f32) -> vec4<f32> {
+    let there = encode(now).rgb;
+    let more = encode(then).rgb - there;
+    let most = max(more / max(1.0 - there, vec3<f32>(1e-3)), -more / max(there, vec3<f32>(1e-3)));
     let much = clamp(max(max(most.r, most.g), most.b), 1e-4, 1.0);
-    return vec4<f32>(from + by / much, much * shown);
+    return vec4<f32>(there + more / much, much * shown);
 }
 
 struct StarVarying {
