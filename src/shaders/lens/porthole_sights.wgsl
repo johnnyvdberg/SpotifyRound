@@ -46,7 +46,9 @@ fn runs_out(p: vec2<f32>, shape: Shape) -> f32 {
 // What the soft kinds have drawn, laid in this layer.
 @fragment
 fn fs_sight_soft(in: SightVarying) -> @location(0) vec4<f32> {
-    return textureSampleLevel(sights, baked_sampler, (in.position.xy + vec2<f32>(0.0, u.layer.x)) / (2.0 * u.frame.xy), 0.0);
+    // (Up to the horizon, when the rest is laid over the sky.)
+    let laid = step(ray(spot(in.position.xy)).y, u.shapes[in.index].a.x);
+    return laid * textureSampleLevel(sights, baked_sampler, (in.position.xy + vec2<f32>(0.0, u.layer.x)) / (2.0 * u.frame.xy), 0.0);
 }
 
 // A shape of many quads (`Kind::quads`) numbers them from `MANY` times its
@@ -68,6 +70,37 @@ fn corner(v: u32) -> vec2<f32> {
 
 fn on_glass(q: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(unlevel(q) * u.frame.z / u.frame.x, 0.0, 1.0);
+}
+
+// The soft sights over the horizon, laid over the sky, behind all the others: a
+// quad over where they are, as the bevel shows it.
+@vertex
+fn vs_soft(@builtin(vertex_index) v: u32) -> @builtin(position) vec4<f32> {
+    let low = min(u.soft.xy, u.soft.xy / 1.05);
+    let high = max(u.soft.zw, u.soft.zw / 1.05);
+    return round_glass(mix(low, high, quad_corner(v)));
+}
+
+@fragment
+fn fs_soft(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = field_position(position.xy, u.frame);
+    let bent = p * (1.0 + 0.05 * smoothstep(BEVEL, 1.0, length(p)));
+    let d = ray(bent);
+    let at = vec2<f32>(u.frame.x + bent.x * u.frame.z, u.frame.y - bent.y * u.frame.z) / (2.0 * u.frame.xy);
+    let soft = textureSampleLevel(softly, baked_sampler, at, 0.0);
+    let sky = textureSampleLevel(heavens, baked_sampler, in_heavens(d), 0.0).rgb;
+    let shown = step(0.0, d.y) * step(dot(p, p), 1.01) * (1.0 - sight_at(bent).a);
+    return laid_over(sky, sky * (1.0 - soft.a) + soft.rgb, shown);
+}
+
+// The colour and how much of it to lay over the frame, encoded as it is, for it
+// to show `new` where it shows `old`, as far as `shown`.
+fn laid_over(old: vec3<f32>, new: vec3<f32>, shown: f32) -> vec4<f32> {
+    let from = encode(old).rgb;
+    let by = encode(new).rgb - from;
+    let most = max(by / max(1.0 - from, vec3<f32>(1e-3)), -by / max(from, vec3<f32>(1e-3)));
+    let much = clamp(max(max(most.r, most.g), most.b), 1e-4, 1.0);
+    return vec4<f32>(from + by / much, much * shown);
 }
 
 struct StarVarying {
@@ -145,13 +178,7 @@ fn vs_star(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> St
 fn fs_star(in: StarVarying) -> @location(0) vec4<f32> {
     let sky = textureSampleLevel(heavens, baked_sampler, in.behind, 0.0);
     let light = in.light.rgb * (exp(-dot(in.at, in.at) * in.light.w) * sky.a);
-    // What it adds to the sky there, which is encoded already, as a colour laid
-    // over it; less where a sight is before it.
-    let without = encode(sky.rgb).rgb;
-    let more = encode(sky.rgb + light).rgb - without;
-    let most = more / max(1.0 - without, vec3<f32>(1e-3));
-    let much = max(max(most.r, most.g), max(most.b, 1e-4));
-    return vec4<f32>(without + more / much, much * (1.0 - sight_at(in.bent).a));
+    return laid_over(sky.rgb, sky.rgb + light, 1.0 - sight_at(in.bent).a);
 }
 
 // How much of what is beyond the clouds comes through them towards `d`, as of

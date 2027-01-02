@@ -203,7 +203,9 @@ lightning and seas belong to its weather.
 - **A pipeline a kind of sight,** each shading only the quads of its kind into a half-float
   layer; at most 32 shapes a frame. With nothing in it the layer is not drawn again. What is
   all soft glow or smoke (`sights::SOFT`: a volcano's ash, a lighthouse's beams, shafts of sun) is
-  drawn half as large first, and laid in the layer by one quad. The layer is
+  drawn half as large first, and laid by one quad: over the sky, straight in the frame (`fs_soft`),
+  and in the layer only what is under the horizon, or all of it when drops on the glass show the
+  layer too. So a plume or a halo as high as the glass does not make the layer so. The layer is
   only as high as the band its shapes are in needs (`sights::HEIGHTS`): to clear and keep all of it
   takes 2 ms.
 - **Nearest first.** A hurricane's great seas are drawn from the nearest out and the sky after

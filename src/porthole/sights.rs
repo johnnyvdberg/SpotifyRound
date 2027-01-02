@@ -173,6 +173,14 @@ impl Eye {
         self.see(scale3(d, 1e3)).map(|(level, _)| level)
     }
 
+    /// The lowest and the highest the horizon is on the glass, a little to
+    /// spare.
+    pub fn horizon(&self) -> Option<[f32; 2]> {
+        let middle = self.toward(0.0, 0.0)?[1];
+        let ends = [-1.1, 1.1].map(|x| rolled([x, middle], self.view)[1]);
+        Some([ends[0].min(ends[1]) - 0.03, ends[0].max(ends[1]) + 0.03])
+    }
+
     /// The rectangle of the glass that holds the level rectangle `half`
     /// (field units) either side of `level`, turned by the roll, with two
     /// pixels to spare.
@@ -3134,6 +3142,10 @@ pub fn landmark(thing: [f32; 4], i: usize, eye: &Eye) -> Option<Shape> {
 pub fn band(shapes: &[Shape; SHAPES], drawn: &[(usize, std::ops::Range<u32>)]) -> [f32; 2] {
     let (mut low, mut high) = (f32::MAX, f32::MIN);
     for (kind, range) in drawn {
+        // (The soft ones are in a layer of their own first.)
+        if SOFT.contains(kind) {
+            continue;
+        }
         // What a volcano throws up keeps to its own.
         let bombs = *kind == Kind::Bombs as usize;
         if !bombs && (range.start >= MANY || !matches!(KINDS[*kind].0, "vs_sight" | "vs_bird")) {
@@ -3155,6 +3167,15 @@ pub fn band(shapes: &[Shape; SHAPES], drawn: &[(usize, std::ops::Range<u32>)]) -
     [(low + high) * 0.5, (high - low) * 0.5]
 }
 
+/// What [`sorted`] gives: the shapes, each kind's and the range of them it
+/// draws, and the rectangle of the glass the soft ones are laid over the sky in,
+/// empty for none.
+pub type Sorted = (
+    [Shape; SHAPES],
+    Vec<(usize, std::ops::Range<u32>)>,
+    [f32; 4],
+);
+
 /// How high the layer may be, besides all of the glass ([`rows`]).
 pub const HEIGHTS: [u32; 3] = [270, 540, 810];
 
@@ -3164,7 +3185,7 @@ pub fn rows(band: [f32; 2]) -> [u32; 2] {
     let size = crate::lens::SIZE;
     let [middle, half] = band;
     if half < 0.0 {
-        return [0, size];
+        return [0, HEIGHTS[0]];
     }
     let row = |p: f32| (0.5 - 0.5 * p.clamp(-1.0, 1.0)) * size as f32;
     let first = (row(middle + half) as u32).saturating_sub(2);
@@ -3177,10 +3198,11 @@ pub fn rows(band: [f32; 2]) -> [u32; 2] {
 /// The first of `shapes`, up to [`SHAPES`] with the one that lays the soft
 /// ones ([`SOFT`]), (the scenery, then each sight in the
 /// order planned, so a sight is never cut for a later one), in their kinds'
-/// order, and the range of them each kind draws.
-pub fn sorted(
-    mut shapes: Vec<(Kind, Shape)>,
-) -> ([Shape; SHAPES], Vec<(usize, std::ops::Range<u32>)>) {
+/// order, and the range of them each kind draws. With `horizon`, the lowest and
+/// the highest it is on the glass, the soft ones over it are not laid in the
+/// layer but over the sky (`fs_soft`), in the last rectangle, so the layer need
+/// be no higher for them.
+pub fn sorted(mut shapes: Vec<(Kind, Shape)>, horizon: Option<[f32; 2]>) -> Sorted {
     shapes.truncate(SHAPES - 1);
     let soft = shapes
         .iter()
@@ -3194,12 +3216,24 @@ pub fn sorted(
                 a[3].max(b[3]),
             ]
         });
-    if let Some(area) = soft {
-        let over = Shape {
-            area,
-            ..Shape::default()
-        };
-        shapes.push((Kind::Soft, over));
+    let mut above = [0.0; 4];
+    if let Some(mut area) = soft {
+        // All of it, or what is under the horizon, the sine of the elevation
+        // up to which it is laid.
+        let mut upto = 2.0;
+        if let Some([lowest, highest]) = horizon {
+            above = [area[0], area[1].max(lowest), area[2], area[3]];
+            area[3] = area[3].min(highest);
+            upto = 0.0;
+        }
+        if area[1] < area[3] {
+            let over = Shape {
+                area,
+                a: [upto, 0.0, 0.0, 0.0],
+                ..Shape::default()
+            };
+            shapes.push((Kind::Soft, over));
+        }
     }
     shapes.sort_by_key(|(kind, _)| *kind);
     let mut out = [Shape::default(); SHAPES];
@@ -3216,7 +3250,7 @@ pub fn sorted(
             _ => ranges.push((kind as usize, i..i + 1)),
         }
     }
-    (out, ranges)
+    (out, ranges, above)
 }
 
 /// A forced sight for the previews and the benchmark: its name, the
@@ -3425,16 +3459,22 @@ mod tests {
             area: [-0.5, low, 0.5, high],
             ..Shape::default()
         };
-        let (none, drawn) = sorted(Vec::new());
+        let (none, drawn, _) = sorted(Vec::new(), None);
         assert!(band(&none, &drawn)[1] < 0.0);
-        let (some, drawn) = sorted(vec![
-            (Kind::Ship, at(-0.1, 0.2)),
-            (Kind::Bird, at(0.1, 0.6)),
-        ]);
+        let ship = (Kind::Ship, at(-0.1, 0.2));
+        let (some, drawn, _) = sorted(vec![ship, (Kind::Bird, at(0.1, 0.6))], None);
         let [middle, half] = band(&some, &drawn);
         assert!((middle - half + 0.1).abs() < 1e-6 && (middle + half - 0.6).abs() < 1e-6);
-        let (many, drawn) = sorted(vec![(Kind::Burst, at(0.1, 0.2))]);
+        let (many, drawn, _) = sorted(vec![(Kind::Burst, at(0.1, 0.2))], None);
         assert_eq!(band(&many, &drawn), [0.0, 2.0]);
+        // Smoke over the horizon is laid over the sky, and only the rest in
+        // the layer.
+        let smoke = vec![ship, (Kind::Ash, at(-0.05, 0.9))];
+        let (all, drawn, above) = sorted(smoke.clone(), None);
+        assert!(band(&all, &drawn)[1] > 0.45 && above[1] >= above[3]);
+        let (few, drawn, above) = sorted(smoke, Some([-0.02, 0.02]));
+        assert!(band(&few, &drawn)[1] < 0.2);
+        assert_eq!(above, [-0.5, -0.02, 0.5, 0.9]);
     }
 
     #[test]
@@ -3450,7 +3490,7 @@ mod tests {
                 assert!((first + rows) as f32 >= (row(middle - half) + 1.0).min(size as f32));
             }
         }
-        assert_eq!(rows([0.0, -1.0]), [0, size]);
+        assert_eq!(rows([0.0, -1.0]), [0, HEIGHTS[0]]);
         assert_eq!(rows([0.0, 0.1])[1], HEIGHTS[0]);
     }
 
@@ -3588,11 +3628,14 @@ mod tests {
     #[test]
     fn the_shapes_go_in_kind_order() {
         let shape = Shape::default();
-        let (_, ranges) = sorted(vec![
-            (Kind::Bird, shape),
-            (Kind::Scenery, shape),
-            (Kind::Bird, shape),
-        ]);
+        let (_, ranges, _) = sorted(
+            vec![
+                (Kind::Bird, shape),
+                (Kind::Scenery, shape),
+                (Kind::Bird, shape),
+            ],
+            None,
+        );
         assert_eq!(
             ranges,
             vec![(Kind::Scenery as usize, 0..1), (Kind::Bird as usize, 1..3)]

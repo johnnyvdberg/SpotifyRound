@@ -136,9 +136,10 @@ pub struct Overlay<'a> {
     pub vertex: &'a str,
     pub entry: &'a str,
     pub blend: bool,
-    /// Whether it hides what is drawn after it and lies deeper (its vertices'
-    /// depth, 0 the nearest to 1), which then costs nothing.
-    pub hides: bool,
+    /// For a frame with a depth, whether it hides what is drawn after it and
+    /// lies deeper (its vertices' depth, 0 the nearest to 1), which then costs
+    /// nothing. A frame's overlays all have this, or none.
+    pub hides: Option<bool>,
     pub constants: &'a [(&'a str, f64)],
 }
 
@@ -328,8 +329,9 @@ pub struct Lens {
     over: Vec<wgpu::RenderPipeline>,
     /// How deep what is drawn lies, for overlays to hide others
     /// ([`Overlay::hides`]): only while a frame is drawn, so it never leaves
-    /// the GPU's tiles.
+    /// the GPU's tiles; and which overlays have one.
     depth: Option<wgpu::TextureView>,
+    deep: Vec<bool>,
 }
 
 impl Lens {
@@ -430,6 +432,16 @@ impl Lens {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -485,8 +497,6 @@ impl Lens {
                 cache: gpu.pipeline_cache(),
             })
         };
-        // Of a frame with overlays, everything is drawn with a depth.
-        let deep = (!overlays.is_empty()).then_some(false);
         let pipelines = variants
             .iter()
             .enumerate()
@@ -502,7 +512,7 @@ impl Lens {
                     "fs_main",
                     wgpu::TextureFormat::Rgba8Unorm,
                     None,
-                    deep,
+                    None,
                     constants,
                 )
             })
@@ -554,7 +564,8 @@ impl Lens {
         let group = |view: &wgpu::TextureView,
                      layer: &wgpu::TextureView,
                      tile: &wgpu::TextureView,
-                     ahead: &wgpu::TextureView| {
+                     ahead: &wgpu::TextureView,
+                     soft: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout: &layout,
@@ -586,6 +597,10 @@ impl Lens {
                     wgpu::BindGroupEntry {
                         binding: 6,
                         resource: wgpu::BindingResource::Sampler(&repeating),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(soft),
                     },
                 ],
             })
@@ -673,7 +688,7 @@ impl Lens {
                 parts,
                 tile,
                 source,
-                group: group(&stand_in, &stand_in, &read, &stand_in),
+                group: group(&stand_in, &stand_in, &read, &stand_in, &stand_in),
                 texture,
                 view,
             }
@@ -737,7 +752,7 @@ impl Lens {
                 texture,
                 slice,
                 pipelines,
-                group: group(baked, &stand_in, &tile, &stand_in),
+                group: group(baked, &stand_in, &tile, &stand_in, &stand_in),
             }
         });
         let drawn_ahead = ahead.as_ref().map_or(&stand_in, |a| &a.view);
@@ -776,7 +791,7 @@ impl Lens {
                 Soft {
                     kinds: kinds.to_vec(),
                     laid,
-                    group: group(baked, &view, &tile, drawn_ahead),
+                    group: group(baked, &view, &tile, drawn_ahead, &stand_in),
                     view,
                 }
             });
@@ -787,14 +802,15 @@ impl Lens {
                     BAKE_FORMAT,
                     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 );
-                let read_by = group(baked, &view, &tile, drawn_ahead);
+                let soft = soft.as_ref().map_or(&stand_in, |s: &Soft| &s.view);
+                let read_by = group(baked, &view, &tile, drawn_ahead, soft);
                 (high, view, read_by)
             });
             Layer {
                 parts: parts.collect(),
                 soft,
                 pipelines,
-                group: group(baked, &stand_in, &tile, drawn_ahead),
+                group: group(baked, &stand_in, &tile, drawn_ahead, &stand_in),
                 view,
                 clear: std::cell::Cell::new(false),
             }
@@ -817,7 +833,7 @@ impl Lens {
                             operation: wgpu::BlendOperation::Add,
                         },
                     }),
-                    Some(overlay.hides),
+                    overlay.hides,
                     overlay.constants,
                 )
             })
@@ -827,8 +843,13 @@ impl Lens {
             layer.as_ref().map_or(&stand_in, |l| &l.view),
             &tile,
             drawn_ahead,
+            layer
+                .as_ref()
+                .and_then(|l| l.soft.as_ref())
+                .map_or(&stand_in, |soft| &soft.view),
         );
-        let depth = deep.map(|_| {
+        let deep: Vec<bool> = overlays.iter().map(|o| o.hides.is_some()).collect();
+        let depth = deep.contains(&true).then(|| {
             let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
             texture(label, [SIZE, SIZE], DEPTH, usage)
         });
@@ -867,6 +888,7 @@ impl Lens {
             ahead,
             over,
             depth,
+            deep,
         }
     }
 
@@ -1248,6 +1270,8 @@ impl Lens {
                 );
             });
         }
+        let deep = over.iter().any(|(at, _)| self.deep[*at]);
+        let depth = self.depth.as_ref().filter(|_| deep);
         gpu.profiled(&self.scopes[2], &mut encoder, |encoder| {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(self.label),
@@ -1262,7 +1286,7 @@ impl Lens {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: self.depth.as_ref().map(|view| {
+                depth_stencil_attachment: depth.map(|view| {
                     wgpu::RenderPassDepthStencilAttachment {
                         view,
                         depth_ops: Some(wgpu::Operations {

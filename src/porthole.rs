@@ -305,6 +305,7 @@ pub(crate) struct Params {
     sets: [f32; 4],
     layer: [f32; 4],
     dusk: [f32; 4],
+    soft: [f32; 4],
     shapes: [Shape; sights::SHAPES],
 }
 
@@ -1441,6 +1442,8 @@ enum Over {
     Swell,
     Sky,
     Stars,
+    /// Glows and smoke over the horizon.
+    Soft,
     Bolts,
     Rain,
     Flakes,
@@ -1649,9 +1652,14 @@ impl Pipeline {
 
     /// What its frame is made of, and the pipeline each is drawn with.
     fn over(self) -> Vec<(Over, Pipeline)> {
-        // The rain and the mist look the same in every weather.
+        // The rain and the mist look the same in every weather; but what is
+        // drawn with the great seas has a depth (`Overlay::hides`).
         let any = Pipeline {
-            condition: Condition::CalmDawn,
+            condition: if self.condition.towering() {
+                self.condition
+            } else {
+                Condition::CalmDawn
+            },
             sun: false,
             moon: false,
             stars: false,
@@ -1690,6 +1698,7 @@ impl Pipeline {
             (self.condition.towering(), Over::Swell, sea),
             (true, Over::Sky, sky),
             (self.stars, Over::Stars, any),
+            (self.condition.weather().rain == 0.0, Over::Soft, any),
             (self.events == 1, Over::Bolts, any),
             (self.condition.weather().rain > 0.0, Over::Rain, any),
             (self.condition == Condition::Snow, Over::Flakes, any),
@@ -2358,17 +2367,18 @@ impl Porthole {
                 };
                 let mut constants = p.constants().to_vec();
                 constants.push(("ZONE", zone));
-                (*what, constants)
+                (*what, p, constants)
             })
             .collect();
         let overlays: Vec<_> = overlays
             .iter()
-            .map(|(what, constants)| {
+            .map(|(what, p, constants)| {
                 let (vertex, entry) = match what {
                     Over::Far | Over::Middle | Over::Near => ("vs_sea", "fs_sea"),
                     Over::Sky => ("vs_sky", "fs_sky"),
                     Over::Stars => ("vs_star", "fs_star"),
                     Over::Corners => ("vs_corners", "fs_corners"),
+                    Over::Soft => ("vs_soft", "fs_soft"),
                     Over::Rim => ("vs_rim", "fs_rim"),
                     Over::Bolts => ("vs_bolt", "fs_bolt"),
                     Over::Swell => ("vs_swell", "fs_swell"),
@@ -2394,7 +2404,10 @@ impl Porthole {
                             | Over::Swell
                             | Over::Corners
                     ),
-                    hides: matches!(what, Over::Swell | Over::Corners),
+                    hides: p
+                        .condition
+                        .towering()
+                        .then_some(matches!(what, Over::Swell | Over::Corners)),
                     constants,
                 }
             })
@@ -2794,6 +2807,7 @@ impl Porthole {
                 | Over::Swell
                 | Over::Sky
                 | Over::Stars
+                | Over::Soft
                 | Over::Bolts
                 | Over::Rain
                 | Over::Flakes
@@ -2804,6 +2818,7 @@ impl Porthole {
                 }
                 Over::Rain => params.rain[0] > 0.0,
                 Over::Stars => params.zenith[3] > 0.0,
+                Over::Soft => params.soft[1] < params.soft[3],
                 Over::Mist => params.wave[1] == 0.0,
                 Over::Under => params.green[0] > SHOWS,
                 // (As the spray goes, `goes` in the shader.)
@@ -2815,6 +2830,7 @@ impl Porthole {
                 Over::Bolts => (*at, bolts * PIECES),
                 Over::Swell => (*at, PATCHES),
                 Over::Stars => (*at, STARS),
+                Over::Soft => (*at, 1),
                 Over::Rain => (*at, STREAKS),
                 Over::Flakes => (*at, (FLAKES as f32 * self.falls) as u32),
                 Over::Drops => (*at, drops),
@@ -3458,7 +3474,7 @@ impl Porthole {
             slid: near.slid(),
             settled: near.settled(),
         };
-        let (shapes, surge) = {
+        let (shapes, surge, soft) = {
             let _sights = tracing::trace_span!("porthole sights").entered();
             self.sights(stop, into, f, &eye, &look)
         };
@@ -3606,6 +3622,7 @@ impl Porthole {
             sets: [sx, sz, 1.0 / (long * 3.0 * SETS), CLINGS * slant],
             layer: [first as f32, rows as f32, 0.0, 0.0],
             dusk: light.dusk,
+            soft,
         }
     }
 
@@ -3620,7 +3637,7 @@ impl Porthole {
         f: f32,
         eye: &Eye,
         look: &Look,
-    ) -> ([Shape; sights::SHAPES], f32) {
+    ) -> ([Shape; sights::SHAPES], f32, [f32; 4]) {
         let scenery =
             look.scenery.iter().enumerate().filter_map(|(i, &thing)| {
                 sights::landmark(thing, i, eye).map(|s| (Kind::Scenery, s))
@@ -3658,9 +3675,12 @@ impl Porthole {
                 );
             }
         }
-        let (shapes, drawn) = sights::sorted(shapes);
+        // (Drops on the glass show the layer, so then all is in it.)
+        let dry = self.condition.weather().rain == 0.0 && self.glass.drops.is_empty();
+        let horizon = dry.then(|| eye.horizon()).flatten();
+        let (shapes, drawn, soft) = sights::sorted(shapes, horizon);
         self.drawn = drawn;
-        (shapes, surge)
+        (shapes, surge, soft)
     }
 
     /// The coast on the horizon of stop `stop`, if it is in sight of one.

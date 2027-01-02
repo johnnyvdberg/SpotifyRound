@@ -129,6 +129,8 @@ struct Params {
     // sun rises (0) or sets (1); its hue, gold (0) to crimson; how much its
     // rays show.
     dusk: vec4<f32>,
+    // The rectangle of the glass the soft sights are laid over the sky in.
+    soft: vec4<f32>,
     // The shapes drawn into the sight layer (`porthole_sights.wgsl`).
     shapes: array<Shape, SHAPES>,
 };
@@ -154,6 +156,8 @@ const SHAPES: u32 = 32u;
 // The wave tile alone, repeating: `wave_tile`.
 @group(0) @binding(4) var waves: texture_2d<f32>;
 @group(0) @binding(6) var repeating: sampler;
+// The soft sights, glows and smoke, half as large.
+@group(0) @binding(7) var softly: texture_2d<f32>;
 
 // Which condition this pipeline draws (`Condition` in porthole.rs): each
 // keeps only what it shows.
