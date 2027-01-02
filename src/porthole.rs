@@ -40,7 +40,7 @@ pub mod scene;
 pub mod settings;
 mod sights;
 use passage::Passage;
-use settings::{Detail, Hours, HoursBy, Often, Settings, Showings, Time};
+use settings::{Detail, Hours, HoursBy, Often, Settings, Showings};
 use sights::{Coast, Eye, Kind, Look, Planned, Shape, Sight};
 
 /// Seconds in a day.
@@ -3986,6 +3986,7 @@ pub(crate) fn render_once(seed: u64, seconds: f64) -> (Vec<u8>, Hud, Barometer) 
 
 #[cfg(test)]
 mod tests {
+    use super::settings::Time;
     use super::*;
 
     /// At an hour that stands the weather suits it, still changes at every
