@@ -2119,7 +2119,7 @@ impl Light {
         let mut zenith = mix3(night_zenith, [0.07, 0.18, 0.5], day);
         let mut horizon = mix3(night_horizon, [0.42, 0.56, 0.75], day);
         zenith = mix3(zenith, [0.05, 0.06, 0.16], twilight * 0.7);
-        horizon = mix3(horizon, [0.62, 0.36, 0.26], twilight * 0.85);
+        horizon = mix3(horizon, [0.50, 0.24, 0.17], twilight * 0.85);
         // The moon lights the night a little.
         let moonlit = smooth(-0.05, 0.3, moon.sin()) * (1.0 - day);
         zenith = mix3(zenith, [0.029, 0.047, 0.100], moonlit * 0.6);
@@ -2128,14 +2128,18 @@ impl Light {
         let mut glow = mix3([0.4, 0.36, 0.3], [1.0, 0.45, 0.16], low);
         glow = scale3(glow, smooth(-0.15, 0.02, s) * (0.35 + 0.65 * low));
         let sun_colour = scale3(
-            mix3([1.0, 0.42, 0.14], [1.0, 0.92, 0.82], smooth(0.0, 0.3, s)),
-            40.0 * smooth(-0.02, 0.02, s),
+            mix3([1.0, 0.32, 0.07], [1.0, 0.92, 0.82], smooth(0.0, 0.3, s)),
+            (24.0 + 16.0 * smooth(0.0, 0.3, s)) * smooth(-0.02, 0.02, s),
         );
         let moon_colour = [0.55, 0.57, 0.6];
         let mut cloud_lit = mix3([0.16, 0.185, 0.235], [0.95, 0.93, 0.9], day);
-        cloud_lit = mix3(cloud_lit, [1.0, 0.5, 0.3], twilight * 0.9 + low * day * 0.4);
+        cloud_lit = mix3(
+            cloud_lit,
+            [0.90, 0.38, 0.19],
+            twilight * 0.9 + low * day * 0.4,
+        );
         let mut cloud_shade = mix3([0.045, 0.057, 0.084], [0.42, 0.47, 0.56], day);
-        cloud_shade = mix3(cloud_shade, [0.28, 0.2, 0.28], twilight * 0.7);
+        cloud_shade = mix3(cloud_shade, [0.16, 0.11, 0.18], twilight * 0.8);
         // Cloud over everything: greyer, darker, the sun's glow damped.
         // By night, dark enough, it glows a little instead.
         let o = overcast;
@@ -2163,8 +2167,8 @@ impl Light {
             // White hot by day; low, its light comes through so much air that
             // it is gold, then red, and gone as it is under the sea.
             disc: scale3(
-                mix3([1.0, 0.36, 0.07], [1.0, 0.92, 0.82], smooth(0.02, 0.3, s)),
-                (3.2 + 36.8 * smooth(0.05, 0.3, s)) * smooth(-0.06, -0.045, s),
+                mix3([1.0, 0.24, 0.015], [1.0, 0.92, 0.82], smooth(0.02, 0.3, s)),
+                (2.8 + 37.2 * smooth(0.05, 0.3, s)) * smooth(-0.06, -0.045, s),
             ),
             dusk: [0.0; 4],
         }
@@ -2975,9 +2979,12 @@ impl Porthole {
             let moon = moon_up(condition);
             let mut light = Light::new(sun_elevation, moon, weather, overcast);
             let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0xd05c_5e75_ca1e_d0c5));
-            light.dusk = Light::dusk(sun_elevation, sets, overcast, &mut dice);
-            if condition == Condition::Fog {
-                light.dusk[0] *= 0.35;
+            let fog = condition == Condition::Fog;
+            let under = if fog { 0.0 } else { overcast };
+            light.dusk = Light::dusk(sun_elevation, sets, under, &mut dice);
+            if fog {
+                // It glows with it, all of it.
+                light.dusk[0] *= 0.6;
                 light.dusk[3] = 0.0;
             }
             let (glint, strength) = if sun_elevation > -0.03 {

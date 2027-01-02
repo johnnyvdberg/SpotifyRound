@@ -334,18 +334,22 @@ fn bearing(d: vec3<f32>) -> f32 {
 
 // The sun itself. Low over the sea the air flattens it and reddens its foot,
 // cuts its edge into steps, and mirrors it in the warm layer on the water: it
-// stands on a foot of its own light as it touches down.
-fn sun_disc(d: vec3<f32>) -> vec3<f32> {
+// stands on a foot of its own light as it touches down. And how much it hides
+// the glow before it, for its own colour to show.
+fn sun_disc(d: vec3<f32>) -> vec4<f32> {
     let low = smoothstep(0.16, 0.02, u.sun.y);
     let near = exp(-max(d.y, 0.0) * 55.0) * low;
     var o = d - u.sun.xyz;
     // (Mirrored under this height.)
     let water = 0.005 * low;
-    o.y = (water + abs(d.y - water) - u.sun.y) * (1.0 + 0.3 * low);
+    o.y = (water + abs(d.y - water) - u.sun.y) * (1.0 + 0.14 * low);
     o.x *= 1.0 + near * 0.07 * sin(d.y * 640.0 + u.scene_look.w * 0.35);
     let pixel = u.frame.w * u.optics.x;
     let shown = 1.0 - smoothstep(u.sun.w - pixel, u.sun.w + pixel, length(o));
-    return u.sun_light.rgb * mix(vec3<f32>(1.0), vec3<f32>(0.80, 0.42, 0.22), near) * shown;
+    // Gold at its top, embers at its foot, and darker round its edge.
+    let up = clamp(0.5 + 0.5 * o.y / u.sun.w, 0.0, 1.0);
+    let hot = mix(vec3<f32>(0.9, 0.5, 0.3), vec3<f32>(2.3, 3.6, 5.0), up * up) * (1.15 - 0.4 * dot(o, o) / (u.sun.w * u.sun.w));
+    return vec4<f32>(u.sun_light.rgb * mix(vec3<f32>(1.0), hot, low), low * 0.7) * shown;
 }
 
 // The bands of a sunrise or a sunset up from the horizon, `h` from 0 to about
@@ -354,18 +358,18 @@ fn bands(h: f32, side: f32) -> vec3<f32> {
     let sets = u.dusk.y;
     // Under the sun: embers, gold, peach, rose, violet, the blue of night. In
     // the morning the air is cleaner: rose, lemon, the palest green, then blue.
-    var c = mix(vec3<f32>(0.98, 0.42, 0.24), vec3<f32>(1.05, 0.27, 0.05), sets);
-    c = mix(c, mix(vec3<f32>(1.08, 0.72, 0.34), vec3<f32>(1.12, 0.50, 0.12), sets), smoothstep(0.0, 0.10, h));
-    c = mix(c, mix(vec3<f32>(0.92, 0.82, 0.56), vec3<f32>(1.0, 0.60, 0.30), sets), smoothstep(0.08, 0.24, h));
-    c = mix(c, mix(vec3<f32>(0.62, 0.66, 0.66), vec3<f32>(0.78, 0.40, 0.40), sets), smoothstep(0.20, 0.42, h));
-    c = mix(c, mix(vec3<f32>(0.34, 0.45, 0.66), vec3<f32>(0.38, 0.25, 0.46), sets), smoothstep(0.38, 0.64, h));
-    c = mix(c, mix(vec3<f32>(0.14, 0.25, 0.52), vec3<f32>(0.11, 0.14, 0.36), sets), smoothstep(0.58, 1.0, h));
+    var c = mix(vec3<f32>(0.80, 0.27, 0.14), vec3<f32>(0.92, 0.17, 0.02), sets);
+    c = mix(c, mix(vec3<f32>(0.95, 0.55, 0.20), vec3<f32>(1.00, 0.34, 0.05), sets), smoothstep(0.0, 0.10, h));
+    c = mix(c, mix(vec3<f32>(0.74, 0.60, 0.37), vec3<f32>(0.80, 0.37, 0.14), sets), smoothstep(0.08, 0.24, h));
+    c = mix(c, mix(vec3<f32>(0.42, 0.45, 0.48), vec3<f32>(0.50, 0.20, 0.22), sets), smoothstep(0.20, 0.42, h));
+    c = mix(c, mix(vec3<f32>(0.20, 0.29, 0.48), vec3<f32>(0.20, 0.12, 0.28), sets), smoothstep(0.38, 0.64, h));
+    c = mix(c, mix(vec3<f32>(0.08, 0.16, 0.38), vec3<f32>(0.05, 0.07, 0.22), sets), smoothstep(0.58, 1.0, h));
     // Away from it: the earth's own shadow coming up, blue, the belt of rose
     // that lies on it, and lilac over that.
-    var f = mix(vec3<f32>(0.48, 0.36, 0.44), vec3<f32>(0.20, 0.22, 0.37), smoothstep(0.03, -0.06, u.sun.y));
-    f = mix(f, vec3<f32>(0.66, 0.38, 0.46), smoothstep(0.02, 0.16, h));
-    f = mix(f, vec3<f32>(0.40, 0.33, 0.55), smoothstep(0.16, 0.46, h));
-    f = mix(f, vec3<f32>(0.11, 0.16, 0.40), smoothstep(0.44, 1.0, h));
+    var f = mix(vec3<f32>(0.33, 0.20, 0.26), vec3<f32>(0.11, 0.13, 0.24), smoothstep(0.03, -0.06, u.sun.y));
+    f = mix(f, vec3<f32>(0.45, 0.20, 0.27), smoothstep(0.02, 0.16, h));
+    f = mix(f, vec3<f32>(0.22, 0.17, 0.35), smoothstep(0.16, 0.46, h));
+    f = mix(f, vec3<f32>(0.05, 0.08, 0.24), smoothstep(0.44, 1.0, h));
     return mix(f, c, side) * mix(vec3<f32>(1.04, 1.06, 0.86), vec3<f32>(1.08, 0.80, 1.06), u.dusk.z);
 }
 
@@ -395,7 +399,7 @@ fn rays(az: f32, e: f32) -> f32 {
     let turn = atan2(from_sun.x, from_sun.y);
     let t = u.scene_look.w * 0.012 + u.dusk.z * 40.0;
     let shaft = 0.62 * noise(vec2<f32>(turn * 5.5 + 9.0, t)) + 0.38 * noise(vec2<f32>(turn * 15.0 + 31.0, t * 1.7));
-    return (smoothstep(0.36, 0.68, shaft) * 2.0 - 1.0) * exp(-far * 2.6) * smoothstep(0.02, 0.14, far) * u.dusk.w;
+    return (smoothstep(0.28, 0.78, shaft) * 2.0 - 1.0) * exp(-far * 2.6) * smoothstep(0.02, 0.14, far) * u.dusk.w;
 }
 
 // The sky's gradient, the sun's glow and the haze over the horizon.
@@ -559,7 +563,9 @@ fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
     if (lights && (SUN || MOON || (stars_shown() && milky_way()))) {
         var light = vec3<f32>(0.0);
         if (SUN) {
-            light += sun_disc(d);
+            let sun = sun_disc(d);
+            light += sun.rgb;
+            col *= 1.0 - sun.a * far.a;
         }
         if (MOON) {
             light += moon(p);
@@ -594,7 +600,7 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
     var col = gradient(d);
     if (DUSK) {
         let mu = max(dot(d, u.sun.xyz), 0.0);
-        let glow = u.glow.rgb * (0.30 * pow(mu, 12.0) + 0.9 * exp((mu - 1.0) * 90.0));
+        let glow = u.glow.rgb * vec3<f32>(1.0, 0.72, 0.42) * (0.30 * pow(mu, 12.0) + 0.9 * exp((mu - 1.0) * 90.0));
         let shafts = rays(az, e);
         col = mix(col, (dusk_sky(az, e) + glow) * (1.0 + 0.34 * shafts), u.dusk.x);
         col += u.glow.rgb * (0.30 * max(shafts, 0.0) * u.dusk.x);
@@ -627,9 +633,14 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
             // where its light has left them.
             let lit = caught(az, e);
             let down = smoothstep(0.05, -0.10, u.sun.y);
-            let fire = mix(vec3<f32>(1.30, 0.70, 0.30), mix(vec3<f32>(1.15, 0.30, 0.13), vec3<f32>(1.05, 0.22, 0.24), u.dusk.z), down);
-            let ash = (vec3<f32>(0.20, 0.17, 0.27) + 0.35 * dusk_sky(az, e)) * (0.35 + 0.65 * exp(-max(-u.sun.y, 0.0) * 9.0));
-            let burning = ash * (c.z + c.y * 0.6) + fire * (lit * (c.y + 0.42 * down * c.z + 0.5 * c.w));
+            let off = az - atan2(u.sun.x, u.sun.z);
+            let side = exp(-off * off * 4.0);
+            let gold = mix(vec3<f32>(0.80, 0.30, 0.20), vec3<f32>(1.45, 0.62, 0.14), side);
+            let red = mix(vec3<f32>(1.10, 0.20, 0.05), vec3<f32>(0.95, 0.12, 0.14), u.dusk.z) * (0.62 + 0.6 * side);
+            let fire = mix(gold, red, down);
+            let ash = (vec3<f32>(0.10, 0.075, 0.14) + 0.30 * dusk_sky(az, e)) * (0.35 + 0.65 * exp(-max(-u.sun.y, 0.0) * 9.0));
+            // (Its relief deeper than by day, the light lying across it.)
+            let burning = ash * (c.z + c.y * 0.5) + fire * (lit * (0.72 * c.y * sqrt(c.y) + 0.16 * down * c.z + 0.25 * c.w));
             cloud = mix(cloud, burning, u.dusk.x);
             far_off = mix(far_off, dusk_sky(az, 0.0), u.dusk.x);
         }

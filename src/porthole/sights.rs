@@ -2762,7 +2762,7 @@ fn waterspout(
 fn green_flash(sun: [f32; 3], eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     // (Flattened as the shader has it, `sun_disc`.)
     let radius = sun_radius(0.0, sun[1].asin());
-    let top = sun[1].asin() + radius / 1.3;
+    let top = sun[1].asin() + radius / 1.14;
     let strength = smooth(-0.002, 0.0, top) * smooth(0.008, 0.003, top);
     if strength <= 0.0 {
         return;

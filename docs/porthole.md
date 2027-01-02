@@ -130,6 +130,15 @@ lightning and seas belong to its weather.
   once. A stop has one of fourteen kinds, its weather's: fair cumulus, towers, streets, bands,
   lenses, cirrus, a mackerel sky, a few, none, and for thick weather rolls, storm, mammatus and
   scud; the thunderhead is a volume of its own, domes heaped into a tower under a fibrous anvil.
+- **Sunrise and sunset.** The sun crosses the horizon in the middle of a stop, the day's first and
+  its evening's, so all of it is in view. It is worked out with the heavens (`DUSK`, pipelines of
+  their own), so a frame pays nothing for it: bands of embers, gold, rose and violet that sink
+  after the sun, with the earth's shadow and a belt of rose coming up on the other side; clouds lit
+  from under, those overhead going dark first; and on some days rays fanning out. A sunrise is
+  paler, with smoke on the water; in the high latitudes ice in the air stands the light up in a
+  pillar; fog glows with it. No two stops have the same hue (`Light::dusk`). The sun's disc is
+  flattened, red at its foot and mirrored where it touches the sea, and the evening star, or the
+  morning's, is out before the other stars.
 - **The sky.** The frame reads the heavens once, and adds the sun's disc, the moon (its face
   baked once, lit for its phase), lightning and the Milky Way. That is baked once, in detail (many
   octaves of noise for its star clouds and dust, and its own faint stars at about a pixel of the
