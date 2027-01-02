@@ -894,6 +894,11 @@ pub struct Look<'a> {
     pub scenery: &'a [[f32; 4]],
     /// How high the wave over the glass stands on it, from y (`Params::green`).
     pub wave: f32,
+    /// How far what stands on the horizon has slid, radians to the right, as
+    /// one stop's gives way to the next's; and how much there is of what is
+    /// there all the stop.
+    pub slid: f32,
+    pub settled: f32,
 }
 
 impl Planned {
@@ -936,8 +941,8 @@ impl Planned {
                 fishing_fleet(age, self.length, t, look.lamps, &mut dice, eye, out)
             }
             Sight::Eclipse => self.eclipse(age, look.sun, &mut dice, eye, out),
-            Sight::Comet => comet(&mut dice, eye, out),
-            Sight::Volcano => volcano(t, &mut dice, eye, out),
+            Sight::Comet => comet(look.settled, &mut dice, eye, out),
+            Sight::Volcano => volcano(t, look.slid, &mut dice, eye, out),
             Sight::Sunbeams => sunbeams(t, age, self.length, &mut dice, eye, out),
             Sight::Rainbow => rainbow(age, self.length, &mut dice, eye, out),
             Sight::IceTower => ice_tower(age, self.length, &mut dice, eye, out),
@@ -1127,7 +1132,7 @@ pub fn stars(eye: &Eye) -> Option<(Kind, Shape)> {
 
 /// A great comet hanging over the sea, its tails streaming up away from the
 /// sun: a straight blue one of gas, a broad curved one of dust.
-fn comet(dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
+fn comet(shown: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
     let Some(head) = eye.toward(dice.range(0.1, 0.24), dice.range(0.15, 0.22)) else {
         return;
     };
@@ -1140,7 +1145,7 @@ fn comet(dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
         middle,
         [size * 0.55, size * 0.62],
         [head[0], head[1], -s, c],
-        [size, dice.range(0.0, 100.0), 0.0, 0.0],
+        [size, dice.range(0.0, 100.0), shown, 0.0],
         [0.0; 4],
     ) {
         out.push((Kind::Comet, shape));
@@ -1170,8 +1175,8 @@ fn burst(t: f32, seed: f32) -> (f32, f32) {
 
 /// A volcano on the horizon in eruption: bursts of fire from its crater,
 /// lava down its flanks, its ash lit from below, all of it in the sea.
-fn volcano(t: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
-    let bearing = dice.range(0.1, 0.25) * dice.sign();
+fn volcano(t: f32, slid: f32, dice: &mut Dice, eye: &Eye, out: &mut Vec<(Kind, Shape)>) {
+    let bearing = dice.range(0.1, 0.25) * dice.sign() + slid;
     let half = dice.range(0.3, 0.36);
     let height = dice.range(0.13, 0.17);
     let seed = dice.range(0.0, 100.0);
@@ -2998,16 +3003,16 @@ pub fn coast(
     seed: u64,
     stop: i64,
     into: f32,
-    clock: f64,
     snow: bool,
     eye: &Eye,
+    look: &Look,
 ) -> Option<Shape> {
     let mut dice = Dice::new(seed ^ (stop as u64).wrapping_mul(0xd1b5_4a32_d192_ed03));
     let [narrow, wide, low, high] = coast.size();
     let half = dice.range(narrow, wide);
     let height = dice.range(low, high);
     let halfway = dice.range(-0.3, 0.3);
-    let bearing = halfway - (into - 0.5 * HOLD as f32) * SLIDES;
+    let bearing = halfway - (into - 0.5 * HOLD as f32) * SLIDES + look.slid;
     // Up to its top; its image, which fades, less far down.
     // (Mountains fill the width, so no higher than they are.)
     let (above, below) = match coast {
@@ -3038,10 +3043,11 @@ pub fn coast(
             dice.next(),
             // Never quite lost in it.
             0.75 * eye.haze(dice.range(6_000.0, 10_000.0)),
-            (clock % 1000.0) as f32,
+            (look.clock % 1000.0) as f32,
             if snow { 1.0 } else { 0.0 },
         ],
-        [1.0, below, stretch, width],
+        // Out of the haze as it comes, and into it as it goes.
+        [look.settled, below, stretch, width],
     )
 }
 

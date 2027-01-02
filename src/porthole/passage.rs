@@ -1,19 +1,18 @@
 //! A swipe on the porthole: the voyage's time run on to the next stop, or
-//! back through the last one, fast, and slowly where the mist hides the
-//! change between two.
+//! back through the last one, fast, and slowing as it gets there.
 
-use super::{HOLD, MIST_OUT};
+use super::{HOLD, TURN};
 
 /// How fast time runs at most, in the voyage's seconds a second, and how much
 /// faster for each stop more it has to go, up to `RUSH_MOST`.
 const RUSH: f64 = 50.0;
 const RUSH_MOST: f64 = 120.0;
-/// How it slows towards a change of stop: this much slower a second nearer.
+/// How it slows towards where it is bound: this much slower a second nearer.
 const SLOWING: f64 = 2.0;
 /// How quickly it picks up speed, a second.
 const GAINING: f64 = 120.0;
-/// Where in a stop going back ends: the mist just gone and the stars out.
-const LANDING: f64 = MIST_OUT as f64 + 3.0;
+/// Where in a stop it ends: the stop's own weather just settled.
+const LANDING: f64 = TURN as f64 + 1.0;
 /// The longest a frame counts for: after a longer one it does not leap.
 const LONGEST: f64 = 0.05;
 
@@ -53,37 +52,47 @@ impl Passage {
         self.speed > 2.0 || self.back()
     }
 
+    /// Which way it is bound: 1 on, or -1 back.
+    pub fn way(&self) -> i64 {
+        match self.bound {
+            Some((_, true)) => -1,
+            Some(_) => 1,
+            None if self.back() => -1,
+            None => 1,
+        }
+    }
+
     pub fn back(&self) -> bool {
         self.speed < 0.0
     }
 
     /// At `seconds` of the app's clock, the voyage's reading `clock`: how much
-    /// further on that is than it reads. `drawn` is whether the sky of the
-    /// stop it is in is, which the mist hides until then.
-    pub fn advance(&mut self, seconds: f64, clock: f64, drawn: bool) -> f64 {
+    /// further on that is than it reads. `may` is how fast it may run, for the
+    /// sky of where it runs to to be drawn in time.
+    pub fn advance(&mut self, seconds: f64, clock: f64, may: f64) -> f64 {
         let dt = (seconds - self.last).clamp(0.0, LONGEST);
         self.last = seconds;
         if !self.under_way() {
             return 0.0;
         }
-        let stop = stop_of(clock);
-        let begins = stop as f64 * HOLD;
-        // How far to where it slows down, and which way.
+        // How far to where it ends, and which way.
         let (way, left, stops) = match self.bound {
-            Some((to, _)) if to > stop => (1.0, begins + HOLD - clock, to - stop),
-            Some((to, _)) if to < stop => (-1.0, clock - begins, stop - to),
-            Some((_, true)) if clock > begins + LANDING => (-1.0, clock - begins - LANDING, 1),
-            _ => {
-                self.bound = None;
-                (1.0, 0.0, 1)
+            Some((to, back)) => {
+                let off = to as f64 * HOLD + LANDING - clock;
+                let stops = (to - stop_of(clock)).abs().max(1);
+                if back && off < 0.0 {
+                    (-1.0, -off, stops)
+                } else if !back && off > 0.0 {
+                    (1.0, off, stops)
+                } else {
+                    self.bound = None;
+                    (1.0, 0.0, 1)
+                }
             }
+            None => (1.0, 0.0, 1),
         };
         let most = (RUSH * (1.0 + 0.5 * (stops - 1) as f64)).min(RUSH_MOST);
-        let speed = if drawn {
-            (1.0 + SLOWING * left).min(most)
-        } else {
-            1.0
-        };
+        let speed = (1.0 + SLOWING * left).min(most).min(may);
         let wanted = way * speed;
         // It loses speed as quickly as it has to.
         let slower = wanted * self.speed > 0.0 && wanted.abs() < self.speed.abs();
@@ -101,61 +110,60 @@ fn stop_of(clock: f64) -> i64 {
 mod tests {
     use super::*;
 
-    /// Runs the swipes `swipes` (at a frame, so many stops) from `clock`, each
-    /// new stop's sky taking 16 frames to draw: where time runs as usual
-    /// again, after how many frames, and the most it had moved in a frame
-    /// while a sky was not drawn.
-    fn run(clock: f64, swipes: &[(usize, i32)]) -> (f64, usize, f64) {
+    /// Runs the swipes `swipes` (at a frame, so many stops) from `clock`, time
+    /// never running faster than `may`: where it runs as usual again, and after
+    /// how many frames.
+    fn run(clock: f64, swipes: &[(usize, i32)], may: f64) -> (f64, usize) {
         let mut passage = Passage::none();
-        let (mut clock, mut most) = (clock, 0.0f64);
-        let (mut stop, mut since) = (stop_of(clock), 16);
+        let mut clock = clock;
         for frame in 0..6000 {
             for &(_, legs) in swipes.iter().filter(|(at, _)| *at == frame) {
                 passage.travel(legs, clock);
             }
             if frame > swipes[swipes.len() - 1].0 && !passage.under_way() {
-                return (clock, frame, most);
+                return (clock, frame);
             }
-            let before = clock;
             clock += 1.0 / 60.0;
-            clock += passage.advance(frame as f64 / 60.0, clock, since >= 16);
-            since += 1;
-            if stop_of(clock) != stop {
-                (stop, since) = (stop_of(clock), 0);
-            }
-            if since > 0 && since < 16 {
-                most = most.max((clock - before).abs());
-            }
+            let on = passage.advance(frame as f64 / 60.0, clock, may);
+            // (Before it has slowed down as much as it may.)
+            assert!(frame < 30 || on < (may + 1.0) / 60.0);
+            clock += on;
         }
         panic!("it never arrived");
+    }
+
+    const ANY: f64 = f64::INFINITY;
+
+    #[test]
+    fn it_runs_no_faster_than_it_may() {
+        let (clock, frames) = run(740.0, &[(0, 1)], 10.0);
+        assert!((813.0..814.0).contains(&clock), "{clock}");
+        assert!(frames > 60 * 7, "{frames} frames");
     }
 
     #[test]
     fn a_swipe_goes_to_the_next_stop_or_the_last() {
         for into in [0.0, 5.0, 40.0, 99.0] {
-            let (clock, frames, most) = run(700.0 + into, &[(0, 1)]);
-            assert!((800.0..800.4).contains(&clock), "on from {into}: {clock}");
+            let (clock, frames) = run(700.0 + into, &[(0, 1)], ANY);
+            assert!((813.0..814.0).contains(&clock), "on from {into}: {clock}");
             assert!(frames < 60 * 6, "on from {into}: {frames} frames");
-            // 16 of these are over while the mist hides all of the glass.
-            assert!(most < 0.025, "on from {into}: {most} s a frame");
-            let (clock, frames, most) = run(700.0 + into, &[(0, -1)]);
-            assert!((607.0..609.0).contains(&clock), "back from {into}: {clock}");
+            let (clock, frames) = run(700.0 + into, &[(0, -1)], ANY);
+            assert!((612.0..614.0).contains(&clock), "back from {into}: {clock}");
             assert!(frames < 60 * 11, "back from {into}: {frames} frames");
-            assert!(most < 0.025, "back from {into}: {most} s a frame");
         }
     }
 
     #[test]
     fn swipes_add_up() {
-        let (clock, ..) = run(740.0, &[(0, 1), (20, 1), (30, 1)]);
-        assert!((1000.0..1000.4).contains(&clock), "{clock}");
-        let (clock, ..) = run(740.0, &[(0, -1), (20, -1)]);
-        assert!((507.0..509.0).contains(&clock), "{clock}");
+        let (clock, _) = run(740.0, &[(0, 1), (20, 1), (30, 1)], ANY);
+        assert!((1013.0..1014.0).contains(&clock), "{clock}");
+        let (clock, _) = run(740.0, &[(0, -1), (20, -1)], ANY);
+        assert!((512.0..514.0).contains(&clock), "{clock}");
         // On, and thought better of: back to the start of the same stop.
-        let (clock, ..) = run(740.0, &[(0, 1), (30, -1)]);
-        assert!((707.0..709.0).contains(&clock), "{clock}");
+        let (clock, _) = run(740.0, &[(0, 1), (30, -1)], ANY);
+        assert!((712.0..714.0).contains(&clock), "{clock}");
         // Back, and thought better of: on from there.
-        let (clock, ..) = run(740.0, &[(0, -1), (20, 1)]);
-        assert!((708.0..740.0).contains(&clock), "{clock}");
+        let (clock, _) = run(740.0, &[(0, -1), (20, 1)], ANY);
+        assert!((712.0..740.0).contains(&clock), "{clock}");
     }
 }

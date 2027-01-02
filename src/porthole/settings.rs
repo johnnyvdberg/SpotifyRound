@@ -519,6 +519,19 @@ impl Hours {
         ((self.of(stop) as f64 * HOLD + into) / DAY).rem_euclid(1.0) as f32
     }
 
+    /// Where in the days the sky is `into` seconds into stop `stop`, or before
+    /// it or after. Where every stop has the same stretch of the day it goes on
+    /// through one and back through the next, so the sun and the moon never
+    /// leap.
+    pub fn sky(self, stop: i64, into: f64) -> f64 {
+        let on = if self.time == Time::Auto || stop.rem_euclid(2) == 0 {
+            into
+        } else {
+            HOLD - into
+        };
+        (self.of(stop) as f64 * HOLD + on) / DAY
+    }
+
     /// The time in words, `f` through the day.
     pub fn words(self, f: f32) -> String {
         if self.time != Time::System {

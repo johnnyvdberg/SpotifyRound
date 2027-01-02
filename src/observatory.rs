@@ -642,6 +642,7 @@ impl Observatory {
                 ],
                 tile: None,
                 source: None,
+                beside: None,
             }),
             Some(crate::lens::Layering {
                 kinds: &[("vs_star", "fs_bright_star"), ("vs_star", "fs_field_star")],

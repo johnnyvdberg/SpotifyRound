@@ -431,7 +431,7 @@ fn behind(a: Met, b: Met) -> Met {
 // texel, how it is lit by the lamp and by the sky, and how thin it is.
 @fragment
 fn fs_bake_clouds(in: Varying) -> @location(0) vec4<f32> {
-    let px = in.position.xy;
+    let px = in.position.xy + vec2<f32>(u.scene_look.x, -u.bake.z);
     let az = u.bake.x + (px.x / BAKE_SIZE.x - 0.5) / u.strip.y;
     let e = max(1.0 - px.y / STRIP_ROWS, 0.0) / u.strip.z;
     let flat_ = sqrt(1.0 - e * e);

@@ -1843,7 +1843,7 @@ fn fs_sight_comet(in: SightVarying) -> @location(0) vec4<f32> {
         light += (vec3<f32>(0.22, 0.48, 1.0) * gas * 0.62 + vec3<f32>(1.0, 0.86, 0.62) * dust * 0.42) * from_head * end;
     }
     let sky = smoothstep(0.0, 0.1, p.y + s.a.y - level(vec2<f32>(0.0)).y + 0.25);
-    return vec4<f32>(light * shown * sky * beyond(ray(field_position(in.position.xy, u.frame))), 0.0);
+    return vec4<f32>(light * shown * s.b.z * sky * beyond(ray(field_position(in.position.xy, u.frame))), 0.0);
 }
 
 // The colours of a rainbow, `t` from its red edge (0) to its violet (1).

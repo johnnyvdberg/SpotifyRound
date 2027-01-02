@@ -61,6 +61,9 @@ pub struct Baking<'a> {
     /// Likewise a part, and its rectangle, that the other parts read at
     /// binding 4 while they are baked; what lies there is baked over it.
     pub source: Option<(usize, [u32; 4])>,
+    /// The width and height of what [`Lens::bake_beside`] draws at once, at the
+    /// most, if the scene uses it.
+    pub beside: Option<[u32; 2]>,
 }
 
 /// A layer a scene draws each frame before the frame itself, which the
@@ -269,6 +272,8 @@ struct Bake {
     tile: Option<(usize, [u32; 4], wgpu::Texture)>,
     /// And the one the other parts read.
     source: Option<(usize, [u32; 4], wgpu::Texture)>,
+    /// Where columns of a part are drawn before they are copied to it.
+    beside: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 
 struct Frame {
@@ -598,7 +603,26 @@ impl Lens {
                 || stand_in.clone(),
                 |(_, _, t)| t.create_view(&wgpu::TextureViewDescriptor::default()),
             );
+            let beside = baking.beside.map(|[width, height]| {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: BAKE_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                (texture, view)
+            });
             Bake {
+                beside,
                 parts,
                 tile,
                 source,
@@ -827,6 +851,68 @@ impl Lens {
                 shrink(gpu, &mut encoder, tile);
             }
         }
+        gpu.submit(encoder.finish());
+    }
+
+    /// Draw `columns` of the bake's part `part`, from its column `from` on, while
+    /// frames show the rest: beside the texture and then copied to it, for
+    /// drawn there the GPU would load and store all of it. The part's shader is
+    /// told `from` by `uniforms`; what it draws starts at the corner.
+    pub fn bake_beside(
+        &self,
+        gpu: &Graphics,
+        uniforms: &[u8],
+        part: usize,
+        from: u32,
+        columns: u32,
+    ) {
+        let Some(bake) = &self.bake else {
+            return;
+        };
+        let Some((texture, view)) = &bake.beside else {
+            return;
+        };
+        let (pipeline, [x, y, _, height]) = &bake.parts[part];
+        gpu.queue.write_buffer(&self.uniforms, 0, uniforms);
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some(self.label),
+            });
+        gpu.profiled(&self.scopes[0], &mut encoder, |encoder| {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(self.label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_scissor_rect(0, 0, columns, *height);
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bake.group, &[]);
+            pass.draw(0..3, 0..1);
+        });
+        let mut to = bake.texture.as_image_copy();
+        to.origin = wgpu::Origin3d {
+            x: x + from,
+            y: *y,
+            z: 0,
+        };
+        let size = wgpu::Extent3d {
+            width: columns,
+            height: *height,
+            depth_or_array_layers: 1,
+        };
+        encoder.copy_texture_to_texture(texture.as_image_copy(), to, size);
         gpu.submit(encoder.finish());
     }
 

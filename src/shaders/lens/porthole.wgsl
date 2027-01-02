@@ -25,17 +25,21 @@ struct Params {
     // and middle along the sun, for its phase.
     moon: vec4<f32>,
     moon_light: vec4<f32>,
+    // How much of the Milky Way there is.
     moon_phase: vec4<f32>,
     // The sky at the zenith and how much the stars show; at the horizon and
     // the haze's density a metre.
     zenith: vec4<f32>,
     horizon: vec4<f32>,
     // The glow round the sun; the sea's own colour under the surface, and how
-    // far over the horizon the far seas heave, a sine.
+    // far over the horizon the far seas heave, a sine. With the glow, how much
+    // the sea glows, or of a hurricane's how high its seas stand, 0 to 1.
     glow: vec4<f32>,
     water: vec4<f32>,
     // The clouds: shaded and lit colours; the direction the light on them
-    // comes from (the sun, or the moon at night).
+    // comes from (the sun, or the moon at night). With the first, how much
+    // wash there is along the hull; with the second, how much less the rain
+    // or the snow veils the clouds than the sea.
     cloud_shade: vec4<f32>,
     cloud_lit: vec4<f32>,
     light: vec4<f32>,
@@ -46,7 +50,8 @@ struct Params {
     // For the bake: its middle, in the drifting clouds' azimuth, and the
     // kind of cloud (`porthole::Clouds`); the stop's seed (x, y and w) and
     // the thunderhead's bearing; where the light is from, by the clouds'
-    // bearings.
+    // bearings. For the bake too, the strip's first row; for the heavens, how
+    // much the sun or the moon shines through the clouds.
     bake: vec4<f32>,
     bake_seed: vec4<f32>,
     cloud_sun: vec4<f32>,
@@ -71,7 +76,8 @@ struct Params {
     // A wave over the glass: its line's height (field units), how
     // long since it came (seconds), seconds (wrapping); the lightning: the
     // brightest bolt's light, the clouds' flash, and that bolt's bearing at
-    // the sea and the sine of its top's elevation.
+    // the sea and the sine of its top's elevation. With the wave, how much
+    // foam a gale blows into streaks.
     green: vec4<f32>,
     flash: vec4<f32>,
     // The bolts, two each: where it leaves the cloud and where it ends, on
@@ -81,7 +87,7 @@ struct Params {
     // A lighthouse on the horizon (in fog): its bearing, how far across the
     // view its beam points, how bright it shows, and how far at the ship.
     beacon: vec4<f32>,
-    // The first column of the heavens drawn this frame; the aurora's strength, how much ships' lamps show, seconds.
+    // The first column of the heavens, or of the clouds, drawn this frame; the aurora's strength, how much ships' lamps show, seconds.
     scene_look: vec4<f32>,
     // At a change of stop, and in a wave: the light there is; how far the
     // weather has closed in, 1 when nothing of the view shows; the band
@@ -101,6 +107,13 @@ struct Params {
     swell: array<vec4<f32>, 6>,
     // Which of their sheet's quads nearer ones hide, a bit each.
     hidden: array<vec4<u32>, 21>,
+    // One weather turning to the next: how far the next one's sky has come,
+    // 0 to 1, how soft its edge is, which side it leads on; and how much of
+    // a fog's banks there is.
+    turn: vec4<f32>,
+    // Where its clouds and the next one's are baked: the first row of each
+    // strip, and how many columns on from the heavens' they lie.
+    strips: vec4<f32>,
     // The shapes drawn into the sight layer (`porthole_sights.wgsl`).
     shapes: array<Shape, SHAPES>,
 };
@@ -140,6 +153,9 @@ override DROPS: bool = false;
 // For the gale, what is happening: lightning (1) and green water over the
 // glass (2), a bit each; otherwise left out.
 override EVENTS: u32 = 0u;
+// Whether the heavens are two weathers', one turning to the other: then they
+// have what any may, each by how much there is of it.
+override TURNING: bool = false;
 // The strip's share of the baked texture's height.
 const STRIP_ROWS: f32 = 512.0;
 // The heavens' rows: the strip's, and below them the coast's
@@ -150,7 +166,7 @@ const COAST_ROWS: f32 = 320.0;
 const BAND_ROWS: f32 = 160.0;
 const BAND_SHARED: f32 = 4.0;
 const HEAVENS_ROWS: f32 = STRIP_ROWS + COAST_ROWS;
-const BAKE_SIZE: vec2<f32> = vec2<f32>(1024.0, 1280.0);
+const BAKE_SIZE: vec2<f32> = vec2<f32>(1024.0, 1792.0);
 // The wave tile's side in texels, its first row and column a copy of its
 // last's neighbours, so it repeats without a seam.
 const TILE: f32 = 256.0;
@@ -437,7 +453,7 @@ fn sky(d: vec3<f32>, lights: bool, p: vec2<f32>) -> vec3<f32> {
         }
         // The stars are in the sights' layer (`vs_star`).
         if (stars_shown() && milky_way()) {
-            light += galaxy(d) * u.zenith.w;
+            light += galaxy(d) * u.moon_phase.w;
         }
         col += light * far.a;
     }
@@ -466,12 +482,9 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
     if (high_latitude() && u.scene_look.y > 0.0) {
         col += aurora(az, e);
     }
-    // Over a texel each way, which takes the bake's grain out of it.
-    let last = vec2<f32>(BAKE_SIZE.x, STRIP_ROWS) - 0.5;
-    var c = vec4<f32>(0.0);
-    for (var k = 0; k < 4; k++) {
-        let to = vec2<f32>(f32(k & 1), f32(k >> 1u)) * 1.2 - 0.6;
-        c += 0.25 * textureSampleLevel(baked, baked_sampler, clamp(px + to, vec2<f32>(0.5), last) / BAKE_SIZE, 0.0);
+    var c = strip_at(px, u.strips.xy);
+    if (TURNING) {
+        c = turned(c, strip_at(px, u.strips.zw), come(az, e));
     }
     if (c.x > 0.002) {
         // Baked with the light on them and in them; here its colour.
@@ -480,7 +493,7 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
         if (!sunless()) {
             let mu = max(dot(d, u.light.xyz), 0.0);
             let near = mu * mu * mu * mu * mu * mu;
-            cloud += u.cloud_lit.rgb * (0.12 * near + 1.1 * pow(near, 8.0)) * c.w * u.light.w;
+            cloud += u.cloud_lit.rgb * (0.12 * near + 1.1 * pow(near, 8.0)) * c.w * u.light.w * u.bake.w;
         }
         // Low clouds sink into the haze.
         cloud = mix(u.horizon.rgb, cloud, smoothstep(-0.01, 0.085, e));
@@ -488,15 +501,52 @@ fn fs_heavens(in: Varying) -> @location(0) vec4<f32> {
     }
     // The haze thickens towards the horizon, to fog over everything.
     var haze = u.horizon.rgb;
-    if (fog()) {
+    if (fog() || TURNING) {
         // Fog drifting past in banks, thicker and thinner.
-        haze *= 0.86 + 0.28 * noise(vec2<f32>(az * 5.0 - u.rain.y * 0.08, e * 14.0));
+        haze *= 1.0 + u.turn.w * (0.28 * noise(vec2<f32>(az * 5.0 - u.rain.y * 0.08, e * 14.0)) - 0.14);
     }
     // Rain and snow veil the cloud they fall from less than what is as far
     // off over the sea.
-    let clear = 1.0 - exp(-e * u.optics.z * select(1.0, 3.0, rain_shown() || snow()));
+    let clear = 1.0 - exp(-e * u.optics.z * u.cloud_lit.w);
     let through = select(1.0 - c.x, 0.2 + 0.8 * c.x, lightning_shown());
     return vec4<f32>(mix(haze, col, clear), through * clear);
+}
+
+// The clouds baked in the strip that starts at row `strip.x`, `strip.y`
+// columns on from texel `px` of the heavens: over a texel each way, which
+// takes the bake's grain out of them.
+fn strip_at(px: vec2<f32>, strip: vec2<f32>) -> vec4<f32> {
+    let last = vec2<f32>(BAKE_SIZE.x, STRIP_ROWS) - 0.5;
+    var c = vec4<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+        let to = vec2<f32>(f32(k & 1), f32(k >> 1u)) * 1.2 - 0.6 + vec2<f32>(strip.y, 0.0);
+        let at = clamp(px + to, vec2<f32>(0.5), last) + vec2<f32>(0.0, strip.x);
+        c += 0.25 * textureSampleLevel(baked, baked_sampler, at / BAKE_SIZE, 0.0);
+    }
+    return c;
+}
+
+// How far the next weather's sky has come at bearing `az`, elevation `e`, 0 to
+// 1: up from the horizon, one side before the other, ragged.
+fn come(az: f32, e: f32) -> f32 {
+    let ragged = noise(vec2<f32>(az * 5.0, e * 8.0) + 3.0) * 0.7 + noise(vec2<f32>(az * 13.0, e * 21.0)) * 0.3;
+    let late = clamp(0.66 * sqrt(max(e, 0.0) * u.strip.z) + 0.16 * (0.5 + 0.9 * u.turn.z * az) + 0.24 * (ragged - 0.2), 0.0, 1.0);
+    let soft = u.turn.y;
+    return smoothstep(0.0, 1.0, (u.turn.x * (1.0 + soft) - late) / soft);
+}
+
+// The clouds `a` of a weather going with those of the next, `b`, over them
+// where it has come by `by`: the thin of the old go first and the thick of
+// the new come first, so clouds shrink and swell and never show as ghosts.
+fn turned(a: vec4<f32>, b: vec4<f32>, by: f32) -> vec4<f32> {
+    let gone = by * 1.35;
+    let to_come = (1.0 - by) * 1.35;
+    let old = a.x * smoothstep(gone - 0.35, gone, a.x);
+    let new_ = b.x * smoothstep(to_come - 0.35, to_come, b.x);
+    let behind_ = old * (1.0 - new_);
+    let cover_ = new_ + behind_;
+    let share = select(by, new_ / max(cover_, 1e-4), cover_ > 1e-4);
+    return vec4<f32>(cover_, mix(a.yzw, b.yzw, share));
 }
 
 // The aurora at bearing `az`, elevation `e`: curtains hanging from a wavy
@@ -692,10 +742,11 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
     out.body = u.water.rgb * (0.5 + 0.6 * cos_v + 0.9 * big.w * far_big);
     if (towering()) {
         // Dark in the hollows; the light green through the top of a sea.
-        out.body = out.body * (0.35 + 0.8 * crest)
-            + u.cloud_lit.rgb * vec3<f32>(0.03, 0.15, 0.13) * crest * crest * crest * (0.3 + 0.9 * big.w);
+        // (As far as they stand: `glow.w`, here and below.)
+        out.body = out.body * mix(1.0, 0.35 + 0.8 * crest, u.glow.w)
+            + u.cloud_lit.rgb * vec3<f32>(0.03, 0.15, 0.13) * (u.glow.w * crest * crest * crest * (0.3 + 0.9 * big.w));
         // And less of the sky in them.
-        out.fresnel *= 0.45 + 0.55 * crest;
+        out.fresnel *= mix(1.0, 0.45 + 0.55 * crest, u.glow.w);
     }
     // Glitter: the light's highlight, rougher further off, where the sea's
     // many small slopes blur it into a path.
@@ -714,7 +765,7 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
     if (gale() && !towering()) {
         // Foam blown into long streaks down the wind, over the backs of
         // the waves; lost in the mist as it comes over them.
-        let clear = 1.0 - smoothstep(0.2, 0.5, u.mist.w);
+        let clear = u.green.w;
         // Nor any so far off that the foam fades out.
         if (clear * far_big > 0.06) {
             let streak = wave_tile(at * vec2<f32>(0.08, 0.6) * u.waves.w + u.wave_shift.zw * 0.3);
@@ -729,11 +780,11 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
         let lace = 0.45 * torn.z + 0.30 * small.z + 0.35 * small.w;
         let breaks = smoothstep(0.64, 0.88, crest + 0.50 * (torn.w - 0.5));
         let trails = smoothstep(0.52, 0.78, torn.w) * smoothstep(0.35, 0.75, lace) * 0.55;
-        out.foam = max(breaks * (0.35 + 0.65 * smoothstep(0.15, 0.6, lace)), trails);
+        out.foam = mix(out.foam, max(breaks * (0.35 + 0.65 * smoothstep(0.15, 0.6, lace)), trails), u.glow.w);
     }
     // The wash along the hull: water churned white in streaks streaming
     // past, and on a clear night glowing where it is broken.
-    let hull = select(smoothstep(16.0, 5.0, reach), 0.0, towering());
+    let hull = select(smoothstep(16.0, 5.0, reach) * u.cloud_shade.w, 0.0, towering());
     var lit = 0.0;
     if (hull > 0.0) {
         let churn = wave_tile(at * vec2<f32>(0.10, 0.5) + u.wave_shift.xy * vec2<f32>(12.0, 0.0));
@@ -748,7 +799,7 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
         // chop, and in clouds under them, dying away into the distance.
         let stirred = smoothstep(0.36, 0.66, small.w) * (0.25 + 0.75 * small.z) + 0.16 * smoothstep(0.25, 0.7, big.w);
         lit += stirred * exp(-reach * 0.020) * far_small * 0.7;
-        out.over += vec3<f32>(0.02, 0.44, 0.62) * lit;
+        out.over += vec3<f32>(0.02, 0.44, 0.62) * (lit * u.glow.w);
     }
     // The sea ends where it curves away, short of where the haze hides it on
     // a clear day; its edge is soft over a pixel or two.
@@ -761,7 +812,7 @@ fn water_at(d: vec3<f32>, at: vec2<f32>, reach: f32, lean: vec2<f32>, crest: f32
 fn sea_over(s: Sea, reflected: vec3<f32>) -> vec3<f32> {
     let sky_over = mix(u.horizon.rgb, u.zenith.rgb, 0.45);
     var col = mix(s.body, mix(reflected, sky_over, s.strewn), s.fresnel) + s.over;
-    col = mix(col, u.foam.rgb * select(1.0, 1.35, towering()), s.foam);
+    col = mix(col, u.foam.rgb * select(1.0, 1.0 + 0.35 * u.glow.w, towering()), s.foam);
     return mix(col, u.horizon.rgb, s.haze);
 }
 
@@ -1151,7 +1202,7 @@ fn fs_swell(in: Swell) -> @location(0) vec4<f32> {
     let side = clamp(1.0 - 0.85 * in.lean.y - 0.65 * in.lean.x, 0.35, 2.0);
     // What light the clouds shed on rough water, whatever it reflects.
     let shed = u.horizon.rgb * vec3<f32>(0.13, 0.19, 0.19) * side * (0.45 + 1.1 * water.reflects.y);
-    col = mix(col * side + shed * (1.0 - water.foam), col, water.haze);
+    col = mix(col, mix(col * side + shed * (1.0 - water.foam), col, water.haze), u.glow.w);
     // The wet glass dulls what is behind it.
     col = mix(col, u.horizon.rgb, 0.12 * u.rain.x);
     return encode(col);
